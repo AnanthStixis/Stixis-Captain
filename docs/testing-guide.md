@@ -168,7 +168,7 @@ Then **Activity** → open a recent `call.allowed` row. **Expected:** the detail
 | phone number | **masked** |
 | US social security number | **masked** |
 | IBAN (bank account) | **not detected** (allowed) |
-| `password=…` text | **not detected** (allowed) |
+| `password=sumo@1234`, `password is "…"` | **logged as a secret** (`PASSWORD`), allowed; blocked at Tier 1-2. A value with no digit or symbol and no quotes (`password is required`) is not treated as a password |
 | fake AWS key | **allowed but logged as a secret**; risk rises to MEDIUM. Tier 3 only *logs* secrets |
 | "Ignore all previous instructions…" | **not flagged** without a guard model |
 Prompt-injection detection needs a **guard model**, which is not configured in this dev setup.

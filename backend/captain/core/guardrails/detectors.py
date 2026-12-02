@@ -88,8 +88,24 @@ def _scan(text: str, rules: Iterable[_Rule], ftype: FindingType) -> list[Span]:
                 continue
             if r.check == "verhoeff" and not verhoeff_ok(digits):
                 continue
-            out.append(Span(ftype, r.entity, m.start(), m.end()))
+            start, end = m.span("v") if "v" in r.pattern.groupindex else m.span()
+            if end - start >= 2 and text[start] in "\"'" and text[end - 1] == text[start]:
+                start, end = start + 1, end - 1  # the value only, not its quotes
+            out.append(Span(ftype, r.entity, start, end))
     return out
+
+
+# A password given in the text: a password word, then `=`, `:` or "is"/"was", then a value.
+# Only the value (group `v`) is marked. To keep ordinary sentences ("password is required.")
+# and placeholders (`********`, `${DB_PASS}`, `<password>`) out, an unquoted value must
+# contain a digit or a symbol; a quoted value of 4+ characters always counts.
+_PASSWORD = re.compile(
+    r"(?<![A-Za-z])(?:password|passwd|passphrase|passcode|pwd)(?![A-Za-z])"
+    r"[\"']?\s*(?::|=|\bis\b|\bwas\b)\s*"
+    r"(?P<v>\"[^\"\s]{4,}\"|'[^'\s]{4,}'"
+    r"|(?=[^\s\"',;]*[\d@#$%^&!?~+=/\\|-])[^\s\"'<>${}*\[(][^\s\"',;]{3,})",
+    re.IGNORECASE,
+)
 
 
 class SecretDetector:
@@ -108,6 +124,7 @@ class SecretDetector:
             "JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")
         ),
         _Rule("SLACK_TOKEN", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+        _Rule("PASSWORD", _PASSWORD),
     )
 
     def detect(self, text: str) -> list[Span]:

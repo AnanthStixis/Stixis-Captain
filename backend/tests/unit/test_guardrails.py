@@ -58,6 +58,43 @@ def test_secret_detection() -> None:
     assert hits == {"AWS_ACCESS_KEY", "GITHUB_TOKEN"}
 
 
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("password=sumo@1234", "sumo@1234"),
+        ('password is "sumo@1234"', "sumo@1234"),
+        ("my password is hunter2, keep it safe", "hunter2"),
+        ("DB_PASSWORD: S3cret!", "S3cret!"),
+        ('{"password": "Abcd"}', "Abcd"),
+        ("pwd = x9!kq", "x9!kq"),
+        ("Passphrase was correct-horse-battery", "correct-horse-battery"),
+    ],
+)
+def test_password_value_is_found(text: str, value: str) -> None:
+    spans = [s for s in SecretDetector().detect(text) if s.entity == "PASSWORD"]
+    assert [text[s.start : s.end] for s in spans] == [value]
+    assert all(s.type is FindingType.SECRET for s in spans)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Please reset your password.",
+        "The password is required.",
+        "password is incorrect",
+        "passwords are hashed with bcrypt",
+        "password: ********",
+        "password=${DB_PASS}",
+        "password = os.environ['DB_PASSWORD']",
+        "password=<your password>",
+        "password = get_password()",
+        "bypass: 1234",
+    ],
+)
+def test_password_words_without_a_value_are_ignored(text: str) -> None:
+    assert [s for s in SecretDetector().detect(text) if s.entity == "PASSWORD"] == []
+
+
 def test_mask_consistent_and_restorable() -> None:
     text = "a@x.com wrote to b@y.org and a@x.com"
     m = MaskMap()
