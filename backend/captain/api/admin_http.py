@@ -221,6 +221,31 @@ def _iso(v: Any) -> Any:
     return v
 
 
+def _join_costs(items: list[dict[str, Any]], usage: list[Any]) -> None:
+    """Put each request's cost on its row: the settled cost, or "not charged" when the held
+    budget was returned. Only the newest row of a request gets it, so a cost is never
+    counted twice on the page."""
+    by_req: dict[str, Any] = {}
+    for u in usage:
+        rid = u.body.get("request_id")
+        if rid and (rid not in by_req or u.event_type == "usage.settled"):
+            by_req[rid] = u  # a settled cost wins over a release
+    seen: set[str] = set()
+    for i in items:
+        rid = i.get("request_id")
+        if not rid or rid in seen or rid not in by_req or i.get("cost_micros") is not None:
+            continue
+        seen.add(rid)
+        u = by_req[rid]
+        cost = u.body.get("usage") or {}
+        i["charge"] = "charged" if u.event_type == "usage.settled" else "not_charged"
+        i["cost_micros"] = cost.get("cost")
+        i["usage_source"] = cost.get("source")
+        i["input_tokens"] = (cost.get("usage") or {}).get("input_tokens")
+        i["output_tokens"] = (cost.get("usage") or {}).get("output_tokens")
+        i["latency_ms"] = cost.get("latency_ms")
+
+
 def _period(days: int) -> tuple[datetime, datetime]:
     end = datetime.now(UTC)
     return end - timedelta(days=days), end + timedelta(seconds=1)
@@ -924,8 +949,10 @@ def create_admin_app(
     ) -> dict[str, Any]:
         can(a, Permission.AUDIT_READ if kind == "admin" else Permission.USAGE_READ)
         since, until = _period(days)
+        # On the "calls" view a request's cost is shown on its own row (one row per
+        # message), so the separate cost records are not listed; they are joined below.
         types = (
-            CALL_EVENTS | {"usage.settled", "tool.executed"}
+            CALL_EVENTS | {"tool.executed"}
             if kind == "calls"
             else ADMIN_EVENTS
             if kind == "admin"
@@ -934,7 +961,12 @@ def create_admin_app(
         total, rows = queries.events_page(
             since, until, types, decision, principal_id, register_id, limit, offset
         )
-        return {"total": total, "items": [_iso(event_view(e)) for e in rows]}
+        items = [_iso(event_view(e)) for e in rows]
+        if kind == "calls":
+            _join_costs(items, queries.usage_for_requests(
+                since, until, sorted({i["request_id"] for i in items if i.get("request_id")}),
+            ))  # fmt: skip
+        return {"total": total, "items": items}
 
     @app.get("/admin/v1/requests/{request_id}")
     def request_detail(

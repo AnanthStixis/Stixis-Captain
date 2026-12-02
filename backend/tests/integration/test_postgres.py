@@ -611,6 +611,26 @@ def test_database_side_summaries_equal_the_in_python_versions(pg: Engine) -> Non
         assert {(r.partition, r.seq) for r in rows} == {(w.partition, w.seq) for w in want}
 
 
+def test_usage_for_requests_finds_only_those_requests_costs(pg: Engine) -> None:
+    """Activity joins a request's cost onto its row; the SQL lookup must match the
+    in-memory one and return nothing for other requests or other event types."""
+    from captain.api.admin_queries import PgAdminQueries
+
+    svc, _ = _ledger(pg)
+    a, b, other = uuid4(), uuid4(), uuid4()
+    for rid, et in ((a, EventType.CALL_ALLOWED), (a, EventType.USAGE_SETTLED),
+                    (b, EventType.USAGE_RELEASED), (other, EventType.USAGE_SETTLED)):  # fmt: skip
+        svc.enqueue(UsageEvent(trace_id=f"t-{rid}", event_type=et, channel=Channel.API,
+                               coverage=CoverageClass.GOVERNED, principal_id="u1",
+                               register_id="AI-1", request_id=rid))  # fmt: skip
+    svc.write_pending()
+    got = PgAdminQueries(pg).usage_for_requests(None, None, [str(a), str(b)])
+    assert sorted((e.body["request_id"], e.event_type) for e in got) == sorted(
+        [(str(a), "usage.settled"), (str(b), "usage.released")]
+    )
+    assert PgAdminQueries(pg).usage_for_requests(None, None, []) == []
+
+
 def test_overview_and_usage_aggregates_equal_the_in_python_versions(pg: Engine) -> None:
     from captain.api.admin_queries import (
         PgAdminQueries,

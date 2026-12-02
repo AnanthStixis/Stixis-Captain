@@ -31,6 +31,10 @@ from captain.core.models import ApprovalTicket, RegisterEntry
 from captain.core.registry.service import InMemoryRegistryStore
 from captain.core.subjects import Pseudonymiser
 
+# What a governed request cost (or that its held budget was returned). On Activity these
+# are shown on the request's own row instead of as rows of their own.
+USAGE_EVENTS = {"usage.settled", "usage.released"}
+
 
 def key_view(k: KeyRecord) -> dict[str, Any]:
     return {
@@ -296,6 +300,9 @@ class AdminQueries(Protocol):
         limit: int,
         offset: int,
     ) -> tuple[int, list[LedgerEntry]]: ...
+    def usage_for_requests(
+        self, since: datetime | None, until: datetime | None, request_ids: list[str]
+    ) -> list[LedgerEntry]: ...
     def coverage_counts(
         self, since: datetime | None, until: datetime | None, types: set[str], exclude: set[str]
     ) -> list[CoverageRow]: ...
@@ -519,6 +526,29 @@ class PgAdminQueries:
                 for r in c.execute(page)
             ]
 
+    def usage_for_requests(
+        self, since: datetime | None, until: datetime | None, request_ids: list[str]
+    ) -> list[LedgerEntry]:
+        """The cost records (settled / released) of these requests only."""
+        if not request_ids:
+            return []
+        from captain.db import schema as s
+        from captain.db.stores import PgLedgerStore
+
+        L = s.evidence_ledger  # noqa: N806
+        A = s.ledger_anchor_ranges  # noqa: N806
+        q = (
+            select(L, A.c.anchor_id)
+            .select_from(self._with_anchors())
+            .where(
+                *self._time_conds(since, until),
+                L.c.event_type.in_(sorted(USAGE_EVENTS)),
+                L.c.body["request_id"].astext.in_(request_ids),
+            )
+        )
+        with self._e.connect() as c:
+            return [PgLedgerStore._entry(r, r.anchor_id) for r in c.execute(q)]  # noqa: SLF001
+
     def coverage_counts(
         self, since: datetime | None, until: datetime | None, types: set[str], exclude: set[str]
     ) -> list[CoverageRow]:
@@ -741,6 +771,16 @@ class InMemoryAdminQueries:
         return page_from_entries(
             self.events(since, until), types, decision, principal_id, register_id, limit, offset
         )
+
+    def usage_for_requests(
+        self, since: datetime | None, until: datetime | None, request_ids: list[str]
+    ) -> list[LedgerEntry]:
+        wanted = set(request_ids)
+        return [
+            e
+            for e in self.events(since, until)
+            if e.event_type in USAGE_EVENTS and e.body.get("request_id") in wanted
+        ]
 
     def coverage_counts(
         self, since: datetime | None, until: datetime | None, types: set[str], exclude: set[str]

@@ -239,8 +239,15 @@ def test_overview_events_and_request_detail(env: Any) -> None:
     assert o["governed_calls"] == 2 and o["spend_micros"] == 120
     assert o["refusals_by_reason"] == {"MODEL_NOT_ALLOWED": 1} and o["latency_ms"]["p50"] == 40
     ev = c.get("/admin/v1/events?days=7", headers=H()).json()
-    assert ev["total"] == 3 and all("content" not in json.dumps(i).lower() for i in ev["items"])
-    rid = next(i["request_id"] for i in ev["items"] if i["event_type"] == "usage.settled")
+    # One row per message: the cost record is joined onto its request's row, not listed.
+    assert ev["total"] == 2 and all("content" not in json.dumps(i).lower() for i in ev["items"])
+    assert all(i["event_type"] != "usage.settled" for i in ev["items"])
+    paid = next(i for i in ev["items"] if i.get("charge") == "charged")
+    assert paid["event_type"] == "call.allowed" and paid["cost_micros"] == 120
+    assert paid["summary"].endswith("went through.") and "svc" not in paid["summary"]
+    refused = next(i for i in ev["items"] if i["event_type"] == "call.refused")
+    assert refused.get("charge") is None and refused["summary"].endswith("was stopped.")
+    rid = paid["request_id"]
     detail = c.get(f"/admin/v1/requests/{rid}", headers=H()).json()
     assert {e["event_type"] for e in detail["events"]} == {"call.allowed", "usage.settled"}
 

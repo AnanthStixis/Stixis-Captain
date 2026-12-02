@@ -92,7 +92,7 @@ export function EventsPage() {
                   <Table.Td miw={150}>{when(e.recorded_at)}</Table.Td>
                   <Table.Td>{e.who}</Table.Td>
                   <Table.Td>
-                    <Text size="sm">{e.headline}</Text>
+                    <Text size="sm">{e.summary ?? e.headline}</Text>
                     {e.why && (
                       <Text size="xs" c="dimmed">
                         {e.why}
@@ -104,8 +104,16 @@ export function EventsPage() {
                   </Table.Td>
                   <Table.Td>{e.register_id}</Table.Td>
                   <Table.Td ta="right">
-                    {e.cost_micros != null ? money(e.cost_micros) : ""}
-                    {e.usage_source && e.usage_source !== "PROVIDER_REPORTED" ? " (est.)" : ""}
+                    {e.charge === "not_charged" ? (
+                      <Text size="sm" c="dimmed">
+                        Not charged
+                      </Text>
+                    ) : (
+                      <>
+                        {e.cost_micros != null ? money(e.cost_micros) : ""}
+                        {e.usage_source && e.usage_source !== "PROVIDER_REPORTED" ? " (est.)" : ""}
+                      </>
+                    )}
                   </Table.Td>
                 </Table.Tr>
               ))}

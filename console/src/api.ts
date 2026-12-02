@@ -237,6 +237,10 @@ export interface EventItem {
   anchor_id: string | null;
   // Plain-language description (backend captain/api/describe.py)
   headline: string;
+  /** Short sentence for the Activity table (no who, no cost: they have their own columns). */
+  summary?: string;
+  /** On Activity, the request's cost joined onto its row: charged, or returned (not charged). */
+  charge?: "charged" | "not_charged";
   outcome: string;
   outcome_tone: string;
   category: string;

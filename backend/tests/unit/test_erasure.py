@@ -182,7 +182,7 @@ def test_ledger_holds_no_personal_ids_but_views_show_the_person(env: Any) -> Non
     assert any(i["key"] == PERSON for i in v["by_person"]["items"])
     assert any(p["principal_id"] == PERSON for p in v["coverage"]["by_person"])
     mine = c.get(f"/admin/v1/events?days=7&principal_id={PERSON}", headers=H()).json()
-    assert mine["total"] >= 3 and {i["principal_id"] for i in mine["items"]} == {PERSON}
+    assert mine["total"] >= 2 and {i["principal_id"] for i in mine["items"]} == {PERSON}
     detail = c.get(f"/admin/v1/requests/{d.request_id}", headers=H()).json()
     assert {e["principal_id"] for e in detail["events"]} == {PERSON}
     kills = [i for i in c.get("/admin/v1/events?days=7&kind=admin", headers=H()).json()["items"]

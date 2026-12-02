@@ -51,8 +51,8 @@ REASONS: dict[str, str] = {
     "the text.",
     ReasonCode.APPROVAL_REQUIRED: "This action needs a person's approval first.",
     ReasonCode.CONTENT_TOO_LARGE: "The request was too large.",
-    ReasonCode.CONTROL_UNAVAILABLE: "A safety check could not run, so Captain refused to be "
-    "safe.",
+    ReasonCode.CONTROL_UNAVAILABLE: "This system's risk level needs a safety check that is "
+    "not set up or not working right now, so Captain blocks rather than guess.",
     ReasonCode.CONTROL_UNAVAILABLE_FAIL_OPEN: "A safety check could not run. This lower-risk "
     "system was allowed to continue, and that was recorded.",
     ReasonCode.OBSERVED_ONLY: "Reported after the fact; Captain did not control it.",
@@ -241,6 +241,69 @@ def found_label(detected: Any) -> str | None:
     return phrases[0] if len(phrases) == 1 else ", ".join(phrases[:-1]) + " and " + phrases[-1]
 
 
+# The same kinds in the fewest words, for the short Activity sentence.
+SHORT_FOUND: dict[str, str] = {
+    "EMAIL_ADDRESS": "email", "PHONE_NUMBER": "phone", "CREDIT_CARD": "card number",
+    "IBAN_CODE": "bank account number", "IP_ADDRESS": "IP address", "PERSON": "name",
+    "LOCATION": "location", "US_SSN": "social security number",
+    "IN_AADHAAR": "Aadhaar number", "IN_PAN": "PAN number", "PASSPORT": "passport number",
+    "PASSWORD": "password",
+}  # fmt: skip
+
+
+def _short_found(detected: Any) -> str | None:
+    """`PII:CREDIT_CARD x1, PII:EMAIL_ADDRESS x1` -> "card number and email"."""
+    words: list[str] = []
+    for part in str(detected or "").split(","):
+        entity = part.strip().split(" ")[0].split(":")[-1]
+        w = SHORT_FOUND.get(entity, entity.replace("_", " ").lower()) if entity else ""
+        if w and w not in words:
+            words.append(w)
+    if not words:
+        return None
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def _summary(v: dict[str, Any]) -> str | None:
+    """The Activity table's sentence: what happened, without the who (it has its own
+    column) or the cost (likewise). None means use the full headline."""
+    et = str(v.get("event_type") or "")
+    d: dict[str, Any] = v.get("details") or {}
+    reason = v.get("reason_code")
+    tool, model = v.get("tool"), v.get("model")
+    if tool:
+        thing, to = f"Use of the tool {tool}", f"the tool {tool}"
+    elif v.get("channel") == "BROWSER":
+        thing, to = "Message on an AI website", "the AI website"
+    elif model:
+        thing, to = f"Message to {model}", str(model)
+    else:
+        thing, to = "AI use", "the AI"
+    if et == EventType.CALL_ALLOWED:
+        if d.get("fail_open"):
+            return f"{thing} went through, but one safety check could not run."
+        return f"{thing} went through."
+    if et == EventType.CALL_MASKED:
+        found = _short_found(d.get("detected"))
+        what = found[0].upper() + found[1:] if found else "Personal details"
+        return f"{what} hidden before it went to {to}."
+    if et == EventType.CALL_REFUSED:
+        if reason == ReasonCode.APPROVAL_REQUIRED:
+            return f"{thing} is waiting for approval."
+        found = found_label(d.get("detected"))
+        return f"{thing} was stopped" + (f": it had {found} in it." if found else ".")
+    if et == EventType.TOOL_HELD:
+        return f"Wants to use the tool {tool}. Waiting for approval."
+    if et == EventType.TOOL_EXECUTED:
+        ok = str(d.get("outcome") or "ok") == "ok"
+        return f"Used the tool {tool}" + ("." if ok else ", but the tool reported a problem.")
+    if et == EventType.USAGE_SETTLED:
+        return f"Charged for this {'use' if tool else 'message'}."
+    if et == EventType.USAGE_RELEASED:
+        return "Did not finish, so nothing was charged."
+    return None
+
+
 def _act(v: dict[str, Any]) -> tuple[str, str, str]:
     """What the person did, as (present, past, noun): ("send a message to gpt-4o",
     "sent a message to gpt-4o", "message to gpt-4o")."""
@@ -275,6 +338,7 @@ def describe(v: dict[str, Any]) -> dict[str, Any]:
     """`v` is an event as the Admin API shows it (event_view): already resolved to people."""
     out = _describe(v)
     out["who"] = who_column(v.get("principal_id"))
+    out["summary"] = _summary(v) or out["headline"]
     return out
 
 
