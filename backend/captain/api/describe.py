@@ -126,6 +126,7 @@ FOUND: dict[str, str] = {
     "IN_AADHAAR": "an Aadhaar number",
     "IN_PAN": "a PAN number",
     "PASSPORT": "a passport number",
+    "PASSWORD": "a password",
     "prompt_injection": "a prompt-injection attempt",
 }
 
@@ -248,7 +249,8 @@ def describe(v: dict[str, Any]) -> dict[str, Any]:
             )  # fmt: skip
         return _result("allowed", f"{_possessive(who)} {_target(v)} was allowed.", cat, who, None)
     if et == EventType.CALL_MASKED:
-        hid = f" {found[0].upper() + found[1:]} was hidden first." if found else ""
+        verb = "were" if found and " and " in found else "was"  # several kinds found
+        hid = f" {found[0].upper() + found[1:]} {verb} hidden first." if found else ""
         return _result(
             "hidden",
             f"{_possessive(who)} {_target(v)} was allowed after personal data was hidden.{hid}",
