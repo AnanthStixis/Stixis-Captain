@@ -51,31 +51,32 @@ def test_texts_are_plain_sentences_without_codes() -> None:
     ("event", "outcome", "words"),
     [
         (ev("call.allowed", model="claude-sonnet"), "Allowed",
-         "ravi@corp.example's request to claude-sonnet was allowed."),
+         "ravi@corp.example sent a message to claude-sonnet. It went through."),
         (ev("call.masked", model="vscode", reason_code="PII_REDACTED",
             details={"detected": "PII:EMAIL_ADDRESS x1"}),
-         "Allowed, data hidden", "An email address was hidden first."),
+         "Allowed, data hidden", "Captain hid an email address before passing it on."),
         (ev("call.masked", model="gpt-4o", reason_code="PII_REDACTED",
             details={"detected": "PII:CREDIT_CARD x1, PII:EMAIL_ADDRESS x1, PII:PHONE_NUMBER x1"}),
          "Allowed, data hidden",
-         "A card number, an email address and a phone number were hidden first."),
+         "Captain hid a card number, an email address and a phone number before passing it on."),
         (ev("call.refused", model="vscode", reason_code="BUDGET_EXHAUSTED"),
-         "Blocked", "request to vscode was blocked."),
+         "Blocked", "tried to send a message to vscode, but Captain stopped it."),
         (ev("call.refused", tool="demo.create_issue", reason_code="APPROVAL_REQUIRED"),
-         "Waiting for approval", "use of the tool demo.create_issue needs approval."),
+         "Waiting for approval",
+         "wants to use the tool demo.create_issue. It is waiting for someone"),
         (ev("call.refused", model="x", reason_code="INJECTION_DETECTED",
             details={"detected": "INJECTION:prompt_injection x1"}),
-         "Blocked", "It contained a prompt-injection attempt."),
+         "Blocked", "It had a prompt-injection attempt in it."),
         (ev("usage.settled", model="vscode", cost_micros=40_000, usage_source="PROVIDER_REPORTED"),
-         "Charged", "vscode use cost $0.04."),
+         "Charged", "ravi@corp.example's message to vscode cost $0.04."),
         (ev("tool.held", tool="demo.create_issue"), "Waiting for approval",
-         "is waiting for approval"),
+         "It is waiting for someone to approve it."),
         (ev("key.revoked", principal_id="priya@corp.example",
             details={"key_id": "910c", "reason": "left the company"}),
          "Settings change", "priya@corp.example revoked the Captain key 910c."),
         (ev("killswitch.changed", principal_id="priya@corp.example",
             details={"action": "activate", "scope": "channel", "target": "IDE", "reason": "x"}),
-         "Alert", "turned ON an emergency stop for channel \"IDE\"."),
+         "Alert", "switched on the emergency stop for the IDE channel."),
         (ev("budget.defined", principal_id="priya@corp.example",
             details={"scope": "principal:dev-app", "period": "MONTHLY", "limit": 50_000_000}),
          "Settings change", "set a monthly budget of $50.00 for person dev-app."),
@@ -86,7 +87,7 @@ def test_texts_are_plain_sentences_without_codes() -> None:
                      "v_remote_host": "mcp.atlassian.com"}),
          "Possible bypass", "without going through Captain"),
         (ev("evaluation.scored", details={"overall": 0.3, "low": True}), "Low score",
-         "below the alert level"),
+         "which is below the alert level."),
         (ev("subject.erased", principal_id="priya@corp.example", details={"reason": "DSR-1"}),
          "Erased", "erased a person's identity"),
     ],
@@ -95,6 +96,22 @@ def test_examples_read_naturally(event: dict[str, Any], outcome: str, words: str
     out = describe(event)
     assert out["outcome"] == outcome
     assert words in out["headline"], out["headline"]
+
+
+def test_an_app_key_reads_as_the_app_never_its_raw_id() -> None:
+    out = describe(ev("call.masked", principal_id="app:sumotest", model="gpt-4o",
+                      reason_code="PII_REDACTED",
+                      details={"detected":
+                               "PII:EMAIL_ADDRESS x1, PII:PHONE_NUMBER x1"}))  # fmt: skip
+    assert out["headline"] == (
+        "The sumotest app sent a message to gpt-4o. Captain hid an email address and a phone "
+        "number before passing it on."
+    )
+    assert out["who"] == "sumotest (app)" and "app:" not in out["headline"]
+    cost = describe(ev("usage.settled", principal_id="app:sumotest", model="gpt-4o",
+                       cost_micros=4005, usage_source="PROVIDER_REPORTED"))  # fmt: skip
+    assert cost["headline"] == "The sumotest app's message to gpt-4o cost $0.0040."
+    assert who_label("app:sumotest") == "the sumotest app"
 
 
 def test_reason_is_explained_and_raw_codes_never_appear_in_the_headline() -> None:
@@ -113,7 +130,8 @@ def test_helpers() -> None:
     assert inv["headline"] == "VS Code was running on a computer used by an unrecognised user."
     assert inv["who"] == "An unrecognised user"
     nobody = describe(ev("call.refused", principal_id=None, reason_code="AUTH_INVALID"))
-    assert nobody["headline"].startswith("Someone not identified's request")
+    assert nobody["headline"] == "Someone not identified tried to use AI, but Captain stopped it."
+    assert nobody["who"] == "Someone not identified"
     assert scope_label("ptool:ravi:jira.x") == "person ravi using tool jira.x"
     assert scope_label("org:dev-org") == "the whole organisation"
     assert found_label("PII:EMAIL_ADDRESS x1, PII:PHONE_NUMBER x2") == (
