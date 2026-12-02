@@ -3,7 +3,6 @@ import {
   Badge,
   Button,
   Code,
-  CopyButton,
   Drawer,
   Group,
   Modal,
@@ -15,6 +14,7 @@ import {
   Timeline,
   Title,
 } from "@mantine/core";
+import { CopyButton } from "../components/CopyButton";
 import {
   IconBuilding,
   IconDownload,

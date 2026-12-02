@@ -1,4 +1,5 @@
-import { Alert, Badge, Button, Card, Checkbox, Code, CopyButton, Group, List, Loader, Modal, SimpleGrid, Stack, Table, Text, Title } from "@mantine/core";
+import { Alert, Badge, Button, Card, Checkbox, Code, Group, List, Loader, Modal, SimpleGrid, Stack, Table, Text, Title } from "@mantine/core";
+import { CopyButton } from "../components/CopyButton";
 import { IconBook, IconDownload } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useState, type ReactNode } from "react";

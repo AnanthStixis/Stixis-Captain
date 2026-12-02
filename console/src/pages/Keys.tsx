@@ -4,7 +4,6 @@ import {
   Badge,
   Button,
   Code,
-  CopyButton,
   Group,
   Modal,
   ScrollArea,
@@ -15,6 +14,7 @@ import {
   Text,
   TextInput,
 } from "@mantine/core";
+import { CopyButton } from "../components/CopyButton";
 import { IconKey, IconUserX } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
