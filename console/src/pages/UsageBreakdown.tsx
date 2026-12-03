@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import { api, type UsageBreakdown, type UserView } from "../api";
 import { PageHeader, QueryState, StatCard } from "../components/common";
+import { ConsumptionPanel } from "../components/Consumption";
 import { EmptyState, LineTabs, Meter, Section, StatusBadge } from "../components/ui";
 import { money, moneyShort, pctText } from "../format";
 import { C } from "../theme";
@@ -40,7 +41,7 @@ export function UsageBreakdownPage() {
     <>
       <PageHeader
         title="Usage"
-        description="AI calls and cost by person, team and app. Each call counts for the person or app that owns the Captain key and the team chosen on that key."
+        description="AI calls, cost and budget use by person, team and app. Each call counts for the person or app that owns the Captain key and the team chosen on that key."
         actions={
           <>
             <Select
@@ -70,7 +71,9 @@ export function UsageBreakdownPage() {
             <StatCard label={`${dim.label} with usage`} value={d.items.length.toLocaleString()} />
           </SimpleGrid>
         )}
-        <Section flush title={`Usage by ${dim.label.toLowerCase()}`}>
+        {/* The budget period (this month or today), not the period chosen above. */}
+        <ConsumptionPanel />
+        <Section flush title={`Usage by ${dim.label.toLowerCase()}`} description={d ? `Last ${d.period_days} days` : undefined}>
           <LineTabs
             label="Group by"
             value={tab}

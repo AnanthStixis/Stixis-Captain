@@ -1,6 +1,6 @@
 """Budget used this period, by person, team, app, tool, AI model and cost centre.
 
-The "Budget used" panel on Activity. One row for each person (team, app, ...) that spent
+The "Budget used" panel on Usage. One row for each person (team, app, ...) that spent
 in the company budget's current period, or that has a spending limit of its own:
 - what it spent, from the costs settled in the evidence ledger;
 - that spend as a share of the company budget (of all spend when the company has none);

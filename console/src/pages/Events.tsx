@@ -7,7 +7,6 @@ import { useState } from "react";
 import { api, type EventItem, type RegisterEntry } from "../api";
 import { can, useMe } from "../App";
 import { PageHeader, QueryState } from "../components/common";
-import { ConsumptionPanel } from "../components/Consumption";
 import { Code, EmptyState, Pager, QuickViews, Section, StatusBadge, toneOf, Who } from "../components/ui";
 import { ago, money, when } from "../format";
 import { C } from "../theme";
@@ -123,7 +122,6 @@ export function EventsPage() {
           </Button>
         }
       />
-      <ConsumptionPanel />
       <Section
         flush
         title="All activity"
