@@ -47,8 +47,8 @@ function OwnUse({ own }: { own: LimitUse }) {
   );
 }
 
-/** Activity's "Budget used" card: this period's spend by person, team, app, tool, model and
- * cost centre, as a share of each one's own limit and of the company budget. */
+/** The Usage page's "Budget used" card: this period's spend by person, team, app, tool, model
+ * and cost centre, as a share of each one's own limit and of the company budget. */
 export function ConsumptionPanel() {
   const me = useMe().data;
   const allowed = can(me, "budget:read");
@@ -88,7 +88,6 @@ export function ConsumptionPanel() {
 
   return (
     <Section
-      mb="lg"
       flush
       title={`Budget used ${when}`}
       description={
