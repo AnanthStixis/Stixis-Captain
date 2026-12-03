@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { api, type EventItem } from "../api";
 import { PageHeader, QueryState } from "../components/common";
+import { ConsumptionPanel } from "../components/Consumption";
 import { money, when } from "../format";
 
 const PAGE = 25;
@@ -73,6 +74,7 @@ export function EventsPage() {
           </Group>
         }
       />
+      <ConsumptionPanel />
       <QueryState isLoading={q.isLoading} error={q.error} empty={q.data?.total === 0} emptyText="Nothing happened in this period.">
         <ScrollArea>
           <Table striped highlightOnHover miw={900}>

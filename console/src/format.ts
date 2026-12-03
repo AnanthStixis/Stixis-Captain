@@ -29,6 +29,34 @@ export function pct(part: number, whole: number): number {
   return whole > 0 ? Math.min(100, Math.round((part / whole) * 100)) : 0;
 }
 
+/** A percentage as text: "<0.1%" when something was spent but it rounds to nothing,
+ * one decimal under 10 ("4.6%"), whole numbers above ("25%", "120%"). */
+export function pctText(value: number | null | undefined, spent = 0): string {
+  if (value == null) return "—";
+  if ((value > 0 && value < 0.1) || (value === 0 && spent > 0)) return "<0.1%";
+  return `${value < 10 ? Math.round(value * 10) / 10 : Math.round(value)}%`;
+}
+
+/** Colour for how much of a limit is used, as on Budgets: red at the limit, yellow from 80%. */
+export function usedColor(usedPct: number): string {
+  return usedPct >= 100 ? "red" : usedPct >= 80 ? "yellow" : "teal";
+}
+
+/** How a Captain key connects (the key's application, before any "."). */
+export const TOOLS = [
+  { value: "vscode", label: "VS Code / GitHub Copilot" },
+  { value: "claude-code", label: "Claude Code" },
+  { value: "browser", label: "Browser extension" },
+  { value: "mcp", label: "MCP tools (VS Code, Claude Desktop, Cursor)" },
+  { value: "desktop", label: "Desktop agent" },
+  { value: "sdk", label: "Python / JS / .NET code (SDK)" },
+  { value: "api", label: "Direct API calls" },
+  { value: "other", label: "Something else" },
+];
+export const TOOL_LABEL: Record<string, string> = Object.fromEntries(
+  TOOLS.map((t) => [t.value, t.label]),
+);
+
 export const DECISION_COLOR: Record<string, string> = {
   ALLOW: "teal",
   ALLOW_WITH_LIMITS: "teal",

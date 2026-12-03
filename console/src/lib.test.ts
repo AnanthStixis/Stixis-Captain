@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError, getToken, setCsrf, setToken } from "./api";
-import { money, pct, sourceLabel } from "./format";
+import { money, pct, pctText, sourceLabel, usedColor } from "./format";
 
 describe("format", () => {
   it("shows micro-unit money without rounding small dev amounts to zero", () => {
@@ -18,6 +18,18 @@ describe("format", () => {
     expect(pct(50, 100)).toBe(50);
     expect(pct(150, 100)).toBe(100);
     expect(pct(1, 0)).toBe(0);
+  });
+  it("writes shares of a budget so small spend never reads as 0%", () => {
+    expect(pctText(0.01)).toBe("<0.1%");
+    expect(pctText(0, 5_561)).toBe("<0.1%"); // spent something, rounds to nothing
+    expect(pctText(0)).toBe("0%");
+    expect(pctText(4.56)).toBe("4.6%");
+    expect(pctText(25.4)).toBe("25%");
+    expect(pctText(150)).toBe("150%"); // an alert-only limit can be passed
+    expect(pctText(null)).toBe("—");
+  });
+  it("colours a limit's use like Budgets does", () => {
+    expect([usedColor(10), usedColor(80), usedColor(100)]).toEqual(["teal", "yellow", "red"]);
   });
 });
 

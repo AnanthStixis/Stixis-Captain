@@ -30,7 +30,7 @@ import {
 } from "../components/common";
 import { SetupSteps, useReadiness } from "../components/SetupSteps";
 import { TeamInput } from "../components/TeamInput";
-import { when } from "../format";
+import { TOOL_LABEL, TOOLS, when } from "../format";
 
 interface Issued {
   key: KeyView;
@@ -260,20 +260,6 @@ export function KeysPage() {
     </>
   );
 }
-
-const TOOLS = [
-  { value: "vscode", label: "VS Code / GitHub Copilot" },
-  { value: "claude-code", label: "Claude Code" },
-  { value: "browser", label: "Browser extension" },
-  { value: "mcp", label: "MCP tools (VS Code, Claude Desktop, Cursor)" },
-  { value: "desktop", label: "Desktop agent" },
-  { value: "sdk", label: "Python / JS / .NET code (SDK)" },
-  { value: "api", label: "Direct API calls" },
-  { value: "other", label: "Something else" },
-];
-const TOOL_LABEL: Record<string, string> = Object.fromEntries(
-  TOOLS.map((t) => [t.value, t.label]),
-);
 
 function IssueModal({
   opened,
