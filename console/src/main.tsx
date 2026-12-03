@@ -1,8 +1,10 @@
+import "@fontsource-variable/inter";
 import "@mantine/core/styles.css";
 import "@mantine/charts/styles.css";
 import "@mantine/notifications/styles.css";
+import "./styles.css";
 
-import { MantineProvider, createTheme } from "@mantine/core";
+import { MantineProvider } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
@@ -11,12 +13,7 @@ import { BrowserRouter } from "react-router-dom";
 
 import { App } from "./App";
 import { ApiError } from "./api";
-
-const theme = createTheme({
-  primaryColor: "indigo",
-  fontFamily: "Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
-  defaultRadius: "md",
-});
+import { cssVariablesResolver, theme } from "./theme";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -30,7 +27,8 @@ const queryClient = new QueryClient({
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <MantineProvider theme={theme} defaultColorScheme="auto">
+    {/* One light theme for every page (the approved style guide). */}
+    <MantineProvider theme={theme} cssVariablesResolver={cssVariablesResolver} forceColorScheme="light">
       <Notifications position="top-right" />
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>

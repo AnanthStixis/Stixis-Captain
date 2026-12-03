@@ -1,11 +1,14 @@
 import {
+  ActionIcon,
   Alert,
-  Badge,
+  Box,
   Button,
   Group,
+  Menu,
   Modal,
   ScrollArea,
   Select,
+  SimpleGrid,
   Stack,
   Switch,
   Table,
@@ -13,8 +16,21 @@ import {
   Text,
   Textarea,
   TextInput,
+  Tooltip,
+  VisuallyHidden,
 } from "@mantine/core";
-import { IconPlus } from "@tabler/icons-react";
+import {
+  IconArchive,
+  IconBook2,
+  IconCircleCheck,
+  IconCircleDashed,
+  IconDots,
+  IconPencil,
+  IconPlus,
+  IconRestore,
+  IconScale,
+  IconSearch,
+} from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -26,14 +42,21 @@ import {
   notifyOk,
   PageHeader,
   QueryState,
+  TierBadge,
 } from "../components/common";
-
-const TIER_COLOR: Record<string, string> = {
-  TIER_1: "red",
-  TIER_2: "orange",
-  TIER_3: "yellow",
-  TIER_4: "gray",
-};
+import {
+  Code,
+  EmptyState,
+  matches,
+  QuickViews,
+  SearchBox,
+  Section,
+  StatusBadge,
+  useNewFromAddress,
+  useUrlSearch,
+  Who,
+} from "../components/ui";
+import { C } from "../theme";
 
 /** Risk levels and autonomy in plain words (the checks follow policies/captain/data.json). */
 const TIERS = [
@@ -65,12 +88,16 @@ const AUTONOMY = [
   { value: "A3", label: "Acts on its own; a person can step in" },
   { value: "A4", label: "Fully autonomous agent" },
 ];
-const TIER_NAME: Record<string, string> = Object.fromEntries(
-  TIERS.map((t) => [t.value, t.label.replace(" (recommended)", "")]),
-);
-const AUTONOMY_NAME: Record<string, string> = Object.fromEntries(
+export const AUTONOMY_NAME: Record<string, string> = Object.fromEntries(
   AUTONOMY.map((t) => [t.value, t.label]),
 );
+
+type View = "all" | "active" | "retired";
+const VIEWS: { value: View; label: string; test: (e: RegisterEntry) => boolean }[] = [
+  { value: "all", label: "All", test: () => true },
+  { value: "active", label: "Active", test: (e) => e.active },
+  { value: "retired", label: "Retired", test: (e) => !e.active },
+];
 
 export function RegisterPage() {
   const me = useMe().data;
@@ -79,9 +106,48 @@ export function RegisterPage() {
     queryKey: ["register"],
     queryFn: () => api.get<RegisterEntry[]>("/register"),
   });
+  const people = useQuery({
+    queryKey: ["users"],
+    queryFn: () => api.get<UserView[]>("/users"),
+    enabled: can(me, "keys:read"),
+  });
+  const nameOf = (id: string) =>
+    people.data?.find((u) => u.id === id)?.name ?? id;
   const [edit, setEdit] = useState<RegisterEntry | "new" | null>(null);
   const [retiring, setRetiring] = useState<RegisterEntry | null>(null);
+  const [view, setView] = useState<View>("all");
+  const [search, setSearch] = useUrlSearch();
   const write = can(me, "register:write");
+  useNewFromAddress(() => setEdit("new"), write);
+
+  const all = q.data ?? [];
+  const test = VIEWS.find((v) => v.value === view)!.test;
+  const rows = all.filter(
+    (e) =>
+      test(e) &&
+      matches(
+        search,
+        e.id,
+        e.name,
+        e.purpose,
+        e.owner_id,
+        nameOf(e.owner_id),
+        e.cost_centre,
+        ...e.allowed_models,
+      ),
+  );
+  const filtered = !!search.trim() || view !== "all";
+
+  const restore = async (e: RegisterEntry) => {
+    try {
+      await api.put(`/register/${e.id}`, { entry: { ...e, active: true }, approval_ref: null });
+      notifyOk(`${e.name} is active again`);
+      await qc.invalidateQueries({ queryKey: ["register"] });
+    } catch (err) {
+      notifyError(err);
+    }
+  };
+
   return (
     <>
       <PageHeader
@@ -98,107 +164,203 @@ export function RegisterPage() {
           )
         }
       />
-      <QueryState
-        isLoading={q.isLoading}
-        error={q.error}
-        empty={q.data?.length === 0}
-        emptyText="Nothing yet. Press Add an AI use (for example: Coding assistant)."
+      <Section
+        flush
+        title="AI uses"
+        description={
+          q.data
+            ? `${all.length.toLocaleString()} registered, ${all.filter((e) => e.active).length.toLocaleString()} active`
+            : undefined
+        }
+        actions={
+          <SearchBox
+            label="Search AI uses"
+            placeholder="Search name, owner or model"
+            value={search}
+            onChange={setSearch}
+          />
+        }
       >
-        <ScrollArea>
-          <Table striped miw={900}>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>AI use</Table.Th>
-                <Table.Th>Risk level</Table.Th>
-                <Table.Th>What it may do</Table.Th>
-                <Table.Th>Owner / cost centre</Table.Th>
-                <Table.Th>Models</Table.Th>
-                <Table.Th>Status</Table.Th>
-                <Table.Th />
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {q.data?.map((e) => (
-                <Table.Tr key={e.id}>
-                  <Table.Td>
-                    <Text fw={600}>{e.name}</Text>
-                    <Text size="xs" c="dimmed">
-                      {e.purpose}
-                    </Text>
-                  </Table.Td>
-                  <Table.Td>
-                    <Badge
-                      miw="max-content"
-                      color={TIER_COLOR[e.risk_tier]}
-                      style={{ textTransform: "none" }}
+        <Box px={20} py={14}>
+          <QuickViews
+            label="Show"
+            value={view}
+            onChange={setView}
+            items={VIEWS.map((v) => ({
+              value: v.value,
+              label: v.label,
+              count: q.data ? all.filter(v.test).length : null,
+            }))}
+          />
+        </Box>
+        <Box style={{ borderTop: `1px solid ${C.lineSoft}` }}>
+          <QueryState isLoading={q.isLoading} error={q.error}>
+            {all.length === 0 ? (
+              <EmptyState
+                title="No AI uses yet"
+                icon={IconBook2}
+                action={
+                  write && (
+                    <Button
+                      leftSection={<IconPlus size={16} />}
+                      onClick={() => setEdit("new")}
                     >
-                      {TIER_NAME[e.risk_tier] ?? e.risk_tier}
-                    </Badge>
-                    {e.eu_ai_act_high_risk && (
-                      <Badge ml={4} size="xs" color="red" variant="outline">
-                        EU high-risk
-                      </Badge>
-                    )}
-                  </Table.Td>
-                  <Table.Td>{AUTONOMY_NAME[e.autonomy] ?? e.autonomy}</Table.Td>
-                  <Table.Td>
-                    {e.owner_id}
-                    <Text size="xs" c="dimmed">
-                      {e.cost_centre}
-                    </Text>
-                  </Table.Td>
-                  <Table.Td>{e.allowed_models.join(", ") || "—"}</Table.Td>
-                  <Table.Td>
-                    {e.active ? (
-                      <Badge miw="max-content" color="teal" variant="light">
-                        Active
-                      </Badge>
-                    ) : (
-                      <Badge miw="max-content" color="gray">
-                        Retired
-                      </Badge>
-                    )}
-                  </Table.Td>
-                  <Table.Td>
-                    {write && (
-                      <Group gap={4} wrap="nowrap">
-                        <Button
-                          size="xs"
-                          variant="default"
-                          onClick={() => setEdit(e)}
-                        >
-                          Edit
-                        </Button>
-                        {e.active ? (
-                          <Button size="xs" color="red" variant="light" onClick={() => setRetiring(e)}>
-                            Retire
-                          </Button>
-                        ) : (
-                          <Button
-                            size="xs"
-                            variant="light"
-                            onClick={async () => {
-                              try {
-                                await api.put(`/register/${e.id}`, { entry: { ...e, active: true }, approval_ref: null });
-                                notifyOk(`${e.name} is active again`);
-                                await qc.invalidateQueries({ queryKey: ["register"] });
-                              } catch (err) {
-                                notifyError(err);
-                              }
-                            }}
-                          >
-                            Restore
-                          </Button>
-                        )}
-                      </Group>
-                    )}
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-        </ScrollArea>
-      </QueryState>
+                      Add an AI use
+                    </Button>
+                  )
+                }
+              >
+                Describe each approved way of using AI, for example "Coding
+                assistant". Every Captain key belongs to one.
+              </EmptyState>
+            ) : rows.length === 0 ? (
+              <EmptyState
+                title="No AI uses match"
+                icon={IconSearch}
+                action={
+                  filtered && (
+                    <Button
+                      variant="default"
+                      onClick={() => {
+                        setSearch("");
+                        setView("all");
+                      }}
+                    >
+                      Clear search
+                    </Button>
+                  )
+                }
+              >
+                Try another name, owner or model.
+              </EmptyState>
+            ) : (
+              <ScrollArea>
+                <Table highlightOnHover miw={1040}>
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>AI use</Table.Th>
+                      <Table.Th>Risk level</Table.Th>
+                      <Table.Th>What it may do</Table.Th>
+                      <Table.Th>Owner</Table.Th>
+                      <Table.Th>Models</Table.Th>
+                      <Table.Th>Status</Table.Th>
+                      <Table.Th w={56}>
+                        <VisuallyHidden>Actions</VisuallyHidden>
+                      </Table.Th>
+                    </Table.Tr>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {rows.map((e) => (
+                      <Table.Tr key={e.id}>
+                        <Table.Td maw={320}>
+                          <Group gap={8} wrap="nowrap">
+                            <Text size="sm" fw={500} c={C.heading}>
+                              {e.name}
+                            </Text>
+                            <Code>{e.id}</Code>
+                          </Group>
+                          {e.purpose && (
+                            <Text fz={12} c="dimmed" mt={2} lineClamp={2}>
+                              {e.purpose}
+                            </Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          <Stack gap={4} align="flex-start">
+                            <TierBadge value={e.risk_tier} />
+                            {e.eu_ai_act_high_risk && (
+                              <StatusBadge tone="crit" icon={IconScale} size="sm">
+                                EU high-risk
+                              </StatusBadge>
+                            )}
+                          </Stack>
+                        </Table.Td>
+                        <Table.Td maw={220}>
+                          <Text size="sm">{AUTONOMY_NAME[e.autonomy] ?? e.autonomy}</Text>
+                        </Table.Td>
+                        <Table.Td maw={240}>
+                          <Who name={nameOf(e.owner_id)} sub={e.cost_centre ? `Cost centre: ${e.cost_centre}` : undefined} />
+                        </Table.Td>
+                        <Table.Td maw={240}>
+                          {e.allowed_models.length ? (
+                            <Group gap={4}>
+                              {e.allowed_models.slice(0, 3).map((m) => (
+                                <Code key={m}>{m}</Code>
+                              ))}
+                              {e.allowed_models.length > 3 && (
+                                <Tooltip label={e.allowed_models.slice(3).join(", ")} multiline maw={280}>
+                                  <Text span fz={12} c="dimmed">
+                                    +{e.allowed_models.length - 3} more
+                                  </Text>
+                                </Tooltip>
+                              )}
+                            </Group>
+                          ) : (
+                            <Text span size="sm" c="dimmed">
+                              None yet
+                            </Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          {e.active ? (
+                            <StatusBadge tone="good" icon={IconCircleCheck} size="sm">
+                              Active
+                            </StatusBadge>
+                          ) : (
+                            <StatusBadge tone="neutral" icon={IconCircleDashed} size="sm">
+                              Retired
+                            </StatusBadge>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          {write && (
+                            <Menu position="bottom-end" width={190}>
+                              <Menu.Target>
+                                <ActionIcon
+                                  variant="subtle"
+                                  color="gray"
+                                  aria-label={`Actions for ${e.name}`}
+                                >
+                                  <IconDots size={18} />
+                                </ActionIcon>
+                              </Menu.Target>
+                              <Menu.Dropdown>
+                                <Menu.Item
+                                  leftSection={<IconPencil size={16} />}
+                                  onClick={() => setEdit(e)}
+                                >
+                                  Edit
+                                </Menu.Item>
+                                <Menu.Divider />
+                                {e.active ? (
+                                  <Menu.Item
+                                    color="red"
+                                    leftSection={<IconArchive size={16} />}
+                                    onClick={() => setRetiring(e)}
+                                  >
+                                    Retire
+                                  </Menu.Item>
+                                ) : (
+                                  <Menu.Item
+                                    leftSection={<IconRestore size={16} />}
+                                    onClick={() => void restore(e)}
+                                  >
+                                    Restore
+                                  </Menu.Item>
+                                )}
+                              </Menu.Dropdown>
+                            </Menu>
+                          )}
+                        </Table.Td>
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </ScrollArea>
+            )}
+          </QueryState>
+        </Box>
+      </Section>
       {retiring && (
         <SafeDeleteModal
           what={`the AI use ${retiring.name}`}
@@ -213,7 +375,7 @@ export function RegisterPage() {
       {edit && (
         <EntryModal
           entry={edit === "new" ? null : edit}
-          taken={(q.data ?? []).map((x) => x.id)}
+          taken={all.map((x) => x.id)}
           onClose={() => setEdit(null)}
         />
       )}
@@ -301,7 +463,7 @@ export function EntryModal({
           minRows={2}
           required
         />
-        <Group grow align="flex-start">
+        <SimpleGrid cols={{ base: 1, xs: 2 }}>
           <Select
             label="Owner"
             description="Who answers for this AI use"
@@ -317,7 +479,7 @@ export function EntryModal({
             value={costCentre}
             onChange={(x) => setCostCentre(x.currentTarget.value)}
           />
-        </Group>
+        </SimpleGrid>
         <Select
           label="Risk level"
           description={tierHelp}

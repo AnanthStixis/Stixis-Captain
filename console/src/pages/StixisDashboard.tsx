@@ -1,10 +1,13 @@
-import { Badge, Card, Group, Progress, SimpleGrid, Stack, Text, Title } from "@mantine/core";
+import { Box, Button, Grid, SimpleGrid, Stack, Text, Tooltip } from "@mantine/core";
+import { IconActivity, IconArrowRight, IconBuilding, IconCircleCheck, IconHeartbeat, IconHistory, IconUsers, IconAlertTriangle } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 
 import { api } from "../api";
-import { PageHeader, QueryState, StatCard } from "../components/common";
-import { when } from "../format";
+import { PageHeader, QueryState } from "../components/common";
+import { EmptyState, IconTile, KpiCard, RankBar, Section, StatusBadge } from "../components/ui";
+import { ago, when } from "../format";
+import { C, TONES } from "../theme";
 
 interface Dashboard {
   companies: number;
@@ -24,87 +27,120 @@ const STEPS: [keyof Dashboard["pipeline"], string][] = [
   ["healthy", "Healthy"],
 ];
 
+const toCompanies = (
+  <Button component={Link} to="/companies" variant="subtle" size="compact-sm" rightSection={<IconArrowRight size={14} />}>
+    Companies
+  </Button>
+);
+
 export function StixisDashboardPage() {
-  const nav = useNavigate();
   const q = useQuery({ queryKey: ["stixis-dashboard"], queryFn: () => api.get<Dashboard>("/companies/dashboard"), refetchInterval: 60_000 });
   const d = q.data;
   const maxUse = Math.max(1, ...(d?.top_usage.map((u) => u.calls_last_7_days) ?? [1]));
   return (
     <>
-      <PageHeader title="Dashboard" description="All companies on Captain at a glance. Built from each company's health check (counts only); no company's AI activity or evidence comes here." />
+      <PageHeader
+        title="Dashboard"
+        description="All companies on Captain at a glance. Built from each company's health check (counts only); no company's AI activity or evidence comes here."
+      />
       <QueryState isLoading={q.isLoading} error={q.error}>
         {d && (
-          <Stack>
-            <SimpleGrid cols={{ base: 2, md: 4 }}>
-              <StatCard label="Companies" value={d.companies} hint={`${d.status.active} active · ${d.status.onboarding} onboarding · ${d.status.suspended} suspended`} />
-              <StatCard label="Healthy installs" value={d.health.healthy} color="green" hint={`${d.health.problem} with a problem`} />
-              <StatCard label="People on Captain" value={d.totals.users.toLocaleString()} hint={`${d.totals.org_admins} org admins`} />
-              <StatCard label="AI uses (7 days)" value={d.totals.calls_last_7_days.toLocaleString()} hint={`${d.totals.active_keys} Captain keys in use`} />
+          <Stack gap="lg">
+            <SimpleGrid cols={{ base: 1, xs: 2, lg: 4 }} spacing={20}>
+              <KpiCard
+                label="Companies"
+                icon={IconBuilding}
+                value={d.companies.toLocaleString()}
+                note={`${d.status.active} active · ${d.status.onboarding} onboarding · ${d.status.suspended} suspended`}
+              />
+              <KpiCard
+                label="Healthy installs"
+                icon={IconHeartbeat}
+                value={d.health.healthy.toLocaleString()}
+                valueColor={TONES.good.text}
+                note={d.health.problem ? `${d.health.problem} with a problem` : "No problems"}
+              />
+              <KpiCard label="People on Captain" icon={IconUsers} value={d.totals.users.toLocaleString()} note={`${d.totals.org_admins} org ${d.totals.org_admins === 1 ? "admin" : "admins"}`} />
+              <KpiCard
+                label="AI uses, 7 days"
+                icon={IconActivity}
+                value={d.totals.calls_last_7_days.toLocaleString()}
+                note={`${d.totals.active_keys.toLocaleString()} Captain keys in use`}
+              />
             </SimpleGrid>
-            <SimpleGrid cols={{ base: 1, md: 2 }}>
-              <Card withBorder>
-                <Title order={5} mb="sm">Onboarding</Title>
-                <Stack gap="xs">
-                  {STEPS.map(([k, label]) => (
-                    <div key={k}>
-                      <Group justify="space-between">
-                        <Text size="sm">{label}</Text>
-                        <Text size="sm" fw={500}>{d.pipeline[k]} / {d.companies}</Text>
-                      </Group>
-                      <Progress value={d.companies ? (100 * d.pipeline[k]) / d.companies : 0} color={k === "healthy" ? "green" : "blue"} />
-                    </div>
-                  ))}
-                </Stack>
-              </Card>
-              <Card withBorder>
-                <Title order={5} mb="sm">Needs attention</Title>
-                {d.needs_attention.length === 0 ? (
-                  <Text size="sm" c="dimmed">Nothing right now. All companies are fine.</Text>
-                ) : (
-                  <Stack gap="xs">
-                    {d.needs_attention.map((a) => (
-                      <Group key={a.code + a.reason} justify="space-between" wrap="nowrap" style={{ cursor: "pointer" }} onClick={() => nav("/companies")}>
-                        <Text size="sm" fw={500}>{a.name}</Text>
-                        <Badge color="orange" variant="light" style={{ textTransform: "none" }}>{a.reason}</Badge>
-                      </Group>
+            <Grid gutter={20}>
+              <Grid.Col span={{ base: 12, lg: 6 }}>
+                <Section title="Onboarding" description="How far each company has got" h="100%">
+                  <Stack gap={14}>
+                    {STEPS.map(([k, label]) => (
+                      <RankBar key={k} label={label} value={d.pipeline[k]} max={d.companies} display={`${d.pipeline[k]} of ${d.companies}`} />
                     ))}
                   </Stack>
-                )}
-              </Card>
-              <Card withBorder>
-                <Title order={5} mb="sm">Most AI use (7 days)</Title>
-                {d.top_usage.length === 0 ? (
-                  <Text size="sm" c="dimmed">No health checks with usage yet.</Text>
-                ) : (
-                  <Stack gap="xs">
-                    {d.top_usage.map((u) => (
-                      <div key={u.code}>
-                        <Group justify="space-between">
-                          <Text size="sm">{u.name}</Text>
-                          <Text size="sm" fw={500}>{u.calls_last_7_days.toLocaleString()}</Text>
-                        </Group>
-                        <Progress value={(100 * u.calls_last_7_days) / maxUse} />
-                      </div>
-                    ))}
-                  </Stack>
-                )}
-              </Card>
-              <Card withBorder>
-                <Title order={5} mb="sm">Recent changes</Title>
-                {d.recent_changes.length === 0 ? (
-                  <Text size="sm" c="dimmed">No company changes yet.</Text>
-                ) : (
-                  <Stack gap={6}>
-                    {d.recent_changes.map((r, i) => (
-                      <Group key={i} justify="space-between" wrap="nowrap" align="flex-start">
-                        <Text size="sm">{r.headline}</Text>
-                        <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{when(r.when)}</Text>
-                      </Group>
-                    ))}
-                  </Stack>
-                )}
-              </Card>
-            </SimpleGrid>
+                </Section>
+              </Grid.Col>
+              <Grid.Col span={{ base: 12, lg: 6 }}>
+                <Section flush title="Needs attention" actions={toCompanies} h="100%">
+                  {d.needs_attention.length === 0 ? (
+                    <EmptyState title="All companies are fine" icon={IconCircleCheck} />
+                  ) : (
+                    <Box>
+                      {d.needs_attention.map((a, n) => (
+                        <Box
+                          key={a.code + a.reason}
+                          component={Link}
+                          to="/companies"
+                          className="cp-row"
+                          style={{ alignItems: "center", ...(n === 0 ? { borderTop: 0 } : {}) }}
+                        >
+                          <IconTile icon={IconAlertTriangle} tone="serious" />
+                          <Text size="sm" fw={500} c={C.heading} style={{ flex: 1, minWidth: 0 }} truncate>
+                            {a.name}
+                          </Text>
+                          <StatusBadge tone="serious" size="sm">
+                            {a.reason}
+                          </StatusBadge>
+                        </Box>
+                      ))}
+                    </Box>
+                  )}
+                </Section>
+              </Grid.Col>
+              <Grid.Col span={{ base: 12, lg: 6 }}>
+                <Section title="Most AI use" description="Calls in the last 7 days" h="100%">
+                  {d.top_usage.length === 0 ? (
+                    <EmptyState title="No usage reported yet" icon={IconActivity} />
+                  ) : (
+                    <Stack gap={14}>
+                      {d.top_usage.map((u) => (
+                        <RankBar key={u.code} label={u.name} value={u.calls_last_7_days} max={maxUse} />
+                      ))}
+                    </Stack>
+                  )}
+                </Section>
+              </Grid.Col>
+              <Grid.Col span={{ base: 12, lg: 6 }}>
+                <Section flush title="Recent changes" h="100%">
+                  {d.recent_changes.length === 0 ? (
+                    <EmptyState title="No company changes yet" icon={IconHistory} />
+                  ) : (
+                    <Box>
+                      {d.recent_changes.map((r, i) => (
+                        <Box key={i} className="cp-row" style={{ alignItems: "flex-start", ...(i === 0 ? { borderTop: 0 } : {}) }}>
+                          <Text size="sm" c={C.body} style={{ flex: 1, minWidth: 0 }}>
+                            {r.headline}
+                          </Text>
+                          <Tooltip label={when(r.when)}>
+                            <Text fz={12} c="dimmed" style={{ whiteSpace: "nowrap" }}>
+                              {ago(r.when)}
+                            </Text>
+                          </Tooltip>
+                        </Box>
+                      ))}
+                    </Box>
+                  )}
+                </Section>
+              </Grid.Col>
+            </Grid>
           </Stack>
         )}
       </QueryState>

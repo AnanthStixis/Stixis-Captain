@@ -12,6 +12,37 @@ export function when(iso: string | null | undefined): string {
   return new Date(iso).toLocaleString();
 }
 
+/** "Just now", "2 min ago", "3 h ago", "Yesterday", "Mon", then "Nov 24". */
+export function ago(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return "—";
+  const t = new Date(iso).getTime();
+  const s = Math.round((now - t) / 1000);
+  if (s < 45) return "Just now";
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  const d = new Date(t);
+  const today = new Date(now);
+  const days = Math.round((new Date(today.toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 86400000);
+  if (days === 1) return "Yesterday";
+  if (days < 7) return d.toLocaleDateString(undefined, { weekday: "short" });
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", ...(d.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}) });
+}
+
+/** "Dec 3", or "Dec 3, 2025" in another year. */
+export function day(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
+}
+
+/** Whole dollars for big figures ("$3,833"), cents below $1,000, more digits below a cent. */
+export function moneyShort(micros: number | null | undefined): string {
+  if (micros == null) return "—";
+  const usd = micros / 1_000_000;
+  if (Math.abs(usd) >= 1000) return usd.toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+  return money(micros);
+}
+
 const SOURCE_NAMES: Record<string, string> = {
   anthropic_claude_code: "Claude Code (Anthropic analytics)",
   github_copilot: "GitHub Copilot",

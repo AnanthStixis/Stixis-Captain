@@ -1,6 +1,5 @@
 import {
   Alert,
-  Badge,
   Button,
   Checkbox,
   Group,
@@ -14,12 +13,15 @@ import {
   Text,
   TextInput,
 } from "@mantine/core";
+import { IconCircleCheck, IconSearch } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { api, type RegisterEntry } from "../api";
+import { C } from "../theme";
 import { notifyError, notifyOk } from "./common";
 import { SetupSteps } from "./SetupSteps";
+import { StatusBadge } from "./ui";
 
 interface LiveModel {
   id: string;
@@ -95,7 +97,7 @@ export function ProviderModelsModal({
     >
       {done ? (
         <Stack>
-          <Alert color="teal">
+          <Alert color="green" icon={<IconCircleCheck size={18} />}>
             {chosen.length} model{chosen.length === 1 ? "" : "s"} added with
             prices. What is left before people can use AI:
           </Alert>
@@ -122,12 +124,14 @@ export function ProviderModelsModal({
             A different contract price can be set later on Models &amp; tools.
           </Text>
           <TextInput
+            aria-label="Filter models"
+            leftSection={<IconSearch size={16} />}
             placeholder="Filter, e.g. mini"
             value={filter}
             onChange={(e) => setFilter(e.currentTarget.value)}
           />
-          <ScrollArea h={320}>
-            <Table striped>
+          <ScrollArea h={320} style={{ border: `1px solid ${C.line}`, borderRadius: 10 }}>
+            <Table highlightOnHover stickyHeader>
               <Table.Thead>
                 <Table.Tr>
                   <Table.Th />
@@ -143,9 +147,9 @@ export function ProviderModelsModal({
                     <Table.Tr key={m.id}>
                       <Table.Td>
                         {m.added_as ? (
-                          <Badge variant="light" color="teal">
+                          <StatusBadge tone="good" icon={IconCircleCheck} size="sm">
                             Added
-                          </Badge>
+                          </StatusBadge>
                         ) : (
                           <Checkbox
                             aria-label={`Add ${m.id}`}

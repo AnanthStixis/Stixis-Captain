@@ -1,17 +1,31 @@
 import {
+  ActionIcon,
   Autocomplete,
-  Badge,
+  Box,
   Button,
   Checkbox,
   Group,
+  Menu,
   Modal,
   ScrollArea,
+  SimpleGrid,
   Stack,
   Table,
   Text,
   TextInput,
+  VisuallyHidden,
 } from "@mantine/core";
-import { IconUserPlus } from "@tabler/icons-react";
+import {
+  IconCircleCheck,
+  IconCircleDashed,
+  IconDots,
+  IconPencil,
+  IconSearch,
+  IconUserCheck,
+  IconUserOff,
+  IconUserPlus,
+  IconUsers,
+} from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -19,12 +33,9 @@ import { api, type UserView } from "../api";
 import { SafeDeleteModal } from "../components/SafeDelete";
 import { TeamInput } from "../components/TeamInput";
 import { can, useMe, useStixis, roleText } from "../App";
-import {
-  notifyError,
-  notifyOk,
-  PageHeader,
-  QueryState,
-} from "../components/common";
+import { notifyError, notifyOk, PageHeader, QueryState } from "../components/common";
+import { EmptyState, matches, QuickViews, SearchBox, Section, StatusBadge, useNewFromAddress, useUrlSearch, Who } from "../components/ui";
+import { C } from "../theme";
 
 /** What each console access level lets someone do, in plain words. */
 export const ROLE_HELP: Record<string, string> = {
@@ -66,6 +77,14 @@ export const ROLES = [
   "content_reviewer",
 ];
 
+type View = "all" | "active" | "console" | "inactive";
+const VIEWS: { value: View; label: string; test: (u: UserView) => boolean }[] = [
+  { value: "all", label: "All", test: () => true },
+  { value: "active", label: "Active", test: (u) => u.active },
+  { value: "console", label: "Console access", test: (u) => u.roles.length > 0 },
+  { value: "inactive", label: "Deactivated", test: (u) => !u.active },
+];
+
 export function UsersPage() {
   const stixis = useStixis();
   const me = useMe().data;
@@ -77,6 +96,9 @@ export function UsersPage() {
   const write = can(me, "users:write");
   const [editing, setEditing] = useState<UserView | "new" | null>(null);
   const [leaving, setLeaving] = useState<UserView | null>(null);
+  const [view, setView] = useState<View>("all");
+  const [search, setSearch] = useUrlSearch();
+  useNewFromAddress(() => setEditing("new"), write);
 
   const setActive = async (u: UserView, active: boolean) => {
     try {
@@ -94,6 +116,14 @@ export function UsersPage() {
       notifyError(e);
     }
   };
+
+  const all = q.data ?? [];
+  const test = VIEWS.find((v) => v.value === view)!.test;
+  const rows = all.filter(
+    (u) => test(u) && matches(search, u.name, u.email, u.team, u.job_title),
+  );
+  const filtered = !!search.trim() || view !== "all";
+  const noun = stixis ? "staff" : "people";
 
   return (
     <>
@@ -147,94 +177,182 @@ export function UsersPage() {
         user={editing}
         onClose={() => setEditing(null)}
       />
-      <QueryState
-        isLoading={q.isLoading}
-        error={q.error}
-        empty={q.data?.length === 0}
-        emptyText="No users yet."
+      <Section
+        flush
+        title={stixis ? "Staff" : "People"}
+        description={
+          q.data
+            ? `${all.length.toLocaleString()} ${stixis ? "staff" : all.length === 1 ? "person" : "people"}, ${all.filter((u) => u.active).length.toLocaleString()} active`
+            : undefined
+        }
+        actions={
+          <SearchBox
+            label={`Search ${noun}`}
+            placeholder="Search name, email or team"
+            value={search}
+            onChange={setSearch}
+          />
+        }
       >
-        <ScrollArea>
-          <Table striped miw={760}>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Name</Table.Th>
-                <Table.Th>Email</Table.Th>
-                <Table.Th>Job title</Table.Th>
-                <Table.Th>Team</Table.Th>
-                <Table.Th>Console access</Table.Th>
-                <Table.Th>Status</Table.Th>
-                <Table.Th />
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {q.data?.map((u) => (
-                <Table.Tr key={u.id}>
-                  <Table.Td>{u.name}</Table.Td>
-                  <Table.Td>{u.email}</Table.Td>
-                  <Table.Td>{u.job_title ?? "—"}</Table.Td>
-                  <Table.Td>{u.team ?? "—"}</Table.Td>
-                  <Table.Td>
-                    <Group gap={4}>
-                      {u.roles.length ? (
-                        u.roles.map((r) => (
-                          <Badge
-                            key={r}
-                            variant="light"
-                            style={{ textTransform: "none" }}
-                          >
-                            {roleText([r], false)}
-                          </Badge>
-                        ))
-                      ) : (
-                        <Text size="sm" c="dimmed">
-                          Uses AI only
-                        </Text>
-                      )}
-                    </Group>
-                  </Table.Td>
-                  <Table.Td>
-                    <Badge color={u.active ? "teal" : "gray"} variant="light">
-                      {u.active ? "Active" : "Deactivated"}
-                    </Badge>
-                  </Table.Td>
-                  <Table.Td>
-                    {write && (
-                      <Group gap={4} wrap="nowrap">
-                        <Button
-                          size="xs"
-                          variant="default"
-                          onClick={() => setEditing(u)}
-                        >
-                          Edit
-                        </Button>
-                        {u.active ? (
-                          <Button
-                            size="xs"
-                            color="red"
-                            variant="light"
-                            onClick={() => setLeaving(u)}
-                          >
-                            Deactivate
-                          </Button>
-                        ) : (
-                          <Button
-                            size="xs"
-                            variant="light"
-                            onClick={() => void setActive(u, true)}
-                          >
-                            Reactivate
-                          </Button>
-                        )}
-                      </Group>
-                    )}
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-        </ScrollArea>
-      </QueryState>
+        <Box px={20} py={14}>
+          <QuickViews
+            label="Show"
+            value={view}
+            onChange={setView}
+            items={VIEWS.map((v) => ({
+              value: v.value,
+              label: v.label,
+              count: q.data ? all.filter(v.test).length : null,
+            }))}
+          />
+        </Box>
+        <Box style={{ borderTop: `1px solid ${C.lineSoft}` }}>
+          <QueryState isLoading={q.isLoading} error={q.error}>
+            {all.length === 0 ? (
+              <EmptyState
+                title="No users yet"
+                icon={IconUsers}
+                action={
+                  write && (
+                    <Button
+                      leftSection={<IconUserPlus size={16} />}
+                      onClick={() => setEditing("new")}
+                    >
+                      Add user
+                    </Button>
+                  )
+                }
+              >
+                Add the people who use AI through Captain. Most only need a
+                Captain key, not console access.
+              </EmptyState>
+            ) : rows.length === 0 ? (
+              <EmptyState
+                title="No one matches"
+                icon={IconSearch}
+                action={
+                  filtered && (
+                    <Button
+                      variant="default"
+                      onClick={() => {
+                        setSearch("");
+                        setView("all");
+                      }}
+                    >
+                      Clear search
+                    </Button>
+                  )
+                }
+              >
+                Try another name, email or team.
+              </EmptyState>
+            ) : (
+              <ScrollArea>
+                <Table highlightOnHover miw={860}>
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>Person</Table.Th>
+                      <Table.Th>Job title</Table.Th>
+                      <Table.Th>Team</Table.Th>
+                      <Table.Th>Console access</Table.Th>
+                      <Table.Th>Status</Table.Th>
+                      <Table.Th w={56}>
+                        <VisuallyHidden>Actions</VisuallyHidden>
+                      </Table.Th>
+                    </Table.Tr>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {rows.map((u) => (
+                      <Table.Tr key={u.id}>
+                        <Table.Td maw={300}>
+                          <Who name={u.name} sub={u.email} />
+                        </Table.Td>
+                        <Table.Td>{u.job_title || <Dash />}</Table.Td>
+                        <Table.Td>{u.team || <Dash />}</Table.Td>
+                        <Table.Td>
+                          {u.roles.length ? (
+                            <Group gap={6}>
+                              {u.roles.map((r) => (
+                                <StatusBadge key={r} tone="neutral" size="sm">
+                                  {roleText([r], false)}
+                                </StatusBadge>
+                              ))}
+                            </Group>
+                          ) : (
+                            <Text size="sm" c="dimmed">
+                              Uses AI only
+                            </Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          {u.active ? (
+                            <StatusBadge tone="good" icon={IconCircleCheck} size="sm">
+                              Active
+                            </StatusBadge>
+                          ) : (
+                            <StatusBadge tone="neutral" icon={IconCircleDashed} size="sm">
+                              Deactivated
+                            </StatusBadge>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          {write && (
+                            <Menu position="bottom-end" width={190}>
+                              <Menu.Target>
+                                <ActionIcon
+                                  variant="subtle"
+                                  color="gray"
+                                  aria-label={`Actions for ${u.name}`}
+                                >
+                                  <IconDots size={18} />
+                                </ActionIcon>
+                              </Menu.Target>
+                              <Menu.Dropdown>
+                                <Menu.Item
+                                  leftSection={<IconPencil size={16} />}
+                                  onClick={() => setEditing(u)}
+                                >
+                                  Edit
+                                </Menu.Item>
+                                <Menu.Divider />
+                                {u.active ? (
+                                  <Menu.Item
+                                    color="red"
+                                    leftSection={<IconUserOff size={16} />}
+                                    onClick={() => setLeaving(u)}
+                                  >
+                                    Deactivate
+                                  </Menu.Item>
+                                ) : (
+                                  <Menu.Item
+                                    leftSection={<IconUserCheck size={16} />}
+                                    onClick={() => void setActive(u, true)}
+                                  >
+                                    Reactivate
+                                  </Menu.Item>
+                                )}
+                              </Menu.Dropdown>
+                            </Menu>
+                          )}
+                        </Table.Td>
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </ScrollArea>
+            )}
+          </QueryState>
+        </Box>
+      </Section>
     </>
+  );
+}
+
+function Dash() {
+  return (
+    <Text span size="sm" c="dimmed">
+      —
+    </Text>
   );
 }
 
@@ -260,6 +378,7 @@ function UserModal({
       opened={user !== null}
       onClose={onClose}
       title={isNew ? "Add user" : `Edit ${existing?.email ?? ""}`}
+      size="lg"
     >
       <form
         onSubmit={async (e) => {
@@ -293,22 +412,23 @@ function UserModal({
         }}
       >
         <Stack>
-          <TextInput
-            label="Email"
-            description="Must match the email they sign in with"
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.currentTarget.value)}
-            disabled={!isNew}
-            required
-          />
-          <TextInput
-            label="Name"
-            value={name}
-            onChange={(e) => setName(e.currentTarget.value)}
-            required
-          />
-          <Group grow align="flex-start">
+          <SimpleGrid cols={{ base: 1, xs: 2 }}>
+            <TextInput
+              label="Email"
+              description="Must match the email they sign in with"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.currentTarget.value)}
+              disabled={!isNew}
+              required
+            />
+            <TextInput
+              label="Name"
+              description="As it shows in reports"
+              value={name}
+              onChange={(e) => setName(e.currentTarget.value)}
+              required
+            />
             <Autocomplete
               label="Job title"
               description="For reports; does not change access"
@@ -318,14 +438,19 @@ function UserModal({
               onChange={setJobTitle}
             />
             <TeamInput value={team} onChange={setTeam} />
-          </Group>
+          </SimpleGrid>
           <Checkbox.Group
             label="Access to the Captain console"
             description="Leave all unticked for people who only use AI (most developers, trainees, HR...)."
             value={roles}
             onChange={setRoles}
           >
-            <Stack gap={6} mt={6}>
+            <Stack
+              gap={10}
+              mt={8}
+              p={14}
+              style={{ border: `1px solid ${C.line}`, borderRadius: 10 }}
+            >
               {(stixis ? ["platform-admin"] : ROLES).map((r) => (
                 <Checkbox
                   key={r}
@@ -341,7 +466,7 @@ function UserModal({
               Cancel
             </Button>
             <Button type="submit" loading={busy}>
-              {isNew ? "Add" : "Save"}
+              {isNew ? "Add user" : "Save"}
             </Button>
           </Group>
         </Stack>
