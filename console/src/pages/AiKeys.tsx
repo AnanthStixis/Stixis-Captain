@@ -1,5 +1,16 @@
-import { Alert, Badge, Button, Group, Modal, PasswordInput, Select, Stack, Table, Text, TextInput } from "@mantine/core";
-import { IconPlus } from "@tabler/icons-react";
+import { ActionIcon, Alert, Box, Button, Group, Menu, Modal, PasswordInput, ScrollArea, Select, Stack, Table, Text, TextInput, Tooltip, VisuallyHidden } from "@mantine/core";
+import {
+  IconCircleCheck,
+  IconCircleDashed,
+  IconDots,
+  IconKey,
+  IconListCheck,
+  IconPlugConnected,
+  IconPlus,
+  IconRefresh,
+  IconServer,
+  IconTrash,
+} from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -8,7 +19,9 @@ import { can, useMe } from "../App";
 import { notifyError, notifyOk, PageHeader, QueryState } from "../components/common";
 import { ProviderModelsModal } from "../components/ProviderModels";
 import { SafeDeleteModal } from "../components/SafeDelete";
-import { when } from "../format";
+import { Code, EmptyState, IconTile, Section, StatusBadge, useNewFromAddress } from "../components/ui";
+import { ago, when } from "../format";
+import { C } from "../theme";
 
 interface StoredKey {
   id: string;
@@ -53,6 +66,24 @@ export function AiKeysPage() {
   const [picking, setPicking] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: ["ai-keys"] });
+  const canEdit = write && !!q.data?.enabled;
+  const items = q.data?.items ?? [];
+  const addNew = () => setEditing({ provider_id: "", kind: "openai", base_url: "" });
+  // The form waits until the page knows whether this install stores AI keys at all.
+  useNewFromAddress(addNew, q.data ? canEdit : undefined);
+
+  const test = async (id: string) => {
+    setTesting(id);
+    try {
+      const r = await api.post<{ ok: boolean; message: string }>(`/ai-keys/${encodeURIComponent(id)}/test`);
+      if (r.ok) notifyOk(r.message);
+      else notifyError(new Error(r.message));
+    } catch (e) {
+      notifyError(e);
+    } finally {
+      setTesting(null);
+    }
+  };
 
   return (
     <>
@@ -60,115 +91,163 @@ export function AiKeysPage() {
         title="AI keys"
         description="Your company's keys for AI providers such as OpenAI or Anthropic. People never get these keys: they use their own Captain key, and Captain uses this key on their behalf. A key is stored encrypted and is never shown again after you save it."
         actions={
-          write &&
-          q.data?.enabled && (
-            <Button leftSection={<IconPlus size={16} />} onClick={() => setEditing({ provider_id: "", kind: "openai", base_url: "" })}>
+          canEdit && (
+            <Button leftSection={<IconPlus size={16} />} onClick={addNew}>
               Add an AI key
             </Button>
           )
         }
       />
-      {q.data && !q.data.enabled && (
-        <Alert color="yellow" mb="md" title="Keys are managed on the server for this install">
-          Storing AI keys from this page is switched off (the install has no CAPTAIN_SECRETS_KEY). Your platform team manages provider keys in the server's vault instead.
-        </Alert>
-      )}
-      <QueryState isLoading={q.isLoading} error={q.error} empty={q.data?.items.length === 0} emptyText="No AI providers yet. Add your first AI key.">
-        <Table striped>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Provider</Table.Th>
-              <Table.Th>Key</Table.Th>
-              <Table.Th>Added</Table.Th>
-              <Table.Th>Status</Table.Th>
-              <Table.Th />
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {q.data?.items.map((p) => (
-              <Table.Tr key={p.provider_id}>
-                <Table.Td>
-                  <Text fw={500}>{p.provider_id}</Text>
-                  <Text size="xs" c="dimmed">
-                    {KIND_LABEL[p.kind] ?? p.kind}
-                    {p.base_url ? ` · ${p.base_url}` : ""}
-                  </Text>
-                </Table.Td>
-                <Table.Td>
-                  {p.key_source === "captain" && p.key ? (
-                    <Text ff="monospace">…{p.key.last4}</Text>
-                  ) : p.key_source === "server" ? (
-                    <Text size="sm" c="dimmed">
-                      Kept in the server's vault
-                    </Text>
-                  ) : (
-                    <Text size="sm" c="dimmed">
-                      No key
-                    </Text>
-                  )}
-                </Table.Td>
-                <Table.Td>{p.key ? `${when(p.key.created_at)} by ${p.key.created_by}` : ""}</Table.Td>
-                <Table.Td>
-                  {p.active ? (
-                    <Badge color="green" variant="light">
-                      In use
-                    </Badge>
-                  ) : (
-                    <Badge color="gray" variant="light">
-                      Switched off
-                    </Badge>
-                  )}
-                </Table.Td>
-                <Table.Td>
-                  {write && q.data?.enabled && (
-                    <Group gap="xs" justify="flex-end" wrap="nowrap">
-                      {p.key_source === "captain" && (
-                        <Button
-                          size="xs"
-                          variant="default"
-                          loading={testing === p.provider_id}
-                          onClick={async () => {
-                            setTesting(p.provider_id);
-                            try {
-                              const r = await api.post<{ ok: boolean; message: string }>(`/ai-keys/${encodeURIComponent(p.provider_id)}/test`);
-                              if (r.ok) notifyOk(r.message);
-                              else notifyError(new Error(r.message));
-                            } catch (e) {
-                              notifyError(e);
-                            } finally {
-                              setTesting(null);
-                            }
-                          }}
-                        >
-                          Test
-                        </Button>
+      <Stack gap="lg">
+        {q.data && !q.data.enabled && (
+          <Alert color="yellow" icon={<IconServer size={18} />} title="Keys are managed on the server for this install">
+            Storing AI keys from this page is switched off (the install has no CAPTAIN_SECRETS_KEY). Your platform team manages provider keys in the server's vault instead.
+          </Alert>
+        )}
+        <Section
+          flush
+          title="AI providers"
+          description={q.data ? `${items.length} ${items.length === 1 ? "provider" : "providers"}, ${items.filter((p) => p.active).length} in use` : undefined}
+        >
+          <QueryState isLoading={q.isLoading} error={q.error}>
+            {items.length === 0 ? (
+              <EmptyState
+                title="No AI providers yet"
+                icon={IconKey}
+                action={
+                  canEdit && (
+                    <Button leftSection={<IconPlus size={16} />} onClick={addNew}>
+                      Add an AI key
+                    </Button>
+                  )
+                }
+              >
+                Add your company's key for OpenAI, Anthropic or another provider. Captain uses it on everyone's behalf.
+              </EmptyState>
+            ) : (
+              <ScrollArea>
+                <Table highlightOnHover miw={860}>
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>Provider</Table.Th>
+                      <Table.Th>Key</Table.Th>
+                      <Table.Th>Added</Table.Th>
+                      <Table.Th>Status</Table.Th>
+                      {canEdit && (
+                        <Table.Th w={150}>
+                          <VisuallyHidden>Actions</VisuallyHidden>
+                        </Table.Th>
                       )}
-                      {p.key_source === "captain" && (
-                        <Button size="xs" variant="default" onClick={() => setPicking(p.provider_id)}>
-                          Models
-                        </Button>
-                      )}
-                      <Button size="xs" variant="default" onClick={() => setEditing({ provider_id: p.provider_id, kind: p.kind, base_url: p.base_url ?? "" })}>
-                        {p.key_source === "captain" ? "Replace" : "Add key"}
-                      </Button>
-                      {p.key_source === "captain" && (
-                        <Button
-                          size="xs"
-                          color="red"
-                          variant="light"
-                          onClick={() => setDeleting(p.provider_id)}
-                        >
-                          Delete
-                        </Button>
-                      )}
-                    </Group>
-                  )}
-                </Table.Td>
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
-      </QueryState>
+                    </Table.Tr>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {items.map((p) => (
+                      <Table.Tr key={p.provider_id}>
+                        <Table.Td maw={360}>
+                          <Group gap={12} wrap="nowrap">
+                            <IconTile icon={IconKey} />
+                            <Box miw={0}>
+                              <Text size="sm" fw={500} c={C.heading} truncate>
+                                {p.provider_id}
+                              </Text>
+                              <Text fz={12} c="dimmed" truncate>
+                                {KIND_LABEL[p.kind] ?? p.kind}
+                                {p.base_url ? ` · ${p.base_url}` : ""}
+                              </Text>
+                            </Box>
+                          </Group>
+                        </Table.Td>
+                        <Table.Td>
+                          {p.key_source === "captain" && p.key ? (
+                            <Code>…{p.key.last4}</Code>
+                          ) : p.key_source === "server" ? (
+                            <Text span size="sm" c="dimmed">
+                              Kept in the server's vault
+                            </Text>
+                          ) : (
+                            <Text span size="sm" c="dimmed">
+                              No key
+                            </Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          {p.key ? (
+                            <Tooltip label={when(p.key.created_at)}>
+                              <Text span size="sm" c={C.secondary}>
+                                {ago(p.key.created_at)} by {p.key.created_by}
+                              </Text>
+                            </Tooltip>
+                          ) : (
+                            <Text span size="sm" c="dimmed">
+                              —
+                            </Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          {p.active ? (
+                            <StatusBadge tone="good" icon={IconCircleCheck} size="sm">
+                              In use
+                            </StatusBadge>
+                          ) : (
+                            <StatusBadge tone="neutral" icon={IconCircleDashed} size="sm">
+                              Switched off
+                            </StatusBadge>
+                          )}
+                        </Table.Td>
+                        {canEdit && (
+                          <Table.Td>
+                            <Group gap={6} justify="flex-end" wrap="nowrap">
+                              {p.key_source === "captain" && (
+                                <Button
+                                  size="xs"
+                                  variant="default"
+                                  leftSection={<IconPlugConnected size={14} />}
+                                  loading={testing === p.provider_id}
+                                  onClick={() => void test(p.provider_id)}
+                                >
+                                  Test
+                                </Button>
+                              )}
+                              <Menu position="bottom-end" width={200}>
+                                <Menu.Target>
+                                  <ActionIcon variant="subtle" color="gray" aria-label={`Actions for ${p.provider_id}`}>
+                                    <IconDots size={18} />
+                                  </ActionIcon>
+                                </Menu.Target>
+                                <Menu.Dropdown>
+                                  {p.key_source === "captain" && (
+                                    <Menu.Item leftSection={<IconListCheck size={16} />} onClick={() => setPicking(p.provider_id)}>
+                                      Choose models
+                                    </Menu.Item>
+                                  )}
+                                  <Menu.Item
+                                    leftSection={p.key_source === "captain" ? <IconRefresh size={16} /> : <IconPlus size={16} />}
+                                    onClick={() => setEditing({ provider_id: p.provider_id, kind: p.kind, base_url: p.base_url ?? "" })}
+                                  >
+                                    {p.key_source === "captain" ? "Replace key" : "Add key"}
+                                  </Menu.Item>
+                                  {p.key_source === "captain" && (
+                                    <>
+                                      <Menu.Divider />
+                                      <Menu.Item color="red" leftSection={<IconTrash size={16} />} onClick={() => setDeleting(p.provider_id)}>
+                                        Delete
+                                      </Menu.Item>
+                                    </>
+                                  )}
+                                </Menu.Dropdown>
+                              </Menu>
+                            </Group>
+                          </Table.Td>
+                        )}
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </ScrollArea>
+            )}
+          </QueryState>
+        </Section>
+      </Stack>
       {editing && (
         <KeyModal
           initial={editing}

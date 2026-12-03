@@ -1,11 +1,11 @@
 import {
+  ActionIcon,
   Alert,
   Autocomplete,
-  Badge,
   Button,
   Checkbox,
-  Code,
   Group,
+  Menu,
   Modal,
   MultiSelect,
   NumberInput,
@@ -13,13 +13,25 @@ import {
   Select,
   Stack,
   Table,
-  Tabs,
   Text,
   Anchor,
+  VisuallyHidden,
 } from "@mantine/core";
-import { IconPlus } from "@tabler/icons-react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import {
+  IconAlertTriangle,
+  IconCircleCheck,
+  IconCircleDashed,
+  IconCoin,
+  IconDots,
+  IconPencil,
+  IconPlayerPlay,
+  IconPlus,
+  IconPower,
+  IconStack2,
+  IconTrash,
+} from "@tabler/icons-react";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { api, type RegisterEntry } from "../api";
 import { SafeDeleteModal } from "../components/SafeDelete";
@@ -30,6 +42,8 @@ import {
   PageHeader,
   QueryState,
 } from "../components/common";
+import { Code, EmptyState, LineTabs, Section, StatusBadge } from "../components/ui";
+import { C, type Tone } from "../theme";
 
 type Row = Record<string, unknown>;
 interface Price {
@@ -37,6 +51,14 @@ interface Price {
   input_usd_per_m: number;
   output_usd_per_m: number;
 }
+
+const KINDS: { value: string; label: string; about: string }[] = [
+  { value: "model", label: "Models", about: "The models people may use, and what they cost per million tokens." },
+  { value: "route", label: "Routes", about: "Where Captain sends each model name, in order (later ones are fallbacks)." },
+  { value: "provider", label: "Providers", about: "The AI providers Captain can reach. Their keys are managed on the AI keys page." },
+  { value: "server", label: "MCP servers", about: "The MCP servers agents may call through Captain." },
+  { value: "tool", label: "Tools", about: "The tools on those servers, with their impact and risk." },
+];
 
 const COLUMNS: Record<string, string[]> = {
   provider: ["id", "kind", "region", "base_url", "credential_ref", "active"],
@@ -52,17 +74,79 @@ const COLUMNS: Record<string, string[]> = {
   server: ["id", "url", "transport", "owner_id", "active"],
   tool: ["name", "server_id", "impact", "risk", "read_only", "active"],
 };
+const HEAD: Record<string, string> = {
+  id: "Name",
+  kind: "Kind",
+  region: "Region",
+  base_url: "Address",
+  credential_ref: "Credential",
+  active: "Status",
+  alias: "Model",
+  provider_id: "Provider",
+  provider_model: "Name at the provider",
+  capabilities: "It can",
+  targets: "Sends to",
+  max_retries: "Retries",
+  url: "Address",
+  transport: "Transport",
+  owner_id: "Owner",
+  name: "Tool",
+  server_id: "MCP server",
+  impact: "Impact",
+  risk: "Risk",
+  read_only: "Read only",
+};
+const CODE_COLS = new Set(["provider_id", "provider_model", "credential_ref", "server_id", "url", "base_url"]);
+const CAP_LABEL: Record<string, string> = { chat: "Chat", streaming: "Streaming", tools: "Tools", vision: "Images" };
 
-function cell(v: unknown) {
-  if (typeof v === "boolean")
-    return (
-      <Badge color={v ? "teal" : "gray"} variant="light">
-        {v ? "yes" : "no"}
-      </Badge>
+function cell(c: string, v: unknown, first: boolean): ReactNode {
+  const dash = (
+    <Text span size="sm" c="dimmed">
+      —
+    </Text>
+  );
+  if (c === "active")
+    return v === false ? (
+      <StatusBadge tone="neutral" icon={IconCircleDashed} size="sm">
+        Off
+      </StatusBadge>
+    ) : (
+      <StatusBadge tone="good" icon={IconCircleCheck} size="sm">
+        On
+      </StatusBadge>
     );
-  if (Array.isArray(v)) return v.join(" → ");
-  if (v == null) return <Text c="dimmed">—</Text>;
-  return <Code>{String(v)}</Code>;
+  if (typeof v === "boolean") return v ? "Yes" : "No";
+  if (v == null || v === "") return dash;
+  if (Array.isArray(v)) {
+    if (c === "capabilities")
+      return (
+        <Group gap={4}>
+          {v.map((x) => (
+            <StatusBadge key={String(x)} tone="neutral" size="sm">
+              {CAP_LABEL[String(x)] ?? String(x)}
+            </StatusBadge>
+          ))}
+        </Group>
+      );
+    return v.length ? v.map(String).join(" → ") : dash;
+  }
+  if (first)
+    return (
+      <Text span size="sm" fw={500} c={C.heading}>
+        {String(v)}
+      </Text>
+    );
+  if (c === "impact" || c === "risk") {
+    const t = String(v).toLowerCase();
+    const tone: Tone = t === "critical" ? "crit" : t === "high" ? "serious" : t === "medium" ? "warn" : "neutral";
+    return (
+      <StatusBadge tone={tone} size="sm">
+        {t.charAt(0).toUpperCase() + t.slice(1)}
+      </StatusBadge>
+    );
+  }
+  if (CODE_COLS.has(c)) return <Code>{String(v)}</Code>;
+  return String(v);
 }
 
 const setPrice = (
@@ -78,7 +162,7 @@ const setPrice = (
 export function RegistryPage() {
   const me = useMe().data;
   const write = can(me, "register:write");
-  const [kind, setKind] = useState<string | null>("model");
+  const [kind, setKind] = useState("model");
   const [adding, setAdding] = useState(false);
   const [pricing, setPricing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -98,16 +182,22 @@ export function RegistryPage() {
       notifyError(e);
     }
   };
-  const q = useQuery({
-    queryKey: ["registry", kind],
-    queryFn: () => api.get<Row[]>(`/registry/${kind}`),
+  const lists = useQueries({
+    queries: KINDS.map((k) => ({
+      queryKey: ["registry", k.value],
+      queryFn: () => api.get<Row[]>(`/registry/${k.value}`),
+    })),
   });
+  const at = Math.max(0, KINDS.findIndex((k) => k.value === kind));
+  const q = lists[at]!;
+  const meta = KINDS[at]!;
   const prices = useQuery({
     queryKey: ["prices"],
     queryFn: () => api.get<Price[]>("/prices"),
   });
   const priceOf = (m: unknown) => prices.data?.find((p) => p.model === m);
-  const cols = COLUMNS[kind ?? "model"] ?? [];
+  const cols = COLUMNS[kind] ?? [];
+  const rows = q.data ?? [];
   return (
     <>
       <PageHeader
@@ -124,110 +214,118 @@ export function RegistryPage() {
           )
         }
       />
-      <Tabs value={kind} onChange={setKind} mb="md">
-        <Tabs.List>
-          <Tabs.Tab value="model">Models</Tabs.Tab>
-          <Tabs.Tab value="route">Routes</Tabs.Tab>
-          <Tabs.Tab value="provider">Providers</Tabs.Tab>
-          <Tabs.Tab value="server">MCP servers</Tabs.Tab>
-          <Tabs.Tab value="tool">Tools</Tabs.Tab>
-        </Tabs.List>
-      </Tabs>
-      <QueryState
-        isLoading={q.isLoading}
-        error={q.error}
-        empty={q.data?.length === 0}
-        emptyText={
-          kind === "model"
-            ? "No models yet. Press Add a model."
-            : "Nothing registered."
-        }
-      >
-        <ScrollArea>
-          <Table striped miw={700}>
-            <Table.Thead>
-              <Table.Tr>
-                {cols.map((c) => (
-                  <Table.Th key={c}>{c.replaceAll("_", " ")}</Table.Th>
-                ))}
-                {kind === "model" && (
-                  <Table.Th>Price (US$ per 1M tokens: in · out)</Table.Th>
-                )}
-                {write && manageable && <Table.Th />}
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {q.data?.map((r, i) => {
-                const p = priceOf(r.alias);
-                return (
-                  <Table.Tr key={i}>
+      <Section flush title={meta.label} description={meta.about}>
+        <LineTabs
+          label="Show"
+          value={kind}
+          onChange={setKind}
+          items={KINDS.map((k, i) => ({ value: k.value, label: k.label, count: lists[i]?.data?.length ?? null }))}
+          style={{ paddingLeft: 20, paddingRight: 20 }}
+        />
+        <QueryState isLoading={q.isLoading} error={q.error}>
+          {rows.length === 0 ? (
+            <EmptyState
+              title={kind === "model" ? "No models yet" : `No ${meta.label.toLowerCase()} registered`}
+              icon={IconStack2}
+              action={
+                kind === "model" &&
+                write && (
+                  <Button leftSection={<IconPlus size={16} />} onClick={() => setAdding(true)}>
+                    Add a model
+                  </Button>
+                )
+              }
+            >
+              {kind === "model" ? "Add the models people may use; each needs a price before it can be called." : undefined}
+            </EmptyState>
+          ) : (
+            <ScrollArea>
+              <Table highlightOnHover miw={760}>
+                <Table.Thead>
+                  <Table.Tr>
                     {cols.map((c) => (
-                      <Table.Td key={c}>{cell(r[c])}</Table.Td>
+                      <Table.Th key={c}>{HEAD[c] ?? c.replaceAll("_", " ")}</Table.Th>
                     ))}
-                    {kind === "model" && (
-                      <Table.Td>
-                        <Group gap="xs" wrap="nowrap">
-                          {p ? (
-                            <Text size="sm">
-                              {p.input_usd_per_m} · {p.output_usd_per_m}
-                            </Text>
-                          ) : (
-                            <Badge
-                              color="red"
-                              variant="light"
-                              style={{ textTransform: "none" }}
-                            >
-                              No price: calls refused
-                            </Badge>
-                          )}
-                          {write && (
-                            <Button
-                              size="xs"
-                              variant="default"
-                              onClick={() => setPricing(String(r.alias))}
-                            >
-                              Set price
-                            </Button>
-                          )}
-                        </Group>
-                      </Table.Td>
-                    )}
+                    {kind === "model" && <Table.Th>Price per 1M tokens (in · out)</Table.Th>}
                     {write && manageable && (
-                      <Table.Td>
-                        <Group gap={4} wrap="nowrap">
-                          {kind === "model" && r.active !== false && (
-                            <Button size="xs" variant="default" onClick={() => setEditingModel(r)}>
-                              Edit
-                            </Button>
-                          )}
-                          {r.active === false ? (
-                            <Button size="xs" variant="light" onClick={() => void switchOn(r)}>
-                              Switch on
-                            </Button>
-                          ) : kind === "model" ? (
-                            <Button
-                              size="xs"
-                              color="red"
-                              variant="light"
-                              onClick={() => setDeleting(String(r.alias))}
-                            >
-                              Delete
-                            </Button>
-                          ) : (
-                            <Button size="xs" color="red" variant="light" onClick={() => setSwitching(r)}>
-                              Switch off
-                            </Button>
-                          )}
-                        </Group>
-                      </Table.Td>
+                      <Table.Th w={56}>
+                        <VisuallyHidden>Actions</VisuallyHidden>
+                      </Table.Th>
                     )}
                   </Table.Tr>
-                );
-              })}
-            </Table.Tbody>
-          </Table>
-        </ScrollArea>
-      </QueryState>
+                </Table.Thead>
+                <Table.Tbody>
+                  {rows.map((r, i) => {
+                    const p = priceOf(r.alias);
+                    const off = r.active === false;
+                    return (
+                      <Table.Tr key={i}>
+                        {cols.map((c, n) => (
+                          <Table.Td key={c}>{cell(c, r[c], n === 0)}</Table.Td>
+                        ))}
+                        {kind === "model" && (
+                          <Table.Td style={{ whiteSpace: "nowrap" }}>
+                            {p ? (
+                              <Text span size="sm" className="tnum">
+                                ${p.input_usd_per_m} · ${p.output_usd_per_m}
+                              </Text>
+                            ) : (
+                              <StatusBadge tone="crit" icon={IconAlertTriangle} size="sm">
+                                No price: calls refused
+                              </StatusBadge>
+                            )}
+                          </Table.Td>
+                        )}
+                        {write && manageable && (
+                          <Table.Td>
+                            <Menu position="bottom-end" width={200}>
+                              <Menu.Target>
+                                <ActionIcon variant="subtle" color="gray" aria-label={`Actions for ${idOf(r)}`}>
+                                  <IconDots size={18} />
+                                </ActionIcon>
+                              </Menu.Target>
+                              <Menu.Dropdown>
+                                {kind === "model" && (
+                                  <Menu.Item leftSection={<IconCoin size={16} />} onClick={() => setPricing(String(r.alias))}>
+                                    Set price
+                                  </Menu.Item>
+                                )}
+                                {kind === "model" && !off && (
+                                  <Menu.Item leftSection={<IconPencil size={16} />} onClick={() => setEditingModel(r)}>
+                                    Edit
+                                  </Menu.Item>
+                                )}
+                                {off ? (
+                                  <Menu.Item leftSection={<IconPlayerPlay size={16} />} onClick={() => void switchOn(r)}>
+                                    Switch on
+                                  </Menu.Item>
+                                ) : (
+                                  <>
+                                    {kind === "model" && <Menu.Divider />}
+                                    {kind === "model" ? (
+                                      <Menu.Item color="red" leftSection={<IconTrash size={16} />} onClick={() => setDeleting(String(r.alias))}>
+                                        Delete
+                                      </Menu.Item>
+                                    ) : (
+                                      <Menu.Item color="red" leftSection={<IconPower size={16} />} onClick={() => setSwitching(r)}>
+                                        Switch off
+                                      </Menu.Item>
+                                    )}
+                                  </>
+                                )}
+                              </Menu.Dropdown>
+                            </Menu>
+                          </Table.Td>
+                        )}
+                      </Table.Tr>
+                    );
+                  })}
+                </Table.Tbody>
+              </Table>
+            </ScrollArea>
+          )}
+        </QueryState>
+      </Section>
       {adding && <AddModel onClose={() => setAdding(false)} />}
       {editingModel && (
         <EditModel model={editingModel} onClose={() => setEditingModel(null)} />

@@ -1,12 +1,14 @@
-import { Alert, Badge, Button, Card, Checkbox, Code, Group, List, Loader, Modal, SimpleGrid, Stack, Table, Text, Title } from "@mantine/core";
+import { Alert, Box, Button, Checkbox, Code, Group, List, Loader, Modal, Paper, SimpleGrid, Stack, Table, Text, Title } from "@mantine/core";
 import { CopyButton } from "../components/CopyButton";
-import { IconBook, IconDownload } from "@tabler/icons-react";
+import { IconActivity, IconBook, IconCheck, IconCopy, IconDownload } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useState, type ReactNode } from "react";
 
 import { api, download, getText, type Organization } from "../api";
 import { can, useMe } from "../App";
 import { notifyError, notifyOk, PageHeader, QueryState } from "../components/common";
+import { Section, StatusBadge } from "../components/ui";
+import { C } from "../theme";
 
 interface DownloadItem {
   id: string;
@@ -71,70 +73,98 @@ export function ConnectToolsPage() {
         description="Choose how your people and systems will use AI through Captain. Each tool has downloads already set up for your company, a step-by-step install guide, and a short test to check it works."
       />
       <QueryState isLoading={adopters.isLoading || org.isLoading} error={adopters.error ?? org.error}>
-        {adopters.data && (
-          <Alert variant="light" mb="lg" title="Your Captain addresses">
-            <AddressRow label="AI gateway" value={adopters.data.urls.gateway} />
-            <AddressRow label="MCP tools" value={adopters.data.urls.mcp} />
-            <Text size="xs" c="dimmed" mt={4}>
-              Downloads never contain a key. Each person or system uses its own Captain key (Captain keys page).
-            </Text>
-          </Alert>
-        )}
         <Stack gap="xl">
+          {adopters.data && (
+            <Section title="Your Captain addresses" description="Downloads never contain a key. Each person or system uses its own Captain key (Captain keys page).">
+              <Stack gap={10}>
+                <AddressRow label="AI gateway" value={adopters.data.urls.gateway} />
+                <AddressRow label="MCP tools" value={adopters.data.urls.mcp} />
+              </Stack>
+            </Section>
+          )}
           {groups.map((g) => (
-            <div key={g}>
-              <Title order={4} mb="sm">
+            <Box key={g} component="section" aria-label={g}>
+              <Text className="cp-overline" mb={10}>
                 {g}
-              </Title>
-              <SimpleGrid cols={{ base: 1, md: 2 }}>
+              </Text>
+              <SimpleGrid cols={{ base: 1, md: 2 }} spacing={20}>
                 {adopters.data?.items
                   .filter((a) => a.group === g)
                   .map((a) => (
-                    <Card key={a.id} withBorder radius="md" padding="lg">
-                      <Group justify="space-between" align="flex-start" wrap="nowrap">
+                    <Paper key={a.id} withBorder p={20} style={{ display: "flex", flexDirection: "column" }}>
+                      <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
                         <Checkbox
-                          label={<Text fw={600}>{a.name}</Text>}
+                          label={
+                            <Text fw={600} c={C.heading}>
+                              {a.name}
+                            </Text>
+                          }
+                          description={chosen.has(a.id) ? "Your company uses this" : "Tick if your company uses this"}
                           checked={chosen.has(a.id)}
                           disabled={!write}
                           onChange={(e) => void toggle(a.id, e.currentTarget.checked)}
                         />
                         {a.calls_last_7_days > 0 ? (
-                          <Badge color="green" variant="light" miw="max-content" title={a.channel_shared ? `Counts every ${a.channel} call: this channel is shared by several tools.` : undefined}>
-                            {a.channel_shared ? `${a.calls_last_7_days.toLocaleString()} ${a.channel} uses in 7 days` : `${a.calls_last_7_days.toLocaleString()} uses in 7 days`}
-                          </Badge>
+                          <span title={a.channel_shared ? `Counts every ${a.channel} call: this channel is shared by several tools.` : undefined}>
+                            <StatusBadge tone="good" icon={IconActivity} size="sm">
+                              {a.channel_shared
+                                ? `${a.calls_last_7_days.toLocaleString()} ${a.channel} uses, 7 days`
+                                : `${a.calls_last_7_days.toLocaleString()} uses, 7 days`}
+                            </StatusBadge>
+                          </span>
                         ) : (
-                          <Badge color="gray" variant="light" miw="max-content">
+                          <StatusBadge tone="neutral" size="sm">
                             No use yet
-                          </Badge>
+                          </StatusBadge>
                         )}
                       </Group>
-                      <Text size="sm" mt="xs">
+                      <Text size="sm" c={C.body} mt="sm">
                         {a.governs}
                       </Text>
-                      <Stack gap={6} mt="md">
-                        {a.downloads.map((d) => (
-                          <Group key={d.id} justify="space-between" wrap="nowrap">
-                            <div>
-                              <Text size="sm">{d.label}</Text>
-                              {d.note && (
-                                <Text size="xs" c="dimmed">
-                                  {d.note}
+                      {a.downloads.length > 0 && (
+                        <Box mt="md" style={{ border: `1px solid ${C.lineSoft}`, borderRadius: 10 }}>
+                          {a.downloads.map((d, n) => (
+                            <Group
+                              key={d.id}
+                              justify="space-between"
+                              wrap="nowrap"
+                              gap="sm"
+                              px={12}
+                              py={10}
+                              style={n ? { borderTop: `1px solid ${C.lineSoft}` } : undefined}
+                            >
+                              <Box miw={0}>
+                                <Text size="sm" c={C.heading}>
+                                  {d.label}
                                 </Text>
-                              )}
-                            </div>
-                            <Button size="xs" variant="default" style={{ flexShrink: 0 }} leftSection={<IconDownload size={14} />} onClick={() => download(`/downloads/${d.id}`, d.filename).catch(notifyError)}>
-                              Download
-                            </Button>
-                          </Group>
-                        ))}
-                      </Stack>
-                      <Button mt="md" variant="light" leftSection={<IconBook size={16} />} onClick={() => setGuide(a)}>
-                        Install and test guide
-                      </Button>
-                    </Card>
+                                {d.note && (
+                                  <Text fz={12} c="dimmed">
+                                    {d.note}
+                                  </Text>
+                                )}
+                              </Box>
+                              <Button
+                                size="xs"
+                                variant="default"
+                                style={{ flexShrink: 0 }}
+                                leftSection={<IconDownload size={14} />}
+                                onClick={() => download(`/downloads/${d.id}`, d.filename).catch(notifyError)}
+                              >
+                                Download
+                              </Button>
+                            </Group>
+                          ))}
+                        </Box>
+                      )}
+                      <Box mt="auto" pt="md">
+                        <Button variant="default" leftSection={<IconBook size={16} />} onClick={() => setGuide(a)}>
+                          Install and test guide
+                        </Button>
+                      </Box>
+                    </Paper>
                   ))}
               </SimpleGrid>
-            </div>
+            </Box>
           ))}
         </Stack>
       </QueryState>
@@ -145,18 +175,20 @@ export function ConnectToolsPage() {
 
 function AddressRow({ label, value }: { label: string; value: string }) {
   return (
-    <Group gap="xs">
-      <Text size="sm" w={110}>
+    <Group gap="sm" wrap="wrap" style={{ rowGap: 4 }}>
+      <Text size="sm" fw={500} c={C.body} w={{ base: "100%", xs: 110 }}>
         {label}
       </Text>
-      <Code>{value}</Code>
-      <CopyButton value={value}>
-        {({ copied, copy }) => (
-          <Button size="compact-xs" variant="subtle" onClick={copy}>
-            {copied ? "Copied" : "Copy"}
-          </Button>
-        )}
-      </CopyButton>
+      <Group gap="sm" wrap="nowrap" miw={0}>
+        <Code style={{ wordBreak: "break-all" }}>{value}</Code>
+        <CopyButton value={value}>
+          {({ copied, copy }) => (
+            <Button size="compact-xs" variant="subtle" leftSection={copied ? <IconCheck size={12} /> : <IconCopy size={12} />} onClick={copy}>
+              {copied ? "Copied" : "Copy"}
+            </Button>
+          )}
+        </CopyButton>
+      </Group>
     </Group>
   );
 }
@@ -208,7 +240,7 @@ export function Markdown({ text }: { text: string }) {
           <Code block>{code}</Code>
           <CopyButton value={code}>
             {({ copied, copy }) => (
-              <Button size="compact-xs" variant="default" onClick={copy} style={{ position: "absolute", top: 6, right: 6 }}>
+              <Button size="compact-xs" variant="default" leftSection={copied ? <IconCheck size={12} /> : <IconCopy size={12} />} onClick={copy} style={{ position: "absolute", top: 6, right: 6 }}>
                 {copied ? "Copied" : "Copy"}
               </Button>
             )}
@@ -239,7 +271,7 @@ export function Markdown({ text }: { text: string }) {
       }
       const [head = [], ...body] = rows;
       out.push(
-        <Table key={i} withTableBorder striped>
+        <Table key={i} withTableBorder>
           <Table.Thead>
             <Table.Tr>
               {head.map((c, k) => (

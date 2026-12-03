@@ -1,16 +1,5 @@
-import {
-  Badge,
-  Button,
-  Group,
-  Paper,
-  Stack,
-  TagsInput,
-  Text,
-  TextInput,
-  ThemeIcon,
-  Title,
-} from "@mantine/core";
-import { IconCheck, IconCircleDashed } from "@tabler/icons-react";
+import { Box, Button, Group, Paper, SimpleGrid, Stack, TagsInput, Text, TextInput, Title } from "@mantine/core";
+import { IconArrowRight, IconCheck, IconCircleDashed } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -18,13 +7,10 @@ import { useNavigate } from "react-router-dom";
 import { api, type Organization } from "../api";
 import { can, useMe } from "../App";
 import { SsoSetup } from "./SsoSetup";
-import { SetupSteps } from "../components/SetupSteps";
-import {
-  notifyError,
-  notifyOk,
-  PageHeader,
-  QueryState,
-} from "../components/common";
+import { SetupSteps, useReadiness } from "../components/SetupSteps";
+import { notifyError, notifyOk, PageHeader, QueryState } from "../components/common";
+import { Meter, Section, StatusBadge } from "../components/ui";
+import { C, TONES } from "../theme";
 
 /** Onboarding checklist for a new install. The first item is always connecting SSO. */
 export function SetupPage() {
@@ -34,6 +20,12 @@ export function SetupPage() {
     queryKey: ["organization"],
     queryFn: () => api.get<Organization>("/organization"),
   });
+  const readiness = useReadiness();
+  const steps = readiness.data?.steps ?? [];
+  const items = q.data?.checklist_items ?? [];
+  const total = steps.length + items.length;
+  const done = steps.filter((s) => s.done).length + items.filter((i) => i.done).length;
+  const pct = total ? Math.round((done / total) * 100) : 0;
   return (
     <>
       <PageHeader
@@ -41,15 +33,35 @@ export function SetupPage() {
         description="A short checklist to get your company ready. You can come back to it at any time."
       />
       <QueryState isLoading={q.isLoading} error={q.error}>
-        <Paper withBorder p="md" mb="md">
-          <Title order={4}>Ready for the first AI call</Title>
-          <Text size="sm" c="dimmed" mb="sm">
-            What every company needs before people can use AI through Captain.
-            Each step opens right here and ticks itself.
-          </Text>
-          <SetupSteps onKeyStep={() => nav("/keys")} />
-        </Paper>
-        {q.data && <Checklist org={q.data} canWrite={can(me, "org:write")} />}
+        <Stack gap="lg">
+          {total > 0 && (
+            <Paper withBorder p={20}>
+              <Group justify="space-between" align="flex-end" mb={12} wrap="nowrap">
+                <Box miw={0}>
+                  <Text fw={600} c={C.heading}>
+                    {done === total ? "Setup is complete" : `${done} of ${total} steps done`}
+                  </Text>
+                  <Text size="sm" c="dimmed">
+                    {done === total
+                      ? "Everything is ready. People can use AI through Captain."
+                      : "Finish the remaining steps to get everyone using AI through Captain."}
+                  </Text>
+                </Box>
+                <Text fz={28} lh="34px" fw={600} c={done === total ? TONES.good.text : C.heading} className="tnum">
+                  {pct}%
+                </Text>
+              </Group>
+              <Meter progress value={pct} label="Setup progress" height={8} />
+            </Paper>
+          )}
+          <Section
+            title="Ready for the first AI call"
+            description="What every company needs before people can use AI through Captain. Each step opens right here and ticks itself."
+          >
+            <SetupSteps onKeyStep={() => nav("/keys")} />
+          </Section>
+          {q.data && <Checklist org={q.data} canWrite={can(me, "org:write")} />}
+        </Stack>
       </QueryState>
     </>
   );
@@ -84,28 +96,39 @@ function Checklist({
     }
   };
   return (
-    <Stack>
+    <Stack gap="lg">
       {org.checklist_items.map((item) => (
-        <Paper key={item.key} withBorder p="md">
-          <Group align="flex-start" wrap="nowrap">
-            <ThemeIcon
-              variant="light"
-              color={item.done ? "teal" : "gray"}
-              radius="xl"
+        <Paper key={item.key} withBorder p={20}>
+          <Group align="flex-start" wrap="nowrap" gap={14}>
+            <Box
+              aria-hidden
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flex: "none",
+                width: 32,
+                height: 32,
+                borderRadius: "50%",
+                background: item.done ? TONES.good.bg : C.page,
+                color: item.done ? TONES.good.text : C.muted,
+              }}
             >
-              {item.done ? (
-                <IconCheck size={16} />
-              ) : (
-                <IconCircleDashed size={16} />
-              )}
-            </ThemeIcon>
-            <Stack gap="xs" style={{ flex: 1 }}>
-              <Group justify="space-between">
-                <Title order={4}>{item.label}</Title>
-                {item.done && (
-                  <Badge color="teal" variant="light">
+              {item.done ? <IconCheck size={17} stroke={2.4} /> : <IconCircleDashed size={17} />}
+            </Box>
+            <Stack gap="sm" style={{ flex: 1, minWidth: 0 }}>
+              <Group justify="space-between" wrap="nowrap" gap="sm" mt={4}>
+                <Title order={3} fz={16} lh="24px">
+                  {item.label}
+                </Title>
+                {item.done ? (
+                  <StatusBadge tone="good" size="sm">
                     Done
-                  </Badge>
+                  </StatusBadge>
+                ) : (
+                  <StatusBadge tone="neutral" size="sm">
+                    To do
+                  </StatusBadge>
                 )}
               </Group>
               {item.key === "sso" && <SsoStep done={item.done} />}
@@ -122,51 +145,57 @@ function Checklist({
                 />
               )}
               {item.key === "users" && (
-                <Group>
+                <Stack gap="sm">
                   <Text size="sm" c="dimmed">
                     Add people and give them console roles. Roles add to what
                     your sign-in provider grants.
                   </Text>
-                  <Button
-                    size="xs"
-                    variant="default"
-                    onClick={() => nav("/users")}
-                  >
-                    Open Users
-                  </Button>
-                  {canWrite && (
+                  <Group gap="xs">
                     <Button
                       size="xs"
-                      variant="subtle"
-                      onClick={() =>
-                        void save(
-                          {
-                            checklist: { ...org.checklist, users: !item.done },
-                          },
-                          "Saved",
-                        )
-                      }
+                      variant="default"
+                      rightSection={<IconArrowRight size={14} />}
+                      onClick={() => nav("/users")}
                     >
-                      {item.done ? "Mark as not done" : "Mark as done"}
+                      Open Users
                     </Button>
-                  )}
-                </Group>
+                    {canWrite && (
+                      <Button
+                        size="xs"
+                        variant="subtle"
+                        onClick={() =>
+                          void save(
+                            {
+                              checklist: { ...org.checklist, users: !item.done },
+                            },
+                            "Saved",
+                          )
+                        }
+                      >
+                        {item.done ? "Mark as not done" : "Mark as done"}
+                      </Button>
+                    )}
+                  </Group>
+                </Stack>
               )}
               {item.key === "adopters" && (
-                <Group gap="xs">
+                <Stack gap="sm">
                   <Text size="sm" c="dimmed">
                     {org.adopters.length
                       ? `Chosen: ${org.adopters.join(", ")}`
                       : "Nothing chosen yet."}
                   </Text>
-                  <Button
-                    size="xs"
-                    variant="light"
-                    onClick={() => nav("/connect")}
-                  >
-                    Choose tools and get downloads
-                  </Button>
-                </Group>
+                  <Group>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      rightSection={<IconArrowRight size={14} />}
+                      onClick={() => nav("/connect")}
+                    >
+                      Choose tools and get downloads
+                    </Button>
+                  </Group>
+                </Stack>
               )}
             </Stack>
           </Group>
@@ -223,8 +252,8 @@ function ProfileStep({
         setBusy(false);
       }}
     >
-      <Stack gap="xs">
-        <Group grow>
+      <Stack gap="sm">
+        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
           <TextInput
             label="Company name"
             value={company}
@@ -238,7 +267,7 @@ function ProfileStep({
             onChange={(e) => setLegal(e.currentTarget.value)}
             disabled={!canWrite}
           />
-        </Group>
+        </SimpleGrid>
         <TagsInput
           label="Email domains"
           description="For example: acme.com"
@@ -246,7 +275,7 @@ function ProfileStep({
           onChange={setDomains}
           disabled={!canWrite}
         />
-        <Group grow>
+        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
           <TextInput
             label="Country"
             value={country}
@@ -259,8 +288,8 @@ function ProfileStep({
             onChange={(e) => setIndustry(e.currentTarget.value)}
             disabled={!canWrite}
           />
-        </Group>
-        <Group grow>
+        </SimpleGrid>
+        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
           <TextInput
             label="Primary contact"
             value={contactName}
@@ -274,7 +303,7 @@ function ProfileStep({
             onChange={(e) => setContactEmail(e.currentTarget.value)}
             disabled={!canWrite}
           />
-        </Group>
+        </SimpleGrid>
         {canWrite && (
           <Group justify="flex-end">
             <Button type="submit" loading={busy}>

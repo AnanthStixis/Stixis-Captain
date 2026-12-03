@@ -43,6 +43,7 @@ from captain.api.admin_queries import (
     same_team,
 )
 from captain.api.admin_sso import LOGIN_TTL_S, CsrfError, LoginCookie, SsoError, SsoService
+from captain.api.consumption import consumption
 from captain.api.controlplane import CompanyStore, install_controlplane_routes
 from captain.api.limits import BodyLimitMiddleware
 from captain.api.org import InMemoryOrganizationStore, InviteService, OrganizationStore
@@ -1135,26 +1136,38 @@ def create_admin_app(
         return admin.upsert_register(a, body.entry, body.approval_ref).model_dump(mode="json")
 
     # --------------------------------------------------------------- budgets
+    def budget_view(d: BudgetDefinition) -> dict[str, Any]:
+        st = core.m.budget.state(d.bucket())
+        return {
+            "scope": d.scope,
+            "period": d.period.value,
+            "limit_micros": d.limit,
+            "hard": d.hard,
+            "bucket": d.bucket(),
+            "effective_limit_micros": max(st.limit, d.limit),
+            "spent_micros": st.spent,
+            "reserved_micros": st.reserved,
+            "alert_thresholds": list(d.alert_thresholds),
+        }
+
     @app.get("/admin/v1/budgets")
     def budgets(a: Actor) -> list[dict[str, Any]]:
         can(a, Permission.BUDGET_READ)
-        out = []
-        for d in queries.budget_definitions():
-            st = core.m.budget.state(d.bucket())
-            out.append(
-                {
-                    "scope": d.scope,
-                    "period": d.period.value,
-                    "limit_micros": d.limit,
-                    "hard": d.hard,
-                    "bucket": d.bucket(),
-                    "effective_limit_micros": max(st.limit, d.limit),
-                    "spent_micros": st.spent,
-                    "reserved_micros": st.reserved,
-                    "alert_thresholds": list(d.alert_thresholds),
-                }
-            )
-        return out
+        return [budget_view(d) for d in queries.budget_definitions()]
+
+    @app.get("/admin/v1/usage/consumption")
+    def usage_consumption(a: Actor) -> dict[str, Any]:
+        """How much of the budget is used this period, by person, team, app, tool, AI model
+        and cost centre: each one's spend as a share of the company budget, and of its own
+        limit where it has one (captain/api/consumption.py)."""
+        can(a, Permission.USAGE_READ)
+        can(a, Permission.BUDGET_READ)
+        now = datetime.now(UTC)
+        return consumption(
+            [budget_view(d) for d in queries.budget_definitions()],
+            lambda by, since: queries.usage_by(by, since, now + timedelta(seconds=1)),
+            now,
+        )
 
     @app.put("/admin/v1/budgets")
     def define_budget(a: Actor, body: BudgetBody) -> dict[str, str]:

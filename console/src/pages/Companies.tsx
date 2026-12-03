@@ -1,11 +1,14 @@
 import {
   Alert,
-  Badge,
+  Box,
+  ScrollArea,
+  Tooltip,
   Button,
   Code,
   Drawer,
   Group,
   Modal,
+  SegmentedControl,
   Select,
   Stack,
   Table,
@@ -16,11 +19,15 @@ import {
 } from "@mantine/core";
 import { CopyButton } from "../components/CopyButton";
 import {
+  IconAlertTriangle,
+  IconCircleCheck,
+  IconCircleDashed,
   IconBuilding,
   IconDownload,
   IconPlus,
   IconRefresh,
   IconRocket,
+  IconSearch,
 } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -32,7 +39,9 @@ import {
   PageHeader,
   QueryState,
 } from "../components/common";
-import { when } from "../format";
+import { ago, when } from "../format";
+import { EmptyState, matches, QuickViews, SearchBox, Section, StatusBadge, useUrlSearch } from "../components/ui";
+import { C, type Tone } from "../theme";
 
 interface Summary {
   company_name: string;
@@ -68,11 +77,61 @@ interface Company {
   provisioned?: boolean;
 }
 
-const STATUS_COLOR = {
-  onboarding: "blue",
-  active: "green",
-  suspended: "gray",
-} as const;
+const STATUS: Record<Company["status"], { label: string; tone: Tone }> = {
+  onboarding: { label: "Onboarding", tone: "info" },
+  active: { label: "Active", tone: "good" },
+  suspended: { label: "Suspended", tone: "neutral" },
+};
+const STATUSES = ["onboarding", "active", "suspended"] as const;
+
+function CompanyStatus({ status }: { status: Company["status"] }) {
+  return (
+    <StatusBadge
+      tone={STATUS[status]?.tone ?? "neutral"}
+      icon={status === "suspended" ? IconCircleDashed : status === "active" ? IconCircleCheck : null}
+      size="sm"
+    >
+      {STATUS[status]?.label ?? status}
+    </StatusBadge>
+  );
+}
+
+/** "1 user", "3 users". */
+const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+type View = "all" | Company["status"];
+
+function Health({ c }: { c: Company }) {
+  const dim = (t: string) => (
+    <Text span size="sm" c="dimmed">
+      {t}
+    </Text>
+  );
+  if (c.shared && !c.provisioned)
+    return (
+      <StatusBadge tone="serious" icon={IconAlertTriangle} size="sm">
+        Storage not created
+      </StatusBadge>
+    );
+  if (!c.admin_url) return dim("Not installed yet");
+  if (c.last_error)
+    return (
+      <StatusBadge tone="crit" icon={IconAlertTriangle} size="sm">
+        Problem
+      </StatusBadge>
+    );
+  if (c.last_summary)
+    return (
+      <Tooltip label={c.last_checked ? `Checked ${when(c.last_checked)}` : "Checked"}>
+        <span>
+          <StatusBadge tone="good" icon={IconCircleCheck} size="sm">
+            OK{c.last_checked ? ` · ${ago(c.last_checked)}` : ""}
+          </StatusBadge>
+        </span>
+      </Tooltip>
+    );
+  return dim("Not checked yet");
+}
 
 export function CompaniesPage() {
   const qc = useQueryClient();
@@ -82,7 +141,16 @@ export function CompaniesPage() {
   });
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const [view, setView] = useState<View>("all");
+  const [search, setSearch] = useUrlSearch();
   const refresh = () => qc.invalidateQueries({ queryKey: ["companies"] });
+  const all = q.data ?? [];
+  const rows = all.filter(
+    (c) =>
+      (view === "all" || c.status === view) &&
+      matches(search, c.details.company_name, c.details.legal_name, c.code, c.org_admin_email, c.region),
+  );
+  const filtered = !!search.trim() || view !== "all";
   return (
     <>
       <PageHeader
@@ -97,74 +165,124 @@ export function CompaniesPage() {
           </Button>
         }
       />
-      <QueryState
-        isLoading={q.isLoading}
-        error={q.error}
-        empty={q.data?.length === 0}
-        emptyText="No companies yet. Add the first one."
+      <Section
+        flush
+        title="All companies"
+        description={
+          q.data
+            ? `${count(all.length, "company", "companies")}, ${all.filter((c) => c.status === "active").length.toLocaleString()} active. Open a row for details.`
+            : undefined
+        }
+        actions={<SearchBox label="Search companies" placeholder="Search name, code or org admin" value={search} onChange={setSearch} />}
       >
-        <Table striped highlightOnHover>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Company</Table.Th>
-              <Table.Th>Status</Table.Th>
-              <Table.Th>Org admin</Table.Th>
-              <Table.Th>Health</Table.Th>
-              <Table.Th ta="right">Uses (7 days)</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {q.data?.map((c) => (
-              <Table.Tr
-                key={c.code}
-                onClick={() => setOpen(c.code)}
-                style={{ cursor: "pointer" }}
-              >
-                <Table.Td>
-                  <Text fw={500}>{c.details.company_name}</Text>
-                  <Text size="xs" c="dimmed">
-                    {c.code} · {c.environment} · {c.region}
-                  </Text>
-                </Table.Td>
-                <Table.Td>
-                  <Badge color={STATUS_COLOR[c.status]} variant="light">
-                    {c.status}
-                  </Badge>
-                </Table.Td>
-                <Table.Td>{c.org_admin_email}</Table.Td>
-                <Table.Td>
-                  {c.shared && !c.provisioned ? (
-                    <Badge color="orange" variant="light">
-                      Storage not created
-                    </Badge>
-                  ) : !c.admin_url ? (
-                    <Text size="sm" c="dimmed">
-                      Not installed yet
-                    </Text>
-                  ) : c.last_error ? (
-                    <Badge color="red" variant="light">
-                      Problem
-                    </Badge>
-                  ) : c.last_summary ? (
-                    <Badge color="green" variant="light">
-                      OK {c.last_checked ? `· ${when(c.last_checked)}` : ""}
-                    </Badge>
-                  ) : (
-                    <Text size="sm" c="dimmed">
-                      Not checked yet
-                    </Text>
-                  )}
-                </Table.Td>
-                <Table.Td ta="right">
-                  {c.last_summary
-                    ? c.last_summary.calls_last_7_days.toLocaleString()
-                    : ""}
-                </Table.Td>
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
-      </QueryState>
+        <Box px={20} py={14}>
+          <QuickViews
+            label="Show"
+            value={view}
+            onChange={setView}
+            items={[
+              { value: "all" as View, label: "All", count: q.data ? all.length : null },
+              ...(["active", "onboarding", "suspended"] as const).map((s) => ({
+                value: s as View,
+                label: STATUS[s].label,
+                count: q.data ? all.filter((c) => c.status === s).length : null,
+              })),
+            ]}
+          />
+        </Box>
+        <Box style={{ borderTop: `1px solid ${C.lineSoft}` }}>
+        <QueryState isLoading={q.isLoading} error={q.error}>
+          {all.length === 0 ? (
+            <EmptyState
+              title="No companies yet"
+              icon={IconBuilding}
+              action={
+                <Button leftSection={<IconPlus size={16} />} onClick={() => setAdding(true)}>
+                  Add a company
+                </Button>
+              }
+            >
+              Add the first company that will use Captain.
+            </EmptyState>
+          ) : rows.length === 0 ? (
+            <EmptyState
+              title="No companies match"
+              icon={IconSearch}
+              action={
+                filtered && (
+                  <Button
+                    variant="default"
+                    onClick={() => {
+                      setSearch("");
+                      setView("all");
+                    }}
+                  >
+                    Clear search
+                  </Button>
+                )
+              }
+            >
+              Try a company name, its code or the org admin's email address.
+            </EmptyState>
+          ) : (
+            <ScrollArea>
+              <Table highlightOnHover miw={820}>
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>Company</Table.Th>
+                    <Table.Th>Status</Table.Th>
+                    <Table.Th>Org admin</Table.Th>
+                    <Table.Th>Health</Table.Th>
+                    <Table.Th ta="right">Uses, 7 days</Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {rows.map((c) => (
+                    <Table.Tr
+                      key={c.code}
+                      tabIndex={0}
+                      onClick={() => setOpen(c.code)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setOpen(c.code);
+                        }
+                      }}
+                      style={{ cursor: "pointer" }}
+                    >
+                      <Table.Td maw={320}>
+                        <Text size="sm" fw={500} c={C.heading} truncate>
+                          {c.details.company_name}
+                        </Text>
+                        <Text fz={12} c="dimmed">
+                          {c.code} · {c.environment} · {c.region}
+                        </Text>
+                      </Table.Td>
+                      <Table.Td>
+                        <CompanyStatus status={c.status} />
+                      </Table.Td>
+                      <Table.Td c={C.secondary}>{c.org_admin_email}</Table.Td>
+                      <Table.Td>
+                        <Health c={c} />
+                      </Table.Td>
+                      <Table.Td ta="right">
+                        {c.last_summary ? (
+                          c.last_summary.calls_last_7_days.toLocaleString()
+                        ) : (
+                          <Box component="span" c="dimmed">
+                            —
+                          </Box>
+                        )}
+                      </Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            </ScrollArea>
+          )}
+        </QueryState>
+        </Box>
+      </Section>
       {adding && (
         <AddCompany
           onClose={() => setAdding(false)}
@@ -384,9 +502,18 @@ function CompanyDrawer({
       size="lg"
     >
       {c && (
-        <Stack>
-          <Text size="sm" c="dimmed">
-            {c.code} · {c.environment} · {c.region} · added {when(c.created_at)}
+        <Stack gap="lg">
+          <Group gap={8} wrap="wrap">
+            <CompanyStatus status={c.status} />
+            <Text size="sm" c="dimmed">
+              {c.code} · {c.environment} · {c.region} · added{" "}
+              <Tooltip label={when(c.created_at)}>
+                <span>{ago(c.created_at)}</span>
+              </Tooltip>
+            </Text>
+          </Group>
+          <Text className="cp-overline" mb={-6}>
+            Setup
           </Text>
           {c.shared ? (
             <Timeline active={sharedStep} bulletSize={22} lineWidth={2}>
@@ -480,10 +607,8 @@ function CompanyDrawer({
                 )}
                 {c.last_summary && (
                   <Text size="sm">
-                    {c.last_summary.users} users ({c.last_summary.org_admins}{" "}
-                    org admins) · {c.last_summary.active_keys} Captain keys ·{" "}
-                    {c.last_summary.calls_last_7_days.toLocaleString()} uses in
-                    7 days
+                    {count(c.last_summary.users, "user")} ({count(c.last_summary.org_admins, "org admin")}) ·{" "}
+                    {count(c.last_summary.active_keys, "Captain key")} · {count(c.last_summary.calls_last_7_days, "use")} in 7 days
                   </Text>
                 )}
                 <Button
@@ -619,11 +744,9 @@ function CompanyDrawer({
                 )}
                 {c.last_summary && (
                   <Text size="sm">
-                    {c.last_summary.users} users ({c.last_summary.org_admins}{" "}
-                    org admins) · {c.last_summary.active_keys} Captain keys ·{" "}
-                    {c.last_summary.calls_last_7_days.toLocaleString()} uses in
-                    7 days · tools:{" "}
-                    {c.last_summary.adopters.join(", ") || "none chosen"}
+                    {count(c.last_summary.users, "user")} ({count(c.last_summary.org_admins, "org admin")}) ·{" "}
+                    {count(c.last_summary.active_keys, "Captain key")} · {count(c.last_summary.calls_last_7_days, "use")} in 7 days ·
+                    tools: {c.last_summary.adopters.join(", ") || "none chosen"}
                   </Text>
                 )}
                 <Button
@@ -643,24 +766,22 @@ function CompanyDrawer({
               </Timeline.Item>
             </Timeline>
           )}
-          <Group>
-            <Text size="sm">Status:</Text>
-            {(["onboarding", "active", "suspended"] as const).map((s) => (
-              <Button
-                key={s}
-                size="xs"
-                variant={c.status === s ? "filled" : "default"}
-                color={STATUS_COLOR[s]}
-                onClick={() =>
-                  run("status", async () => {
-                    await api.put(`/companies/${c.code}`, { status: s });
-                  })
-                }
-              >
-                {s}
-              </Button>
-            ))}
-          </Group>
+          <Box pt="md" style={{ borderTop: `1px solid ${C.lineSoft}` }}>
+            <Text className="cp-overline" mb={8} id="company-status-label">
+              Status
+            </Text>
+            <SegmentedControl
+              aria-labelledby="company-status-label"
+              value={c.status}
+              disabled={busy === "status"}
+              data={STATUSES.map((s) => ({ value: s, label: STATUS[s].label }))}
+              onChange={(s) =>
+                run("status", async () => {
+                  await api.put(`/companies/${c.code}`, { status: s });
+                })
+              }
+            />
+          </Box>
         </Stack>
       )}
     </Drawer>

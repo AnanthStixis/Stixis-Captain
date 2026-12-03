@@ -1,0 +1,217 @@
+/* Global look for the console. Tokens live in theme.ts (exposed as --cp-* variables). */
+
+html,
+body {
+  background: var(--cp-page);
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 12px;
+}
+
+/* Cards: a hairline border and a soft shadow. */
+.mantine-Paper-root[data-with-border] {
+  box-shadow: var(--mantine-shadow-xs);
+}
+
+/* Tables: a quiet header row, light row lines and numbers that line up. */
+.mantine-Table-table {
+  --table-border-color: var(--cp-line-soft);
+  font-variant-numeric: tabular-nums;
+}
+.mantine-Table-th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cp-muted);
+  white-space: nowrap;
+  background: var(--cp-subtle);
+}
+.mantine-Table-thead > .mantine-Table-tr {
+  border-bottom: 1px solid var(--cp-line);
+}
+.mantine-Table-tbody > .mantine-Table-tr:last-of-type {
+  border-bottom: 0;
+}
+.mantine-Table-td {
+  color: var(--cp-body);
+}
+/* Tables that run edge to edge in a card line up with the card's 20 px padding. */
+.cp-flush .mantine-Table-table > * > tr > :first-child {
+  padding-left: 20px;
+}
+.cp-flush .mantine-Table-table > * > tr > :last-child {
+  padding-right: 20px;
+}
+
+/* A load error in a card that runs edge to edge keeps the card's padding. */
+.cp-flush .cp-query-alert {
+  margin: 16px 20px;
+}
+
+/* On a phone, a list's search box takes the card's full width. */
+@media (max-width: 36em) {
+  .cp-section-actions:has(.cp-search) {
+    flex: 1 1 100%;
+  }
+}
+
+/* Inputs and plain buttons: a soft shadow, and a visible ring on focus. */
+.mantine-Input-input[data-variant="default"] {
+  box-shadow: var(--mantine-shadow-xs);
+}
+.mantine-Input-input[data-variant="default"]:focus,
+.mantine-Input-input[data-variant="default"]:focus-within {
+  box-shadow: 0 0 0 3px var(--cp-accent-soft);
+}
+.mantine-Button-root[data-variant="default"] {
+  box-shadow: var(--mantine-shadow-xs);
+  color: var(--cp-body);
+}
+
+/* Segmented controls: a grey track with a white thumb. */
+.mantine-SegmentedControl-root {
+  background: #f2f4f7;
+}
+
+/* Accordions inside cards. */
+.mantine-Accordion-control {
+  font-weight: 500;
+}
+
+/* Group labels ("Governance", "New", ...). */
+.cp-overline {
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--cp-muted);
+}
+
+/* Side menu. */
+.cp-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--cp-body);
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.cp-nav-item svg {
+  color: #667085;
+}
+.cp-nav-item:hover {
+  background: var(--cp-page);
+  color: var(--cp-heading);
+}
+.cp-nav-item[data-active] {
+  background: var(--cp-accent-soft);
+  color: #364fc7;
+  font-weight: 600;
+}
+.cp-nav-item[data-active] svg {
+  color: var(--cp-accent);
+}
+.cp-nav-count {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 10px;
+  background: #f2f4f7;
+  color: var(--cp-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+}
+.cp-nav-item[data-active] .cp-nav-count {
+  background: #fff;
+  color: #364fc7;
+}
+
+/* Top bar. */
+.cp-search-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 8px 0 12px;
+  border: 1px solid var(--cp-line);
+  border-radius: 8px;
+  background: var(--cp-subtle);
+  color: #667085;
+  font-size: 14px;
+}
+.cp-search-trigger:hover {
+  border-color: var(--mantine-color-default-border);
+  background: #fff;
+}
+.cp-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 6px 0 4px;
+  border-radius: 8px;
+}
+.cp-user:hover {
+  background: var(--cp-page);
+}
+.cp-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--cp-accent-soft);
+  color: #364fc7;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Lists inside cards (notifications, search results, attention items). */
+.cp-row {
+  display: flex;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 20px;
+  border-top: 1px solid var(--cp-line-soft);
+  text-align: left;
+  color: inherit;
+  text-decoration: none;
+}
+.cp-row:hover {
+  background: var(--cp-subtle);
+}
+.cp-row[data-unread] {
+  background: #f7f8ff;
+}
+.cp-row[data-active] {
+  background: var(--cp-accent-soft);
+}
+
+/* Keyboard hints. */
+.mantine-Kbd-root {
+  border-bottom-width: 2px;
+  font-family: inherit;
+  font-weight: 600;
+  color: var(--cp-body);
+  background: #fff;
+}
