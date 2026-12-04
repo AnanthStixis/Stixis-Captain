@@ -98,8 +98,6 @@ def test_dashboard_wording() -> None:
             "details": {"detected": "NON_TECHNICAL:NOT_TECHNICAL x1"},
         }
     )
-    assert out["summary"] == (
-        "Message to gpt-4o was stopped: it was not about coding or technology."
-    )
+    assert out["summary"] == ("Stopped: it was not about coding or technology.")
     assert out["headline"].endswith("It was not about coding or technology.")
     assert "only technical use" in out["why"]

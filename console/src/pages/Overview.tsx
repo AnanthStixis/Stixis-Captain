@@ -573,9 +573,10 @@ function RecentActivity() {
                     <Text size="sm" c={C.heading} truncate>
                       <Text span fw={600}>
                         {e.who}
-                      </Text>{" "}
+                      </Text>
+                      {" · "}
                       <Text span c={C.body}>
-                        {lower(e.summary ?? e.headline)}
+                        {e.summary ?? e.headline}
                       </Text>
                     </Text>
                     <Text fz={12} c="dimmed" truncate>
@@ -596,9 +597,3 @@ function RecentActivity() {
     </Section>
   );
 }
-
-/** "Sent a message" reads as "… sent a message" after a name. */
-function lower(s: string): string {
-  return s && /^[A-Z][a-z]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s;
-}
-

@@ -256,6 +256,27 @@ def _personal_reason(detected: Any) -> str:
 NOT_TECHNICAL_REASON = "it was not about coding or technology"
 
 
+# Why something was stopped, in a few words, for the Activity table.
+SHORT_REFUSAL: dict[str, str] = {
+    ReasonCode.AUTH_INVALID: "the key is not valid",
+    ReasonCode.KEY_REVOKED: "the key was revoked",
+    ReasonCode.KILL_SWITCH_ACTIVE: "the kill switch is on",
+    ReasonCode.MODEL_NOT_ALLOWED: "this model is not approved",
+    ReasonCode.MODEL_NOT_REGISTERED: "this model is not registered",
+    ReasonCode.MODEL_NOT_PRICED: "this model has no price set",
+    ReasonCode.TOOL_NOT_ALLOWED: "this tool is not allowed",
+    ReasonCode.TOOL_NOT_REGISTERED: "this tool is not registered",
+    ReasonCode.TOOL_ARGUMENTS_INVALID: "the tool request was not valid",
+    ReasonCode.BUDGET_EXHAUSTED: "the budget is used up",
+    ReasonCode.BUDGET_NOT_CONFIGURED: "no budget is set",
+    ReasonCode.RATE_LIMITED: "too many requests",
+    ReasonCode.INJECTION_DETECTED: "it looked like prompt injection",
+    ReasonCode.CONTENT_TOO_LARGE: "it was too large",
+    ReasonCode.NO_ROUTE: "no AI provider is set up for this model",
+    ReasonCode.CONTROL_UNAVAILABLE: "a safety check is not available",
+}
+
+
 def _entities(detected: Any) -> list[str]:
     """The kinds found in the text. What the request was about is worded separately."""
     out: list[str] = []
@@ -299,36 +320,42 @@ def _short_found(detected: Any) -> str | None:
 
 def _summary(v: dict[str, Any]) -> str | None:
     """The Activity table's sentence: what happened, without the who (it has its own
-    column) or the cost (likewise). None means use the full headline."""
+    column), the cost (likewise) or, for an ordinary message, the model (shown when the
+    row is opened). None means use the full headline."""
     et = str(v.get("event_type") or "")
     d: dict[str, Any] = v.get("details") or {}
     reason = v.get("reason_code")
-    tool, model = v.get("tool"), v.get("model")
+    tool = v.get("tool")
+    # `to` completes "hidden before ...".
     if tool:
-        thing, to = f"Use of the tool {tool}", f"the tool {tool}"
+        thing, to = f"Use of the tool {tool}", f"it went to the tool {tool}"
     elif v.get("channel") == "BROWSER":
-        thing, to = "Message on an AI website", "the AI website"
-    elif model:
-        thing, to = f"Message to {model}", str(model)
+        thing, to = "Message on an AI website", "it went to the AI website"
     else:
-        thing, to = "AI use", "the AI"
+        thing, to = "", "sending"
+    went = f"{thing} went through" if thing else "Went through"
+    stopped = f"{thing} was stopped" if thing else "Stopped"
     if et == EventType.CALL_ALLOWED:
-        if d.get("fail_open"):
-            return f"{thing} went through, but one safety check could not run."
-        return f"{thing} went through."
+        # Only a skipped POLICY check is worth the reader's attention here: then no rule
+        # ran. Other skipped checks are explained when the row is opened.
+        if reason == ReasonCode.CONTROL_UNAVAILABLE_FAIL_OPEN:
+            return f"{went} without the policy check."
+        return f"{went}."
     if et == EventType.CALL_MASKED:
         found = _short_found(d.get("detected"))
         what = found[0].upper() + found[1:] if found else "Personal details"
-        return f"{what} hidden before it went to {to}."
+        return f"{what} hidden before {to}."
     if et == EventType.CALL_REFUSED:
         if reason == ReasonCode.APPROVAL_REQUIRED:
-            return f"{thing} is waiting for approval."
+            return f"{thing} is waiting for approval." if thing else "Waiting for approval."
         if reason == ReasonCode.PERSONAL_USE_DETECTED:
-            return f"{thing} was stopped: {_personal_reason(d.get('detected'))}."
+            return f"{stopped}: {_personal_reason(d.get('detected'))}."
         if reason == ReasonCode.NON_TECHNICAL_BLOCKED:
-            return f"{thing} was stopped: {NOT_TECHNICAL_REASON}."
+            return f"{stopped}: {NOT_TECHNICAL_REASON}."
+        if short := SHORT_REFUSAL.get(str(reason)):
+            return f"{stopped}: {short}."
         found = found_label(d.get("detected"))
-        return f"{thing} was stopped" + (f": it had {found} in it." if found else ".")
+        return stopped + (f": it had {found} in it." if found else ".")
     if et == EventType.TOOL_HELD:
         return f"Wants to use the tool {tool}. Waiting for approval."
     if et == EventType.TOOL_EXECUTED:
