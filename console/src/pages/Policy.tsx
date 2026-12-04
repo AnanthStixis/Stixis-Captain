@@ -21,7 +21,7 @@ const ACTIONS = [
   { value: "MODEL_CALL", label: "Call a model" },
   { value: "TOOL_CALL", label: "Run a tool" },
 ];
-const FINDINGS = ["PII", "SECRET", "INJECTION", "UNSAFE", "BANNED_TERM", "SIZE_LIMIT"];
+const FINDINGS = ["PII", "SECRET", "INJECTION", "UNSAFE", "PERSONAL_USE", "BANNED_TERM", "SIZE_LIMIT"];
 
 function cell(v: unknown): string {
   if (Array.isArray(v)) return v.join(", ") || "none";

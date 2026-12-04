@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from captain.core.guardrails.personal_use import TOPIC_LABELS
 from captain.core.models import EventType, ReasonCode
 
 REASONS: dict[str, str] = {
@@ -49,6 +50,8 @@ REASONS: dict[str, str] = {
     "so it was stopped.",
     ReasonCode.SECRET_DETECTED: "A secret (such as a password or access key) was found in "
     "the text.",
+    ReasonCode.PERSONAL_USE_DETECTED: "The request looked like personal use, and company "
+    "AI is for work only.",
     ReasonCode.APPROVAL_REQUIRED: "This action needs a person's approval first.",
     ReasonCode.CONTENT_TOO_LARGE: "The request was too large.",
     ReasonCode.CONTROL_UNAVAILABLE: "This system's risk level needs a safety check that is "
@@ -224,21 +227,49 @@ def scope_label(scope: Any) -> str:
     return f"{SCOPES.get(kind, kind)} {rest}"
 
 
+def _joined(words: list[str]) -> str | None:
+    if not words:
+        return None
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def personal_topics(detected: Any) -> str | None:
+    """`PERSONAL_USE:TRAVEL x1` -> "a holiday or leisure trip"."""
+    words: list[str] = []
+    for part in str(detected or "").split(","):
+        kind, _, entity = part.strip().split(" ")[0].partition(":")
+        if kind != "PERSONAL_USE":
+            continue
+        word = TOPIC_LABELS.get(entity, "a personal matter")
+        if word not in words:
+            words.append(word)
+    return "; ".join(words) or None
+
+
+def _personal_reason(detected: Any) -> str:
+    topics = personal_topics(detected)
+    return "it looked like personal use" + (f" ({topics})" if topics else "")
+
+
+def _entities(detected: Any) -> list[str]:
+    """The kinds found in the text. Personal-use topics are worded separately."""
+    out: list[str] = []
+    for part in str(detected or "").split(","):
+        key = part.strip().split(" ")[0]
+        entity = key.split(":")[-1]
+        if entity and not key.startswith("PERSONAL_USE:"):
+            out.append(entity)
+    return out
+
+
 def found_label(detected: Any) -> str | None:
     """`PII:EMAIL_ADDRESS x1, PII:PHONE_NUMBER x2` -> "an email address and a phone number"."""
-    if not detected:
-        return None
     phrases: list[str] = []
-    for part in str(detected).split(","):
-        entity = part.strip().split(" ")[0].split(":")[-1]
-        if not entity:
-            continue
+    for entity in _entities(detected):
         phrase = FOUND.get(entity, entity.replace("_", " ").lower())
         if phrase not in phrases:
             phrases.append(phrase)
-    if not phrases:
-        return None
-    return phrases[0] if len(phrases) == 1 else ", ".join(phrases[:-1]) + " and " + phrases[-1]
+    return _joined(phrases)
 
 
 # The same kinds in the fewest words, for the short Activity sentence.
@@ -254,14 +285,11 @@ SHORT_FOUND: dict[str, str] = {
 def _short_found(detected: Any) -> str | None:
     """`PII:CREDIT_CARD x1, PII:EMAIL_ADDRESS x1` -> "card number and email"."""
     words: list[str] = []
-    for part in str(detected or "").split(","):
-        entity = part.strip().split(" ")[0].split(":")[-1]
-        w = SHORT_FOUND.get(entity, entity.replace("_", " ").lower()) if entity else ""
-        if w and w not in words:
+    for entity in _entities(detected):
+        w = SHORT_FOUND.get(entity, entity.replace("_", " ").lower())
+        if w not in words:
             words.append(w)
-    if not words:
-        return None
-    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+    return _joined(words)
 
 
 def _summary(v: dict[str, Any]) -> str | None:
@@ -290,6 +318,8 @@ def _summary(v: dict[str, Any]) -> str | None:
     if et == EventType.CALL_REFUSED:
         if reason == ReasonCode.APPROVAL_REQUIRED:
             return f"{thing} is waiting for approval."
+        if reason == ReasonCode.PERSONAL_USE_DETECTED:
+            return f"{thing} was stopped: {_personal_reason(d.get('detected'))}."
         found = found_label(d.get("detected"))
         return f"{thing} was stopped" + (f": it had {found} in it." if found else ".")
     if et == EventType.TOOL_HELD:
@@ -376,6 +406,9 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
                 f"{who} wants to {do}. It is waiting for someone to approve it.",
                 cat, who, why,
             )  # fmt: skip
+        if reason == ReasonCode.PERSONAL_USE_DETECTED:
+            said = _personal_reason(d.get("detected"))
+            extra = f" {said[0].upper()}{said[1:]}."
         return _result(
             "blocked", f"{who} tried to {do}, but Captain stopped it.{extra}", cat, who, why
         )

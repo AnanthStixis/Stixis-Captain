@@ -28,6 +28,11 @@ variables by the client's secret store; they are never in code or config files.
 | CAPTAIN_JUDGE_URL                 |          | in-perimeter OpenAI-compatible judge; unset = no |
 |                                   |          | live evaluation (ADR-005). Never a hosted model  |
 | CAPTAIN_JUDGE_MODEL / _KEY        |          | judge model name (required with the URL) / key  |
+| CAPTAIN_CLASSIFIER_URL            |          | in-perimeter OpenAI-compatible model for a       |
+|                                   |          | second personal-use check (ADR-009); unset =     |
+|                                   |          | keywords only. Never a hosted model              |
+| CAPTAIN_CLASSIFIER_MODEL / _KEY   |          | its model name (required with the URL) / key     |
+| CAPTAIN_CLASSIFIER_TIMEOUT_S      |          | seconds to wait for it, default 3                |
 | CAPTAIN_EVAL_RUBRIC               |          | rubric file (policies/evaluation/rubric.json)    |
 | CAPTAIN_EVAL_SAMPLE_RATE          |          | share of Tier 1-2 calls judged, default 0.05    |
 | CAPTAIN_SECRETS_KEY               |          | AI keys entered on screen: hex:<64 hex> (dev) or |
@@ -51,6 +56,7 @@ from captain.core.evaluation.service import DEFAULT_SAMPLE_RATE
 from captain.core.factory import BuiltCore, CoreInfra, build_core
 from captain.core.guardrails.detectors import Detector, RegexPiiDetector
 from captain.core.guardrails.guard import HttpGuardClient
+from captain.core.guardrails.personal_use_model import HttpPersonalUseModel
 from captain.core.identity.oidc import HttpJwks, IssuerConfig, WorkloadAuthenticator
 from captain.core.ledger.chain import KeyRingVerifier, PublicKey, Signer, load_public_key_pem
 from captain.core.ledger.service import DirectoryWormStore, WormStore
@@ -118,6 +124,10 @@ class Settings:
     eval_sample_rate: float = DEFAULT_SAMPLE_RATE
     eval_rates: dict[str, float] = field(default_factory=dict)
     secrets_key: str | None = None  # CAPTAIN_SECRETS_KEY
+    classifier_url: str | None = None  # CAPTAIN_CLASSIFIER_URL: personal-use model
+    classifier_model: str | None = None
+    classifier_key: str | None = None
+    classifier_timeout_s: float = 3.0
 
 
 def _csv(v: str | None) -> tuple[str, ...]:
@@ -194,7 +204,35 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         },
         **_eval_settings(env),
         secrets_key=env.get("CAPTAIN_SECRETS_KEY") or None,
+        **_classifier_settings(env),
     )
+
+
+def _timeout(value: str | None) -> float:
+    seconds = float(value or 3)
+    if not 0 < seconds <= 60:
+        raise ConfigError("CAPTAIN_CLASSIFIER_TIMEOUT_S must be between 0 and 60 seconds")
+    return seconds
+
+
+class _ClassifierSettings(TypedDict):
+    classifier_url: str | None
+    classifier_model: str | None
+    classifier_key: str | None
+    classifier_timeout_s: float
+
+
+def _classifier_settings(env: Mapping[str, str]) -> _ClassifierSettings:
+    url = env.get("CAPTAIN_CLASSIFIER_URL") or None
+    model = env.get("CAPTAIN_CLASSIFIER_MODEL") or None
+    if url and not model:
+        raise ConfigError("CAPTAIN_CLASSIFIER_MODEL is required when CAPTAIN_CLASSIFIER_URL is set")
+    return {
+        "classifier_url": url,
+        "classifier_model": model,
+        "classifier_key": env.get("CAPTAIN_CLASSIFIER_KEY") or None,
+        "classifier_timeout_s": _timeout(env.get("CAPTAIN_CLASSIFIER_TIMEOUT_S")),
+    }
 
 
 class _EvalSettings(TypedDict):
@@ -323,6 +361,14 @@ def build_from_settings(s: Settings) -> BuiltCore:
             if issuers
             else None,
             pii=_pii(s.presidio),
+            personal_model=HttpPersonalUseModel(
+                s.classifier_url,
+                s.classifier_model,
+                s.classifier_key,
+                timeout_s=s.classifier_timeout_s,
+            )
+            if s.classifier_url and s.classifier_model
+            else None,
             notifiers=tuple(notifiers),
             alert_store=PgAlertStore(engine),
             registry=RegistryService(PgRegistryStore(engine)),

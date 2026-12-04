@@ -153,6 +153,7 @@ class ReasonCode(StrEnum):
     PROVIDER_ERROR = "PROVIDER_ERROR"
     OUTPUT_BLOCKED = "OUTPUT_BLOCKED"
     SECRET_DETECTED = "SECRET_DETECTED"  # noqa: S105 — a reason code, not a secret
+    PERSONAL_USE_DETECTED = "PERSONAL_USE_DETECTED"  # company AI is for work only
     APPROVAL_REQUIRED = "APPROVAL_REQUIRED"
     CONTENT_TOO_LARGE = "CONTENT_TOO_LARGE"
     CONTROL_UNAVAILABLE = "CONTROL_UNAVAILABLE"  # fail-closed path
@@ -266,6 +267,9 @@ class ContentRef(_Frozen):
     text: str | None = Field(default=None, repr=False)
     content_hmac: str | None = None
     trusted: bool = True  # False for retrieved docs, tool results, web pages
+    # Who wrote it, when the channel knows: the personal-use check reads only the person's
+    # latest message (role "user"), never system prompts, replies or tool results.
+    role: str | None = Field(default=None, pattern="^(system|user|assistant|tool)$")
 
     @model_validator(mode="after")
     def _one_of(self) -> ContentRef:
@@ -305,6 +309,7 @@ class FindingType(StrEnum):
     UNSAFE = "UNSAFE"
     BANNED_TERM = "BANNED_TERM"
     SIZE_LIMIT = "SIZE_LIMIT"
+    PERSONAL_USE = "PERSONAL_USE"  # entity is the topic (EDUCATION, TRAVEL, ...)
 
 
 class GuardrailFinding(_Frozen):

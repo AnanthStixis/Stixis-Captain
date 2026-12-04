@@ -5,6 +5,7 @@
 | Deterministic      | run   | run   | run  | run |
 | Personal data      | run   | run   | run  | run |
 | Guard model        | run   | run   | run  | off |
+| Personal use       | run   | run   | run  | run |
 
 Detection only: this module reports findings. The OPA policy decides block / mask /
 log from the findings, and `apply_redaction` performs masking when told to.
@@ -25,6 +26,16 @@ from captain.core.guardrails.detectors import (
 )
 from captain.core.guardrails.guard import GuardModel, GuardUnavailableError
 from captain.core.guardrails.masking import MaskMap, mask
+from captain.core.guardrails.personal_use import (
+    PersonalUseClassifier,
+    PersonalUseVerdict,
+    person_turn,
+    person_words,
+)
+from captain.core.guardrails.personal_use_model import (
+    ClassifierUnavailableError,
+    PersonalUseModel,
+)
 from captain.core.models import (
     ContentRef,
     FindingType,
@@ -33,6 +44,8 @@ from captain.core.models import (
 )
 
 GUARD_TIERS = {RiskTier.TIER_1, RiskTier.TIER_2, RiskTier.TIER_3}
+# A keyword score this high is clear enough that the model is not asked.
+KEYWORDS_SETTLE = 0.7
 
 
 @dataclass
@@ -49,8 +62,11 @@ class GuardrailService:
         pii: Detector | None = None,
         banned_terms: Sequence[str] = (),
         max_content_chars: int = 400_000,
+        personal_model: PersonalUseModel | None = None,
     ) -> None:
         self._guard = guard
+        self._personal = PersonalUseClassifier()
+        self._personal_model = personal_model
         self._secrets: Detector = SecretDetector()
         self._pii: Detector = pii or RegexPiiDetector()
         self._banned: Detector = BannedTermDetector(banned_terms)
@@ -60,8 +76,17 @@ class GuardrailService:
     def pii_detector(self) -> Detector:
         return self._pii
 
-    def inspect(self, contents: Sequence[ContentRef], tier: RiskTier) -> GuardrailReport:
+    def inspect(
+        self,
+        contents: Sequence[ContentRef],
+        tier: RiskTier,
+        *,
+        check_personal_use: bool = False,
+        purpose: str = "",
+    ) -> GuardrailReport:
         report = GuardrailReport()
+        if check_personal_use:
+            self._run_personal_use(contents, purpose, report)
         for i, c in enumerate(contents):
             if c.text is None:  # hash-only content cannot be inspected; policy sees no findings
                 continue
@@ -81,6 +106,37 @@ class GuardrailService:
             if tier in GUARD_TIERS:
                 self._run_guard(c, i, report)
         return report
+
+    def _run_personal_use(
+        self, contents: Sequence[ContentRef], purpose: str, report: GuardrailReport
+    ) -> None:
+        """Only the person's latest message is read: see personal_use.person_turn."""
+        turn = person_turn(contents)
+        if turn is None:
+            return
+        picked, text = turn
+        found: list[tuple[str, PersonalUseVerdict]] = [
+            (self._personal.name, v) for v in self._personal.classify(text, purpose)
+        ]
+        words = person_words(text)
+        settled = any(v.score >= KEYWORDS_SETTLE for _, v in found)
+        if self._personal_model is not None and words and not settled:
+            try:
+                found.append(
+                    (self._personal_model.name, self._personal_model.classify(words, purpose))
+                )
+            except ClassifierUnavailableError:
+                pass  # the keyword result stands
+        report.findings += [
+            GuardrailFinding(
+                type=FindingType.PERSONAL_USE,
+                entity=v.topic,
+                detector=detector,
+                content_index=picked[-1],
+                score=v.score,
+            )
+            for detector, v in found
+        ]
 
     def _run_guard(self, c: ContentRef, i: int, report: GuardrailReport) -> None:
         if self._guard is None:

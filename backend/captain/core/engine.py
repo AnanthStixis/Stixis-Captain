@@ -129,7 +129,8 @@ def summarize_findings(findings: tuple[GuardrailFinding, ...]) -> str | None:
     for f in findings:
         # The guard model reports a score for every request; only a likely hit is a finding
         # worth showing (0.5 is the lowest threshold any tier's policy uses).
-        if f.type in (FindingType.INJECTION, FindingType.UNSAFE) and f.score < 0.5:
+        scored = (FindingType.INJECTION, FindingType.UNSAFE, FindingType.PERSONAL_USE)
+        if f.type in scored and f.score < 0.5:
             continue
         k = f"{f.type.value}:{f.entity}"
         counts[k] = counts.get(k, 0) + 1
@@ -536,7 +537,12 @@ class CaptainCore:
             tool_facts = blocked
 
         fail_open = False
-        report = self.m.guardrails.inspect(request.contents, tier)
+        report = self.m.guardrails.inspect(
+            request.contents,
+            tier,
+            check_personal_use=request.action is not ActionType.TOOL_CALL,
+            purpose=ctx.register_entry.purpose,
+        )
         if report.oversize:
             return self._core_decision(
                 request,

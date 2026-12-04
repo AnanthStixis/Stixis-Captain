@@ -168,6 +168,16 @@ def _texts(messages: list[dict[str, Any]]) -> list[tuple[int, int | None, str, b
     return out
 
 
+_ROLES = {
+    "system": "system",
+    "developer": "system",
+    "user": "user",
+    "assistant": "assistant",
+    "tool": "tool",
+    "function": "tool",
+}
+
+
 def _apply_redaction(
     messages: list[dict[str, Any]], spots: list[tuple[int, int | None, str, bool]], d: Decision
 ) -> list[dict[str, Any]]:
@@ -240,6 +250,7 @@ def create_gateway_app(
         passthrough: dict[str, Any],
         idempotency_key: str | None,
         channel: Channel,
+        documents: bool = False,
     ) -> Prepared:
         """Everything before the provider call, shared by every wire format: inspect,
         claim idempotency, decide, mask, bound output, reserve budget, route."""
@@ -250,7 +261,15 @@ def create_gateway_app(
             channel=channel,
             action=ActionType.MODEL_CALL,
             model=model,
-            contents=tuple(ContentRef(text=t, trusted=tr) for _, _, t, tr in spots),
+            contents=tuple(
+                ContentRef(
+                    text=t,
+                    trusted=tr,
+                    # Text being indexed is not a request someone typed (personal use).
+                    role="system" if documents else _ROLES.get(str(messages[i].get("role"))),
+                )
+                for i, _, t, tr in spots
+            ),
             max_output_tokens=max_tokens,
             streaming=stream,
         )
@@ -662,6 +681,7 @@ def create_gateway_app(
             passthrough={},
             idempotency_key=idempotency_key,
             channel=Channel.API,
+            documents=True,
         )
         payload: dict[str, Any] = {"input": [str(m["content"]) for m in pr.payload["messages"]]}
         if encoding_format:
@@ -837,7 +857,7 @@ def create_gateway_app(
             context=ctx,
             channel=Channel.BROWSER,
             action=ActionType.WEB_SUBMIT,
-            contents=(ContentRef(text=body.text, trusted=True),),
+            contents=(ContentRef(text=body.text, trusted=True, role="user"),),
         )
         d = core.decide(req)
         masked: str | None = None
