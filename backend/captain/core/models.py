@@ -154,6 +154,7 @@ class ReasonCode(StrEnum):
     OUTPUT_BLOCKED = "OUTPUT_BLOCKED"
     SECRET_DETECTED = "SECRET_DETECTED"  # noqa: S105 — a reason code, not a secret
     PERSONAL_USE_DETECTED = "PERSONAL_USE_DETECTED"  # company AI is for work only
+    NON_TECHNICAL_BLOCKED = "NON_TECHNICAL_BLOCKED"  # only technical use is allowed
     APPROVAL_REQUIRED = "APPROVAL_REQUIRED"
     CONTENT_TOO_LARGE = "CONTENT_TOO_LARGE"
     CONTROL_UNAVAILABLE = "CONTROL_UNAVAILABLE"  # fail-closed path
@@ -310,6 +311,7 @@ class FindingType(StrEnum):
     BANNED_TERM = "BANNED_TERM"
     SIZE_LIMIT = "SIZE_LIMIT"
     PERSONAL_USE = "PERSONAL_USE"  # entity is the topic (EDUCATION, TRAVEL, ...)
+    NON_TECHNICAL = "NON_TECHNICAL"  # not about coding or technology
 
 
 class GuardrailFinding(_Frozen):

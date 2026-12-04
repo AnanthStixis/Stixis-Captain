@@ -35,5 +35,13 @@ Before relying on a model, run `backend/scripts/check_classifier.py` against it 
 - Policy bundle version is 0.2.0. OPA must be restarted (development) or a new signed bundle published (production).
 - Tell staff this check exists before switching it on.
 
+## Addendum: technical use only
+The client then asked that only coding and technical chats be allowed. This is an allow-list added beside the personal-use topics:
+- `captain/core/guardrails/technical.py` reads the person's latest message and emits a `NON_TECHNICAL` finding when nothing marks it as technical. OPA blocks with `NON_TECHNICAL_BLOCKED` when the tier's `non_technical` is `block` (all four tiers). A personal-use refusal is reported first.
+- Only a message made entirely of greetings or short go-aheads passes without a technical signal. Earlier turns are not carried over.
+- No register-purpose exemption: a system used for non-technical business work needs its tier set to `log`, which affects every system of that tier.
+- Keywords only, English only, and not measured on real traffic. The classifier model is not asked.
+- Policy bundle version is 0.3.0.
+
 ## Rollout advice
 Start with `personal_use: "log"` for a week, read what would have been blocked on the Activity page, then switch to `block`.

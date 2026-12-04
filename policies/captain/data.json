@@ -1,7 +1,7 @@
 {
   "bundle": {
     "name": "captain-tier-policies",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "tiers": {
     "TIER_1": {
@@ -10,6 +10,7 @@
       "injection_threshold": 0.5,
       "personal_use": "block",
       "personal_use_threshold": 0.6,
+      "non_technical": "block",
       "pii": "mask",
       "approval_autonomy": [
         "A3",
@@ -25,6 +26,7 @@
       "injection_threshold": 0.5,
       "personal_use": "block",
       "personal_use_threshold": 0.6,
+      "non_technical": "block",
       "pii": "mask",
       "approval_autonomy": [
         "A3",
@@ -40,6 +42,7 @@
       "injection_threshold": 0.7,
       "personal_use": "block",
       "personal_use_threshold": 0.6,
+      "non_technical": "block",
       "pii": "mask",
       "approval_autonomy": [
         "A3",
@@ -55,6 +58,7 @@
       "injection_threshold": 1.0,
       "personal_use": "block",
       "personal_use_threshold": 0.6,
+      "non_technical": "block",
       "pii": "log",
       "approval_autonomy": [],
       "approval_scope": "none",

@@ -305,6 +305,9 @@ CAPTAIN_CLASSIFIER_TIMEOUT_S=3
 
 Then, from `backend`, run `.\.venv\Scripts\python.exe scripts\check_classifier.py`: it sends only the test sentences to the model and prints what was caught, what work was wrongly blocked, failed calls and response times. Restart the gateway to use it. If calls fail or take longer than the timeout, requests are judged by keywords alone.
 
+## Technical use only
+On top of the personal-use block, a message that is not about coding or technology is refused with `NON_TECHNICAL_BLOCKED`. It must show code, a technical term, two everyday words with a technical sense, or ask about the work in hand ("fix this"); greetings and short go-aheads ("hi", "continue") pass. This also refuses ordinary business work such as drafting an email. Every tier blocks by default: set `non_technical` to `log` for a tier in `policies/captain/data.json` to record only. Keyword based and English only; the classifier model is not used for this check. Restart OPA and the gateway after updating.
+
 ## Testing guide
 
 `docs/testing-guide.md` is the step-by-step manual test plan for VS Code and the dashboard (T0 baseline, C1 to C8, optional extras, a result sheet and troubleshooting): what to type, what to click, and exactly what you should see. `backend\scripts\dev_reset.py` (`--check`, default reset, `--arm-c5`) puts the dev environment in the known state the guide assumes.

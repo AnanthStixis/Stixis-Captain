@@ -6,6 +6,7 @@
 | Personal data      | run   | run   | run  | run |
 | Guard model        | run   | run   | run  | off |
 | Personal use       | run   | run   | run  | run |
+| Technical only     | run   | run   | run  | run |
 
 Detection only: this module reports findings. The OPA policy decides block / mask /
 log from the findings, and `apply_redaction` performs masking when told to.
@@ -36,6 +37,7 @@ from captain.core.guardrails.personal_use_model import (
     ClassifierUnavailableError,
     PersonalUseModel,
 )
+from captain.core.guardrails.technical import NOT_TECHNICAL, is_technical
 from captain.core.models import (
     ContentRef,
     FindingType,
@@ -110,7 +112,8 @@ class GuardrailService:
     def _run_personal_use(
         self, contents: Sequence[ContentRef], purpose: str, report: GuardrailReport
     ) -> None:
-        """Only the person's latest message is read: see personal_use.person_turn."""
+        """Is the message personal, and is it technical? Only the person's latest
+        message is read: see personal_use.person_turn."""
         turn = person_turn(contents)
         if turn is None:
             return
@@ -119,6 +122,16 @@ class GuardrailService:
             (self._personal.name, v) for v in self._personal.classify(text, purpose)
         ]
         words = person_words(text)
+        if words and not is_technical(words):
+            report.findings.append(
+                GuardrailFinding(
+                    type=FindingType.NON_TECHNICAL,
+                    entity=NOT_TECHNICAL,
+                    detector="classifier:technical",
+                    content_index=picked[-1],
+                    score=1.0,
+                )
+            )
         settled = any(v.score >= KEYWORDS_SETTLE for _, v in found)
         if self._personal_model is not None and words and not settled:
             try:
