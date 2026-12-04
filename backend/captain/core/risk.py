@@ -96,6 +96,8 @@ def assess(
         pts.append(("finding:unsafe", 20))
     if FindingType.PII in kinds:
         pts.append(("finding:personal_data", 10))
+    if any(f.type is FindingType.PERSONAL_USE and f.score >= 0.5 for f in findings):
+        pts.append(("finding:personal_use", 10))
     if any(not c.trusted for c in request.contents):
         pts.append(("content:untrusted_source", 5))
 

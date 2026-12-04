@@ -58,6 +58,7 @@ export const REASON_SHORT: Record<string, string> = {
   CONTROL_UNAVAILABLE: "Safety check unavailable",
   TOOL_ARGUMENTS_INVALID: "Tool input not valid",
   PII_REDACTED: "Personal data hidden",
+  PERSONAL_USE_DETECTED: "Personal use",
 };
 
 export function reasonShort(code: string): string {

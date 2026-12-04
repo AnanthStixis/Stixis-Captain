@@ -42,6 +42,7 @@ from captain.core.evaluation.judge import Judge, Rubric
 from captain.core.evaluation.service import DEFAULT_SAMPLE_RATE, EvaluationService
 from captain.core.guardrails.detectors import Detector
 from captain.core.guardrails.guard import GuardModel
+from captain.core.guardrails.personal_use_model import PersonalUseModel
 from captain.core.guardrails.service import GuardrailService
 from captain.core.identity.killswitch import InMemoryKillSwitchStore, KillSwitch, KillSwitchStore
 from captain.core.identity.oidc import WorkloadAuthenticator
@@ -94,6 +95,7 @@ class CoreInfra:
     # Personal-data detector. None = regex + checksums only. For NER use
     # CombinedDetector(RegexPiiDetector(), PresidioDetector(AnalyzerEngine())).
     pii: Detector | None = None
+    personal_model: PersonalUseModel | None = None  # optional in-perimeter classifier
     registry: RegistryService | None = None
     require_budget: bool = False  # production settings turn this on
     prices: PriceCatalog | None = None
@@ -184,7 +186,12 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
         identity=IdentityService(infra.identity_store, infra.pepper, infra.bus),
         context=ContextService(register, infra.context_store),
         killswitch=KillSwitch(infra.killswitch_store, infra.bus),
-        guardrails=GuardrailService(infra.guard, pii=infra.pii, banned_terms=infra.banned_terms),
+        guardrails=GuardrailService(
+            infra.guard,
+            pii=infra.pii,
+            banned_terms=infra.banned_terms,
+            personal_model=infra.personal_model,
+        ),
         policy=infra.policy,
         budget=BudgetService(
             infra.budget_catalog,

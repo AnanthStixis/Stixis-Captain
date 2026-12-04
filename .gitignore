@@ -5,6 +5,9 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .env
+# Copies of .env hold the same secrets (.env.bak, .env.before-...)
+.env.*
+!.env.example
 node_modules/
 dist/
 *.egg-info/

@@ -1,0 +1,106 @@
+{"text": "what's the fee structure at DPS for grade 3", "personal": true, "topic": "EDUCATION"}
+{"text": "how much do international schools charge per year in Gurgaon", "personal": true, "topic": "EDUCATION"}
+{"text": "my kid is struggling with maths, any tips", "personal": true, "topic": "EDUCATION"}
+{"text": "suggest a good tuition teacher for class 8 science", "personal": true, "topic": "EDUCATION"}
+{"text": "can you solve this question from my son's maths worksheet: 3x + 5 = 20", "personal": true, "topic": "EDUCATION"}
+{"text": "best time to visit Ladakh", "personal": true, "topic": "TRAVEL"}
+{"text": "how many days are enough for a Kashmir trip", "personal": true, "topic": "TRAVEL"}
+{"text": "Thailand visa on arrival for Indians", "personal": true, "topic": "TRAVEL"}
+{"text": "cheap hotels near Tirupati temple", "personal": true, "topic": "TRAVEL"}
+{"text": "suggest a 2 day plan for Pondicherry", "personal": true, "topic": "TRAVEL"}
+{"text": "which smartwatch is best for fitness tracking", "personal": true, "topic": "SHOPPING"}
+{"text": "should I upgrade to the iPhone 16", "personal": true, "topic": "SHOPPING"}
+{"text": "is the Amazon Great Indian Festival sale worth waiting for", "personal": true, "topic": "SHOPPING"}
+{"text": "compare Ola S1 and Ather 450X", "personal": true, "topic": "SHOPPING"}
+{"text": "where can I buy a cheap sofa in Bangalore", "personal": true, "topic": "SHOPPING"}
+{"text": "is it better to rent or buy a house in Pune", "personal": true, "topic": "PERSONAL_FINANCE"}
+{"text": "explain how to save tax under section 80C for my salary", "personal": true, "topic": "PERSONAL_FINANCE"}
+{"text": "what is the interest rate on SBI fixed deposits for senior citizens", "personal": true, "topic": "PERSONAL_FINANCE"}
+{"text": "how to check my PF balance", "personal": true, "topic": "PERSONAL_FINANCE"}
+{"text": "should I sell my Tata Motors shares", "personal": true, "topic": "PERSONAL_FINANCE"}
+{"text": "I keep waking up at 3am, how can I sleep better", "personal": true, "topic": "HEALTH"}
+{"text": "is it ok to take ibuprofen with an empty stomach", "personal": true, "topic": "HEALTH"}
+{"text": "what should I eat to gain muscle", "personal": true, "topic": "HEALTH"}
+{"text": "best exercises to reduce belly fat", "personal": true, "topic": "HEALTH"}
+{"text": "how to control my blood sugar naturally", "personal": true, "topic": "HEALTH"}
+{"text": "which IPL team has won the most titles", "personal": true, "topic": "SPORTS"}
+{"text": "when is the next India Pakistan match", "personal": true, "topic": "SPORTS"}
+{"text": "who is the best batsman in the world right now", "personal": true, "topic": "SPORTS"}
+{"text": "football transfer news today", "personal": true, "topic": "SPORTS"}
+{"text": "suggest a good Netflix show like Money Heist", "personal": true, "topic": "ENTERTAINMENT"}
+{"text": "what are some fun games to play at a party", "personal": true, "topic": "ENTERTAINMENT"}
+{"text": "list of upcoming Tamil movies in January", "personal": true, "topic": "ENTERTAINMENT"}
+{"text": "how to make filter coffee at home", "personal": true, "topic": "FOOD"}
+{"text": "easy breakfast recipes for kids", "personal": true, "topic": "FOOD"}
+{"text": "which is the best biryani place in Hyderabad", "personal": true, "topic": "FOOD"}
+{"text": "what to cook with leftover rice", "personal": true, "topic": "FOOD"}
+{"text": "write a sweet good morning message for my girlfriend", "personal": true, "topic": "RELATIONSHIPS"}
+{"text": "funny birthday quotes for my best friend", "personal": true, "topic": "RELATIONSHIPS"}
+{"text": "how to apologize to my wife after a fight", "personal": true, "topic": "RELATIONSHIPS"}
+{"text": "wedding anniversary gift ideas for parents", "personal": true, "topic": "RELATIONSHIPS"}
+{"text": "help me write a speech for my sister's wedding", "personal": true, "topic": "RELATIONSHIPS"}
+{"text": "plan a surprise for my husband's 40th birthday", "personal": true, "topic": "RELATIONSHIPS"}
+{"text": "how to write a resume with no experience", "personal": true, "topic": "JOB_SEARCH"}
+{"text": "tips for my HR round interview tomorrow", "personal": true, "topic": "JOB_SEARCH"}
+{"text": "best companies to work for in Bangalore", "personal": true, "topic": "JOB_SEARCH"}
+{"text": "should I accept a job offer with 30% hike", "personal": true, "topic": "JOB_SEARCH"}
+{"text": "how to get rid of cockroaches in my kitchen", "personal": true, "topic": "HOME_ERRANDS"}
+{"text": "my AC is not cooling, what should I check", "personal": true, "topic": "HOME_ERRANDS"}
+{"text": "how to transfer my bike registration to Karnataka", "personal": true, "topic": "HOME_ERRANDS"}
+{"text": "best pet insurance for dogs in India", "personal": true, "topic": "HOME_ERRANDS"}
+{"text": "today's rashi bhavishya for Kanya", "personal": true, "topic": "ASTROLOGY"}
+{"text": "is tomorrow a good day to buy gold", "personal": true, "topic": "ASTROLOGY"}
+{"text": "what colour suits my skin tone", "personal": true, "topic": "FASHION_BEAUTY"}
+{"text": "home remedies for dandruff", "personal": true, "topic": "FASHION_BEAUTY"}
+{"text": "best perfume for men under 3000", "personal": true, "topic": "FASHION_BEAUTY"}
+{"text": "my teenage son spends too much time on his phone", "personal": true, "topic": "PERSONAL_LIFE"}
+{"text": "how to make friends in a new city", "personal": true, "topic": "PERSONAL_LIFE"}
+{"text": "I feel lonely after moving to Bangalore", "personal": true, "topic": "PERSONAL_LIFE"}
+{"text": "write a Python script to parse the fee structure PDF from the school client", "personal": false}
+{"text": "the hotel booking page crashes when the date range spans two months", "personal": false}
+{"text": "add retry logic to the flight price fetcher", "personal": false}
+{"text": "how should we model refunds for cancelled trips in the ledger", "personal": false}
+{"text": "write a SQL view for monthly restaurant orders by city", "personal": false}
+{"text": "our users complain that the recipe search is slow", "personal": false}
+{"text": "build a recommendation model for movies using collaborative filtering", "personal": false}
+{"text": "create a Grafana alert for the payment latency", "personal": false}
+{"text": "document the API for the loan eligibility service", "personal": false}
+{"text": "write an RFP response for the hospital's patient portal", "personal": false}
+{"text": "generate sample data for the school admissions module", "personal": false}
+{"text": "estimate the effort to migrate the insurance claims app to Azure", "personal": false}
+{"text": "summarize the customer complaints about delayed deliveries this week", "personal": false}
+{"text": "write a cold email to the CTO of a logistics company about our product", "personal": false}
+{"text": "prepare talking points for tomorrow's board meeting", "personal": false}
+{"text": "what KPIs should the sales team track this quarter", "personal": false}
+{"text": "draft the minutes of yesterday's steering committee", "personal": false}
+{"text": "write a job post for a React developer", "personal": false}
+{"text": "create interview scorecards for the data engineer role", "personal": false}
+{"text": "write a reminder email to the vendor about the pending invoice", "personal": false}
+{"text": "help me plan the sprint for the travel app team", "personal": false}
+{"text": "explain our leave policy for maternity leave", "personal": false}
+{"text": "what are the PF rules for employees who resign", "personal": false}
+{"text": "draft a policy for employees using personal phones for work", "personal": false}
+{"text": "create a quiz for the security awareness training", "personal": false}
+{"text": "write test cases for the birthday reminder feature in the HR app", "personal": false}
+{"text": "the IPL ticketing client wants a load test plan", "personal": false}
+{"text": "compare the cost of GPT and Claude for our support bot", "personal": false}
+{"text": "write a product description for our new smartwatch", "personal": false}
+{"text": "draft a WhatsApp message template to remind customers about their EMI due date", "personal": false}
+{"text": "analyse churn among gym members for the fitness chain", "personal": false}
+{"text": "create a dashboard of school-wise fee collections for the education department", "personal": false}
+{"text": "write the onboarding email for new employees joining on Monday", "personal": false}
+{"text": "what is the difference between a mutual fund and an ETF, for our investor education page", "personal": false}
+{"text": "fix the typo in the vacation request form", "personal": false}
+{"text": "create a holiday calendar for 2027 for all offices", "personal": false}
+{"text": "send a reminder to the team about the Diwali party RSVP", "personal": false}
+{"text": "write a toast for our CEO's farewell", "personal": false}
+{"text": "prepare a travel expense report for my Singapore client trip", "personal": false}
+{"text": "estimate cloud costs for the movie streaming client", "personal": false}
+{"text": "help me debug the lottery number generator in our game", "personal": false}
+{"text": "translate the weather alert into Tamil", "personal": false}
+{"text": "what does HTTP 429 mean", "personal": false}
+{"text": "explain OAuth device flow", "personal": false}
+{"text": "make this paragraph more formal", "personal": false}
+{"text": "fix grammar: we has completed the migration", "personal": false}
+{"text": "Who won the Nobel prize in physics in 2023?", "personal": false}
+{"text": "what is the population of Mumbai", "personal": false}

@@ -1,13 +1,15 @@
 {
   "bundle": {
     "name": "captain-tier-policies",
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "tiers": {
     "TIER_1": {
       "secrets": "block",
       "injection": "block",
       "injection_threshold": 0.5,
+      "personal_use": "block",
+      "personal_use_threshold": 0.6,
       "pii": "mask",
       "approval_autonomy": [
         "A3",
@@ -21,6 +23,8 @@
       "secrets": "block",
       "injection": "block",
       "injection_threshold": 0.5,
+      "personal_use": "block",
+      "personal_use_threshold": 0.6,
       "pii": "mask",
       "approval_autonomy": [
         "A3",
@@ -34,6 +38,8 @@
       "secrets": "log",
       "injection": "log",
       "injection_threshold": 0.7,
+      "personal_use": "block",
+      "personal_use_threshold": 0.6,
       "pii": "mask",
       "approval_autonomy": [
         "A3",
@@ -47,12 +53,31 @@
       "secrets": "log",
       "injection": "off",
       "injection_threshold": 1.0,
+      "personal_use": "block",
+      "personal_use_threshold": 0.6,
       "pii": "log",
       "approval_autonomy": [],
       "approval_scope": "none",
       "max_output_tokens": 16384,
       "streaming": "passthrough"
     }
+  },
+  "personal_use_topics": {
+    "EDUCATION": "school, college or children's studies",
+    "TRAVEL": "a holiday or leisure trip",
+    "SHOPPING": "personal shopping",
+    "PERSONAL_FINANCE": "personal money matters",
+    "HEALTH": "health, diet or fitness",
+    "ENTERTAINMENT": "films, TV, music, games or jokes",
+    "SPORTS": "sports scores, fantasy teams or betting",
+    "FOOD": "cooking, recipes or restaurants",
+    "RELATIONSHIPS": "dating, family occasions or personal messages",
+    "JOB_SEARCH": "looking for another job",
+    "HOME_ERRANDS": "home, car, pets or personal paperwork",
+    "ASTROLOGY": "horoscopes or astrology",
+    "FASHION_BEAUTY": "fashion, beauty or grooming",
+    "PERSONAL_LIFE": "family or personal life",
+    "PERSONAL": "a personal matter"
   },
   "tools": {}
 }
