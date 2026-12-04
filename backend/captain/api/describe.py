@@ -52,6 +52,8 @@ REASONS: dict[str, str] = {
     "the text.",
     ReasonCode.PERSONAL_USE_DETECTED: "The request looked like personal use, and company "
     "AI is for work only.",
+    ReasonCode.NON_TECHNICAL_BLOCKED: "The request was not about coding or technology, "
+    "and only technical use is allowed.",
     ReasonCode.APPROVAL_REQUIRED: "This action needs a person's approval first.",
     ReasonCode.CONTENT_TOO_LARGE: "The request was too large.",
     ReasonCode.CONTROL_UNAVAILABLE: "This system's risk level needs a safety check that is "
@@ -251,13 +253,16 @@ def _personal_reason(detected: Any) -> str:
     return "it looked like personal use" + (f" ({topics})" if topics else "")
 
 
+NOT_TECHNICAL_REASON = "it was not about coding or technology"
+
+
 def _entities(detected: Any) -> list[str]:
-    """The kinds found in the text. Personal-use topics are worded separately."""
+    """The kinds found in the text. What the request was about is worded separately."""
     out: list[str] = []
     for part in str(detected or "").split(","):
         key = part.strip().split(" ")[0]
         entity = key.split(":")[-1]
-        if entity and not key.startswith("PERSONAL_USE:"):
+        if entity and not key.startswith(("PERSONAL_USE:", "NON_TECHNICAL:")):
             out.append(entity)
     return out
 
@@ -320,6 +325,8 @@ def _summary(v: dict[str, Any]) -> str | None:
             return f"{thing} is waiting for approval."
         if reason == ReasonCode.PERSONAL_USE_DETECTED:
             return f"{thing} was stopped: {_personal_reason(d.get('detected'))}."
+        if reason == ReasonCode.NON_TECHNICAL_BLOCKED:
+            return f"{thing} was stopped: {NOT_TECHNICAL_REASON}."
         found = found_label(d.get("detected"))
         return f"{thing} was stopped" + (f": it had {found} in it." if found else ".")
     if et == EventType.TOOL_HELD:
@@ -409,6 +416,8 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
         if reason == ReasonCode.PERSONAL_USE_DETECTED:
             said = _personal_reason(d.get("detected"))
             extra = f" {said[0].upper()}{said[1:]}."
+        if reason == ReasonCode.NON_TECHNICAL_BLOCKED:
+            extra = f" {NOT_TECHNICAL_REASON[0].upper()}{NOT_TECHNICAL_REASON[1:]}."
         return _result(
             "blocked", f"{who} tried to {do}, but Captain stopped it.{extra}", cat, who, why
         )

@@ -59,6 +59,7 @@ export const REASON_SHORT: Record<string, string> = {
   TOOL_ARGUMENTS_INVALID: "Tool input not valid",
   PII_REDACTED: "Personal data hidden",
   PERSONAL_USE_DETECTED: "Personal use",
+  NON_TECHNICAL_BLOCKED: "Not technical",
 };
 
 export function reasonShort(code: string): string {

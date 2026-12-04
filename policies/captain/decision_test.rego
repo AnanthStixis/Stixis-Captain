@@ -84,7 +84,7 @@ test_block_beats_redaction if {
 }
 
 test_result_always_names_version if {
-	decision.result.policy_version == "0.2.0" with input as base_input("TIER_4", "A0")
+	decision.result.policy_version == "0.3.0" with input as base_input("TIER_4", "A0")
 }
 
 test_registry_tool_impact_drives_tier_3_approval if {
@@ -130,4 +130,27 @@ test_secret_reported_before_personal_use if {
 test_personal_use_beats_masking if {
 	fs := array.concat(personal(0.9), [{"type": "PII", "entity": "EMAIL_ADDRESS", "score": 1}])
 	decision.result.reason_code == "PERSONAL_USE_DETECTED" with input as with_findings(base_input("TIER_1", "A1"), fs)
+}
+
+off_topic := [{"type": "NON_TECHNICAL", "entity": "NOT_TECHNICAL", "score": 1}]
+
+test_non_technical_blocked_on_every_tier if {
+	every t in ["TIER_1", "TIER_2", "TIER_3", "TIER_4"] {
+		r := decision.result with input as with_findings(base_input(t, "A1"), off_topic)
+		r.decision == "BLOCK"
+		r.reason_code == "NON_TECHNICAL_BLOCKED"
+		contains(r.explanation, "technical requests")
+	}
+}
+
+test_non_technical_can_be_set_to_log if {
+	logging := object.union(data.captain.tiers.TIER_3, {"non_technical": "log"})
+	decision.result.decision == "ALLOW" with input as with_findings(base_input("TIER_3", "A1"), off_topic)
+		with data.captain.tiers.TIER_3 as logging
+}
+
+test_personal_use_is_the_reason_given_first if {
+	fs := array.concat(off_topic, personal(0.9))
+	r := decision.result with input as with_findings(base_input("TIER_3", "A1"), fs)
+	r.reason_code == "PERSONAL_USE_DETECTED"
 }

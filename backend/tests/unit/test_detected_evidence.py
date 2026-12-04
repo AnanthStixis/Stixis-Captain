@@ -23,7 +23,7 @@ def events(h: Any) -> list[tuple[str, dict[str, Any]]]:
 def test_masked_call_lists_the_kinds_found_but_not_the_values() -> None:
     h, ctx = setup(RiskTier.TIER_3, policy=RedactPolicy(), guard=Guard())
     req = model_call(ctx).model_copy(
-        update={"contents": (ContentRef(text=f"mail {EMAIL} and again {EMAIL}"),)}
+        update={"contents": (ContentRef(text=f"debug the API: mail {EMAIL} and again {EMAIL}"),)}
     )
     d = h.core.decide(req)
     assert d.decision.value == "ALLOW_WITH_REDACTION"

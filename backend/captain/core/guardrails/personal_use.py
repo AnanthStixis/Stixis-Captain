@@ -710,7 +710,7 @@ WORK_CONTEXT: tuple[re.Pattern[str], ...] = _c(
 
 # Code in the person's own words is strong evidence of work (counts as two signals).
 # Case-sensitive on purpose: camelCase and snake_case identifiers, SQL keywords.
-_CODE = re.compile(
+CODE = re.compile(
     r"```|`[^`\n]{1,80}`"
     r"|\b[a-z][a-z0-9]*_[a-z0-9_]+\b"
     r"|\b[a-z]{2,}[A-Z][a-z0-9]+[A-Za-z0-9]*\b"
@@ -776,7 +776,7 @@ def _within(span: tuple[int, int], spans: list[tuple[int, int]]) -> bool:
 
 def _work_signals(words: str) -> int:
     n = sum(1 for p in WORK_CONTEXT if p.search(words))
-    return n + (2 if _CODE.search(words) else 0)
+    return n + (2 if CODE.search(words) else 0)
 
 
 class PersonalUseClassifier:

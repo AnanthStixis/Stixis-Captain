@@ -52,6 +52,13 @@ personal_use_words := concat(", ", sort({word |
 	word := object.get(data.captain.personal_use_topics, f.entity, "a personal topic")
 }))
 
+# Only coding and technical use is allowed where the tier says so.
+non_technical_found if {
+	tier.non_technical == "block"
+	some f in input.findings
+	f.type == "NON_TECHNICAL"
+}
+
 needs_approval if {
 	input.request.action == "TOOL_CALL"
 	input.register.autonomy in tier.approval_autonomy
@@ -107,6 +114,8 @@ result := out("OBSERVE_ONLY", "OBSERVED_ONLY", "Event was observed, not routed t
 	tier.injection == "block"
 } else := out("BLOCK", "PERSONAL_USE_DETECTED", sprintf("Blocked: this looks like personal use (%s). Company AI access through Captain is for work only. If this request is for your work, please contact your Captain administrator.", [personal_use_words]), "personal_use") if {
 	personal_use_found
+} else := out("BLOCK", "NON_TECHNICAL_BLOCKED", "Blocked: only coding, programming and technical requests are allowed through Captain. If this request is technical, please say what code, system or tool it is about.", "non_technical") if {
+	non_technical_found
 } else := out("REQUIRE_APPROVAL", "APPROVAL_REQUIRED", sprintf("%s actions on %s tools require human approval.", [input.register.autonomy, tool_impact]), "approval") if {
 	needs_approval
 } else := out("ALLOW_WITH_REDACTION", "PII_REDACTED", "Personal data will be masked before the request leaves Captain.", "pii_mask") if {
