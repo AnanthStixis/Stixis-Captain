@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from captain.api.admin_adopters import install_adopter_routes
 from captain.api.admin_aikeys import install_aikey_routes
 from captain.api.admin_auth import AdminAuthenticator
+from captain.api.admin_deletes import install_delete_routes
 from captain.api.admin_org import install_org_routes
 from captain.api.admin_platform import install_platform_routes
 from captain.api.admin_queries import (
@@ -39,8 +40,10 @@ from captain.api.admin_queries import (
     event_view,
     key_view,
     principal_view,
+    same_team,
 )
 from captain.api.admin_sso import LOGIN_TTL_S, CsrfError, LoginCookie, SsoError, SsoService
+from captain.api.consumption import consumption
 from captain.api.controlplane import CompanyStore, install_controlplane_routes
 from captain.api.limits import BodyLimitMiddleware
 from captain.api.org import InMemoryOrganizationStore, InviteService, OrganizationStore
@@ -219,6 +222,31 @@ def _iso(v: Any) -> Any:
     return v
 
 
+def _join_costs(items: list[dict[str, Any]], usage: list[Any]) -> None:
+    """Put each request's cost on its row: the settled cost, or "not charged" when the held
+    budget was returned. Only the newest row of a request gets it, so a cost is never
+    counted twice on the page."""
+    by_req: dict[str, Any] = {}
+    for u in usage:
+        rid = u.body.get("request_id")
+        if rid and (rid not in by_req or u.event_type == "usage.settled"):
+            by_req[rid] = u  # a settled cost wins over a release
+    seen: set[str] = set()
+    for i in items:
+        rid = i.get("request_id")
+        if not rid or rid in seen or rid not in by_req or i.get("cost_micros") is not None:
+            continue
+        seen.add(rid)
+        u = by_req[rid]
+        cost = u.body.get("usage") or {}
+        i["charge"] = "charged" if u.event_type == "usage.settled" else "not_charged"
+        i["cost_micros"] = cost.get("cost")
+        i["usage_source"] = cost.get("source")
+        i["input_tokens"] = (cost.get("usage") or {}).get("input_tokens")
+        i["output_tokens"] = (cost.get("usage") or {}).get("output_tokens")
+        i["latency_ms"] = cost.get("latency_ms")
+
+
 def _period(days: int) -> tuple[datetime, datetime]:
     end = datetime.now(UTC)
     return end - timedelta(days=days), end + timedelta(seconds=1)
@@ -353,6 +381,7 @@ def create_admin_app(
     static_dir: Path | None = None,
     sso: SsoService | None = None,
     dev_token_enabled: bool = False,
+    admin_key_enabled: bool = False,
     org_store: OrganizationStore | None = None,
     invites: InviteService | None = None,
     signin_mailer: "SignInMailer | None" = None,
@@ -471,6 +500,7 @@ def create_admin_app(
         return {
             "sso": live.get() is not None,
             "dev_token": dev_token_enabled,
+            "admin_key": admin_key_enabled,
             "stixis_console": companies is not None,
             # Companies without SSO: people get a one-time sign-in link by email.
             "email_link": live.get() is None
@@ -500,6 +530,7 @@ def create_admin_app(
         install_controlplane_routes(app, built, actor, companies, ai_keys, http=company_http,
                                     queries=queries, provision=provision)  # fmt: skip
     install_aikey_routes(app, built, admin, queries, actor, ai_keys)
+    install_delete_routes(app, built, admin, queries, actor)
     install_adopter_routes(app, queries, actor)
 
     # ------------------------------------------------------------------- me
@@ -919,8 +950,10 @@ def create_admin_app(
     ) -> dict[str, Any]:
         can(a, Permission.AUDIT_READ if kind == "admin" else Permission.USAGE_READ)
         since, until = _period(days)
+        # On the "calls" view a request's cost is shown on its own row (one row per
+        # message), so the separate cost records are not listed; they are joined below.
         types = (
-            CALL_EVENTS | {"usage.settled", "tool.executed"}
+            CALL_EVENTS | {"tool.executed"}
             if kind == "calls"
             else ADMIN_EVENTS
             if kind == "admin"
@@ -929,7 +962,12 @@ def create_admin_app(
         total, rows = queries.events_page(
             since, until, types, decision, principal_id, register_id, limit, offset
         )
-        return {"total": total, "items": [_iso(event_view(e)) for e in rows]}
+        items = [_iso(event_view(e)) for e in rows]
+        if kind == "calls":
+            _join_costs(items, queries.usage_for_requests(
+                since, until, sorted({i["request_id"] for i in items if i.get("request_id")}),
+            ))  # fmt: skip
+        return {"total": total, "items": items}
 
     @app.get("/admin/v1/requests/{request_id}")
     def request_detail(
@@ -963,7 +1001,7 @@ def create_admin_app(
         ctx = built.infra.context_store
         owner = built.infra.identity_store.get_principal(pid)
         org = owner.org_id if owner else "default"
-        proj = body.project_id.strip() or "general"
+        proj = same_team(queries, body.project_id) or "general"
         p = ctx.project(proj)
         if p is None:
             ctx.put_project(Project(proj, org, proj))
@@ -1098,26 +1136,38 @@ def create_admin_app(
         return admin.upsert_register(a, body.entry, body.approval_ref).model_dump(mode="json")
 
     # --------------------------------------------------------------- budgets
+    def budget_view(d: BudgetDefinition) -> dict[str, Any]:
+        st = core.m.budget.state(d.bucket())
+        return {
+            "scope": d.scope,
+            "period": d.period.value,
+            "limit_micros": d.limit,
+            "hard": d.hard,
+            "bucket": d.bucket(),
+            "effective_limit_micros": max(st.limit, d.limit),
+            "spent_micros": st.spent,
+            "reserved_micros": st.reserved,
+            "alert_thresholds": list(d.alert_thresholds),
+        }
+
     @app.get("/admin/v1/budgets")
     def budgets(a: Actor) -> list[dict[str, Any]]:
         can(a, Permission.BUDGET_READ)
-        out = []
-        for d in queries.budget_definitions():
-            st = core.m.budget.state(d.bucket())
-            out.append(
-                {
-                    "scope": d.scope,
-                    "period": d.period.value,
-                    "limit_micros": d.limit,
-                    "hard": d.hard,
-                    "bucket": d.bucket(),
-                    "effective_limit_micros": max(st.limit, d.limit),
-                    "spent_micros": st.spent,
-                    "reserved_micros": st.reserved,
-                    "alert_thresholds": list(d.alert_thresholds),
-                }
-            )
-        return out
+        return [budget_view(d) for d in queries.budget_definitions()]
+
+    @app.get("/admin/v1/usage/consumption")
+    def usage_consumption(a: Actor) -> dict[str, Any]:
+        """How much of the budget is used this period, by person, team, app, tool, AI model
+        and cost centre: each one's spend as a share of the company budget, and of its own
+        limit where it has one (captain/api/consumption.py)."""
+        can(a, Permission.USAGE_READ)
+        can(a, Permission.BUDGET_READ)
+        now = datetime.now(UTC)
+        return consumption(
+            [budget_view(d) for d in queries.budget_definitions()],
+            lambda by, since: queries.usage_by(by, since, now + timedelta(seconds=1)),
+            now,
+        )
 
     @app.put("/admin/v1/budgets")
     def define_budget(a: Actor, body: BudgetBody) -> dict[str, str]:

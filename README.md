@@ -291,6 +291,23 @@ Every HTTP service now refuses an oversized request body with HTTP 413 `CONTENT_
 
 **Rate limits apply to chat calls too, not only tools.** `PUT /admin/v1/rate-limits` takes `requests_per_minute` and/or `tokens_per_minute` on any budget scope (`principal:`, `key:`, `app:`, `project:`, `team:`, `cost_centre:`, `org:`, `model:`) as well as the tool scopes. A model call that would pass the limit is refused with HTTP 429 `RATE_LIMITED` before the provider is called; it costs nothing and holds nothing back. The token limit counts the input plus the most the call could produce (`max_tokens`), so it also stops one huge prompt. Checked live: a limit of 3 requests a minute on `principal:dev-app` let 3 calls through and refused the next 2, then lifting it restored service; the refusals are in the evidence ledger. The Budgets page form sets both limits.
 
+## Personal use is blocked (work only)
+A request that is about the person's private life (school fees for their children, a holiday, shopping, loans, health, films, recipes, job hunting and so on) is refused with `PERSONAL_USE_DETECTED` and a message saying company AI is for work only. Every tier blocks by default; `personal_use` and `personal_use_threshold` per tier are in `policies/captain/data.json`. An AI system's register purpose exempts its own topic. Keyword detection always runs and misses many phrasings; set `CAPTAIN_CLASSIFIER_URL` and `CAPTAIN_CLASSIFIER_MODEL` to add a model inside your own perimeter. Restart OPA after changing the policy. Measured rates and limits: `docs/adr/0009-personal-use-guardrail.md`.
+
+To connect the model, add these to `backend\.env` (the address without `/v1`; the server must offer the OpenAI chat API; the key only if it needs one):
+
+```
+CAPTAIN_CLASSIFIER_URL=http://your-model-server:8000
+CAPTAIN_CLASSIFIER_MODEL=your-model-name
+CAPTAIN_CLASSIFIER_KEY=
+CAPTAIN_CLASSIFIER_TIMEOUT_S=3
+```
+
+Then, from `backend`, run `.\.venv\Scripts\python.exe scripts\check_classifier.py`: it sends only the test sentences to the model and prints what was caught, what work was wrongly blocked, failed calls and response times. Restart the gateway to use it. If calls fail or take longer than the timeout, requests are judged by keywords alone.
+
+## Technical use only
+On top of the personal-use block, a message that is not about coding or technology is refused with `NON_TECHNICAL_BLOCKED`. It must show code, a technical term, two everyday words with a technical sense, or ask about the work in hand ("fix this"); greetings and short go-aheads ("hi", "continue") pass. This also refuses ordinary business work such as drafting an email. Every tier blocks by default: set `non_technical` to `log` for a tier in `policies/captain/data.json` to record only. Keyword based and English only; the classifier model is not used for this check. Restart OPA and the gateway after updating.
+
 ## Testing guide
 
 `docs/testing-guide.md` is the step-by-step manual test plan for VS Code and the dashboard (T0 baseline, C1 to C8, optional extras, a result sheet and troubleshooting): what to type, what to click, and exactly what you should see. `backend\scripts\dev_reset.py` (`--check`, default reset, `--arm-c5`) puts the dev environment in the known state the guide assumes.

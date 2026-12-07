@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from captain.core.guardrails.personal_use import TOPIC_LABELS
 from captain.core.models import EventType, ReasonCode
 
 REASONS: dict[str, str] = {
@@ -36,7 +37,7 @@ REASONS: dict[str, str] = {
     ReasonCode.BUDGET_NOT_CONFIGURED: "No budget covers this system, so spending is not "
     "allowed yet.",
     ReasonCode.RATE_LIMITED: "Too many requests in a short time.",
-    ReasonCode.PII_REDACTED: "Personal data was hidden before it reached the AI.",
+    ReasonCode.PII_REDACTED: "The AI only saw placeholders, never the real personal details.",
     ReasonCode.INJECTION_DETECTED: "The text looked like an attempt to trick the AI into "
     "ignoring its rules (prompt injection).",
     ReasonCode.TOOL_NOT_REGISTERED: "This tool is not registered in Captain.",
@@ -49,10 +50,14 @@ REASONS: dict[str, str] = {
     "so it was stopped.",
     ReasonCode.SECRET_DETECTED: "A secret (such as a password or access key) was found in "
     "the text.",
+    ReasonCode.PERSONAL_USE_DETECTED: "The request looked like personal use, and company "
+    "AI is for work only.",
+    ReasonCode.NON_TECHNICAL_BLOCKED: "The request was not about coding or technology, "
+    "and only technical use is allowed.",
     ReasonCode.APPROVAL_REQUIRED: "This action needs a person's approval first.",
     ReasonCode.CONTENT_TOO_LARGE: "The request was too large.",
-    ReasonCode.CONTROL_UNAVAILABLE: "A safety check could not run, so Captain refused to be "
-    "safe.",
+    ReasonCode.CONTROL_UNAVAILABLE: "This system's risk level needs a safety check that is "
+    "not set up or not working right now, so Captain blocks rather than guess.",
     ReasonCode.CONTROL_UNAVAILABLE_FAIL_OPEN: "A safety check could not run. This lower-risk "
     "system was allowed to continue, and that was recorded.",
     ReasonCode.OBSERVED_ONLY: "Reported after the fact; Captain did not control it.",
@@ -126,6 +131,7 @@ FOUND: dict[str, str] = {
     "IN_AADHAAR": "an Aadhaar number",
     "IN_PAN": "a PAN number",
     "PASSPORT": "a passport number",
+    "PASSWORD": "a password",
     "prompt_injection": "a prompt-injection attempt",
 }
 
@@ -142,6 +148,28 @@ SCOPES: dict[str, str] = {
 }
 
 
+# Risk tiers as the AI Register page names them.
+TIER_NAMES: dict[str, str] = {
+    "TIER_1": "Critical", "TIER_2": "High", "TIER_3": "Medium", "TIER_4": "Low",
+}  # fmt: skip
+
+
+def _stop_target(scope: Any, target: Any) -> str:
+    """Kill switch scope in words: channel API -> "the API channel"."""
+    s, t = str(scope or ""), str(target or "")
+    if s == "channel":
+        return f"the {t} channel"
+    if s in ("register", "system"):
+        return f"the AI system {t}"
+    if s == "principal":
+        return who_label(t)
+    if s == "org":
+        return "the whole organisation"
+    names = {"application": "the application", "model": "the AI model", "tool": "the tool",
+             "mcp_server": "the tool server", "key": "the Captain key"}  # fmt: skip
+    return f"{names.get(s, SCOPES.get(s, s))} {t}".strip()
+
+
 def money(micros: int | None) -> str:
     """Captain money is in millionths of a dollar."""
     if micros is None:
@@ -156,7 +184,8 @@ APP_NAMES = {"chatgpt": "ChatGPT", "claude": "Claude Desktop", "cursor": "Cursor
 
 
 def who_label(principal: Any) -> str:
-    """As used inside a sentence (generic phrases in lower case)."""
+    """As used inside a sentence (generic phrases in lower case). An application's key
+    (`app:sumotest`) reads "the sumotest app", never the raw id."""
     p = str(principal or "")
     if not p or p in ("unattributed", "None"):
         return GENERIC_WHO[0]
@@ -164,7 +193,26 @@ def who_label(principal: Any) -> str:
         return GENERIC_WHO[1]
     if p == "captain":
         return "Captain"
+    if p.startswith("app:") and len(p) > 4:
+        return f"the {p[4:]} app"
     return p
+
+
+def who_column(principal: Any) -> str:
+    """For the Who column: "sumotest (app)", "Someone not identified", or the person."""
+    p = str(principal or "")
+    if p.startswith("app:") and len(p) > 4:
+        return f"{p[4:]} (app)"
+    w = who_label(principal)
+    return _cap(w) if w in GENERIC_WHO else w
+
+
+def _cap(s: str) -> str:
+    """Capitalise a sentence that starts with a phrase ("the sumotest app", "someone ..."),
+    but leave a person's id (ravi@corp.example) as written."""
+    if s.startswith(("the ", *GENERIC_WHO)):
+        return s[0].upper() + s[1:]
+    return s
 
 
 def scope_label(scope: Any) -> str:
@@ -181,31 +229,130 @@ def scope_label(scope: Any) -> str:
     return f"{SCOPES.get(kind, kind)} {rest}"
 
 
+def _joined(words: list[str]) -> str | None:
+    if not words:
+        return None
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def personal_topics(detected: Any) -> str | None:
+    """`PERSONAL_USE:TRAVEL x1` -> "a holiday or leisure trip"."""
+    words: list[str] = []
+    for part in str(detected or "").split(","):
+        kind, _, entity = part.strip().split(" ")[0].partition(":")
+        if kind != "PERSONAL_USE":
+            continue
+        word = TOPIC_LABELS.get(entity, "a personal matter")
+        if word not in words:
+            words.append(word)
+    return "; ".join(words) or None
+
+
+def _personal_reason(detected: Any) -> str:
+    topics = personal_topics(detected)
+    return "it looked like personal use" + (f" ({topics})" if topics else "")
+
+
+NOT_TECHNICAL_REASON = "it was not about coding or technology"
+
+
+def _entities(detected: Any) -> list[str]:
+    """The kinds found in the text. What the request was about is worded separately."""
+    out: list[str] = []
+    for part in str(detected or "").split(","):
+        key = part.strip().split(" ")[0]
+        entity = key.split(":")[-1]
+        if entity and not key.startswith(("PERSONAL_USE:", "NON_TECHNICAL:")):
+            out.append(entity)
+    return out
+
+
 def found_label(detected: Any) -> str | None:
     """`PII:EMAIL_ADDRESS x1, PII:PHONE_NUMBER x2` -> "an email address and a phone number"."""
-    if not detected:
-        return None
     phrases: list[str] = []
-    for part in str(detected).split(","):
-        entity = part.strip().split(" ")[0].split(":")[-1]
-        if not entity:
-            continue
+    for entity in _entities(detected):
         phrase = FOUND.get(entity, entity.replace("_", " ").lower())
         if phrase not in phrases:
             phrases.append(phrase)
-    if not phrases:
-        return None
-    return phrases[0] if len(phrases) == 1 else ", ".join(phrases[:-1]) + " and " + phrases[-1]
+    return _joined(phrases)
 
 
-def _target(v: dict[str, Any]) -> str:
+# The same kinds in the fewest words, for the short Activity sentence.
+SHORT_FOUND: dict[str, str] = {
+    "EMAIL_ADDRESS": "email", "PHONE_NUMBER": "phone", "CREDIT_CARD": "card number",
+    "IBAN_CODE": "bank account number", "IP_ADDRESS": "IP address", "PERSON": "name",
+    "LOCATION": "location", "US_SSN": "social security number",
+    "IN_AADHAAR": "Aadhaar number", "IN_PAN": "PAN number", "PASSPORT": "passport number",
+    "PASSWORD": "password",
+}  # fmt: skip
+
+
+def _short_found(detected: Any) -> str | None:
+    """`PII:CREDIT_CARD x1, PII:EMAIL_ADDRESS x1` -> "card number and email"."""
+    words: list[str] = []
+    for entity in _entities(detected):
+        w = SHORT_FOUND.get(entity, entity.replace("_", " ").lower())
+        if w not in words:
+            words.append(w)
+    return _joined(words)
+
+
+def _summary(v: dict[str, Any]) -> str | None:
+    """The Activity table's sentence: what happened, without the who (it has its own
+    column) or the cost (likewise). None means use the full headline."""
+    et = str(v.get("event_type") or "")
+    d: dict[str, Any] = v.get("details") or {}
+    reason = v.get("reason_code")
+    tool, model = v.get("tool"), v.get("model")
+    if tool:
+        thing, to = f"Use of the tool {tool}", f"the tool {tool}"
+    elif v.get("channel") == "BROWSER":
+        thing, to = "Message on an AI website", "the AI website"
+    elif model:
+        thing, to = f"Message to {model}", str(model)
+    else:
+        thing, to = "AI use", "the AI"
+    if et == EventType.CALL_ALLOWED:
+        if d.get("fail_open"):
+            return f"{thing} went through, but one safety check could not run."
+        return f"{thing} went through."
+    if et == EventType.CALL_MASKED:
+        found = _short_found(d.get("detected"))
+        what = found[0].upper() + found[1:] if found else "Personal details"
+        return f"{what} hidden before it went to {to}."
+    if et == EventType.CALL_REFUSED:
+        if reason == ReasonCode.APPROVAL_REQUIRED:
+            return f"{thing} is waiting for approval."
+        if reason == ReasonCode.PERSONAL_USE_DETECTED:
+            return f"{thing} was stopped: {_personal_reason(d.get('detected'))}."
+        if reason == ReasonCode.NON_TECHNICAL_BLOCKED:
+            return f"{thing} was stopped: {NOT_TECHNICAL_REASON}."
+        found = found_label(d.get("detected"))
+        return f"{thing} was stopped" + (f": it had {found} in it." if found else ".")
+    if et == EventType.TOOL_HELD:
+        return f"Wants to use the tool {tool}. Waiting for approval."
+    if et == EventType.TOOL_EXECUTED:
+        ok = str(d.get("outcome") or "ok") == "ok"
+        return f"Used the tool {tool}" + ("." if ok else ", but the tool reported a problem.")
+    if et == EventType.USAGE_SETTLED:
+        return f"Charged for this {'use' if tool else 'message'}."
+    if et == EventType.USAGE_RELEASED:
+        return "Did not finish, so nothing was charged."
+    return None
+
+
+def _act(v: dict[str, Any]) -> tuple[str, str, str]:
+    """What the person did, as (present, past, noun): ("send a message to gpt-4o",
+    "sent a message to gpt-4o", "message to gpt-4o")."""
     if v.get("tool"):
-        return f"use of the tool {v['tool']}"
+        t = f"the tool {v['tool']}"
+        return f"use {t}", f"used {t}", f"use of {t}"
     if v.get("channel") == "BROWSER":
-        return "message on an AI website"
+        return "send a message on an AI website", "sent a message on an AI website", "message"
     if v.get("model"):
-        return f"request to {v['model']}"
-    return "request"
+        m = v["model"]
+        return f"send a message to {m}", f"sent a message to {m}", f"message to {m}"
+    return "use AI", "used AI", "AI use"
 
 
 def _possessive(who: str) -> str:
@@ -214,22 +361,25 @@ def _possessive(who: str) -> str:
 
 def _result(key: str, headline: str, category: str, who: str, why: str | None) -> dict[str, Any]:
     word, tone = OUTCOMES[key]
-    if who in GENERIC_WHO:  # a generic phrase starting the sentence gets its capital back
-        who = who[0].upper() + who[1:]
-        if headline.lower().startswith(who.lower()):
-            headline = who + headline[len(who) :]
     return {
-        "headline": headline,
+        "headline": _cap(headline),
         "outcome": word,
         "outcome_tone": tone,
         "category": category,
-        "who": who,
+        "who": _cap(who),
         "why": why,
     }
 
 
 def describe(v: dict[str, Any]) -> dict[str, Any]:
     """`v` is an event as the Admin API shows it (event_view): already resolved to people."""
+    out = _describe(v)
+    out["who"] = who_column(v.get("principal_id"))
+    out["summary"] = _summary(v) or out["headline"]
+    return out
+
+
+def _describe(v: dict[str, Any]) -> dict[str, Any]:
     et = str(v.get("event_type") or "")
     d: dict[str, Any] = v.get("details") or {}
     who = who_label(v.get("principal_id"))
@@ -238,58 +388,64 @@ def describe(v: dict[str, Any]) -> dict[str, Any]:
     why = REASONS.get(str(reason)) if reason else None
     found = found_label(d.get("detected"))
     system = v.get("register_id") or "an AI system"
+    do, did, noun = _act(v)
 
     if et == EventType.CALL_ALLOWED:
         if d.get("fail_open"):
             return _result(
                 "allowed",
-                f"{_possessive(who)} {_target(v)} was allowed, but a safety check was skipped.",
+                f"{who} {did}. It went through, but one safety check could not run.",
                 cat, who, REASONS[ReasonCode.CONTROL_UNAVAILABLE_FAIL_OPEN],
             )  # fmt: skip
-        return _result("allowed", f"{_possessive(who)} {_target(v)} was allowed.", cat, who, None)
+        return _result("allowed", f"{who} {did}. It went through.", cat, who, None)
     if et == EventType.CALL_MASKED:
-        hid = f" {found[0].upper() + found[1:]} was hidden first." if found else ""
+        what = found or "some personal details"
         return _result(
             "hidden",
-            f"{_possessive(who)} {_target(v)} was allowed after personal data was hidden.{hid}",
+            f"{who} {did}. Captain hid {what} before passing it on.",
             cat, who, why,
         )  # fmt: skip
     if et == EventType.CALL_REFUSED:
-        extra = f" It contained {found}." if found else ""
+        extra = f" It had {found} in it." if found else ""
         if reason == ReasonCode.APPROVAL_REQUIRED:
             return _result(
-                "waiting", f"{_possessive(who)} {_target(v)} needs approval.", cat, who, why
-            )
+                "waiting",
+                f"{who} wants to {do}. It is waiting for someone to approve it.",
+                cat, who, why,
+            )  # fmt: skip
+        if reason == ReasonCode.PERSONAL_USE_DETECTED:
+            said = _personal_reason(d.get("detected"))
+            extra = f" {said[0].upper()}{said[1:]}."
+        if reason == ReasonCode.NON_TECHNICAL_BLOCKED:
+            extra = f" {NOT_TECHNICAL_REASON[0].upper()}{NOT_TECHNICAL_REASON[1:]}."
         return _result(
-            "blocked", f"{_possessive(who)} {_target(v)} was blocked.{extra}", cat, who, why
+            "blocked", f"{who} tried to {do}, but Captain stopped it.{extra}", cat, who, why
         )
     if et == EventType.CALL_OBSERVED:
         return _observed(v, d, who, cat)
     if et == EventType.USAGE_SETTLED:
         cost = money(v.get("cost_micros"))
         est = " (estimated)" if v.get("usage_source") not in (None, "PROVIDER_REPORTED") else ""
-        what = v.get("model") or v.get("tool") or "AI"
-        return _result(
-            "charged", f"{_possessive(who)} {what} use cost {cost}{est}.", cat, who, None
-        )
+        return _result("charged", f"{_possessive(who)} {noun} cost {cost}{est}.", cat, who, None)
     if et == EventType.USAGE_RELEASED:
         return _result(
             "returned",
-            f"Budget held for {_possessive(who)} request was returned; it did not complete.",
+            f"{_possessive(who)} {noun} did not finish, so nothing was charged.",
             cat, who, None,
         )  # fmt: skip
     if et == EventType.TOOL_HELD:
         return _result(
             "waiting",
-            f"{_possessive(who)} use of the tool {v.get('tool')} is waiting for approval.",
+            f"{who} wants to use the tool {v.get('tool')}. It is waiting for someone to "
+            "approve it.",
             cat, who, REASONS[ReasonCode.APPROVAL_REQUIRED],
         )  # fmt: skip
     if et == EventType.TOOL_EXECUTED:
         ok = str(d.get("outcome") or "ok") == "ok"
         return _result(
             "ran" if ok else "failed",
-            f"{who} ran the tool {v.get('tool')}"
-            + ("." if ok else ", but the tool reported an error."),
+            f"{who} used the tool {v.get('tool')}"
+            + ("." if ok else ", but the tool reported a problem."),
             cat, who, None,
         )  # fmt: skip
     if et in (EventType.APPROVAL_DECIDED, EventType.APPROVAL_ESCALATED):
@@ -300,8 +456,8 @@ def describe(v: dict[str, Any]) -> dict[str, Any]:
         low = bool(d.get("low"))
         return _result(
             "low_score" if low else "scored",
-            f"An answer from {system} was scored {d.get('overall')} out of 1 by the quality "
-            "judge" + (" (below the alert level)." if low else "."),
+            f"An answer from {system} got a quality score of {d.get('overall')} out of 1"
+            + (", which is below the alert level." if low else "."),
             cat, who, None,
         )  # fmt: skip
     if et == EventType.EVALUATION_FAILED:
@@ -356,14 +512,14 @@ def _approval(et: str, d: dict[str, Any], who: str, cat: str) -> dict[str, Any]:
     state = str(d.get("state") or "").upper()
     text = {
         "APPROVED": ("approved", f"{who} approved an action that was waiting for approval."),
-        "REJECTED": ("rejected", f"{who} rejected an action that was waiting for approval."),
-        "CONSUMED": ("ran", f"An action approved by {who} ran (an approval works once)."),
-        "EXPIRED": ("expired", f"An approval request from {who} expired before anyone decided."),
+        "REJECTED": ("rejected", f"{who} said no to an action that was waiting for approval."),
+        "CONSUMED": ("ran", f"An action approved by {who} has now run. Each approval works once."),
+        "EXPIRED": ("expired", f"Nobody answered {_possessive(who)} approval request in time."),
         "CANCELLED": (
             "rejected",
-            f"An approval request from {who} was cancelled by an " "emergency stop.",
+            f"{_possessive(who)} approval request was cancelled by an emergency stop.",
         ),
-    }.get(state, ("waiting", f"An approval request from {who} is waiting for a decision."))
+    }.get(state, ("waiting", f"{_possessive(who)} approval request is waiting for a decision."))
     return _result(text[0], text[1], cat, who, d.get("reason"))
 
 
@@ -377,15 +533,22 @@ def _settings(et: str, v: dict[str, Any], d: dict[str, Any], who: str, cat: str)
         text = f"{who} replaced the Captain key {d.get('old_key_id')} with {d.get('new_key_id')}."
     elif et == EventType.KILL_SWITCH:
         on = d.get("action") == "activate"
-        target = f"{d.get('scope')} \"{d.get('target')}\""
-        text = f"{who} turned {'ON' if on else 'off'} an emergency stop for {target}."
+        text = (
+            f"{who} switched {'on' if on else 'off'} the emergency stop for "
+            f"{_stop_target(d.get('scope'), d.get('target'))}."
+            + (" AI use there is stopped until it is switched off." if on else "")
+        )
         return _result("alert" if on else "change", text, cat, who, reason)
     elif et == EventType.REGISTER_CHANGED:
-        weaker = " Controls were weakened." if d.get("downgrade") else ""
-        retired = " It is retired." if d.get("active") is False else ""
+        level = TIER_NAMES.get(str(d.get("tier") or ""), "")
+        weaker = " Its safety checks were made less strict." if d.get("downgrade") else ""
+        retired = (
+            " It is now retired, so its keys stop working." if d.get("active") is False else ""
+        )
         text = (
-            f"{who} updated the AI system {v.get('register_id')} "
-            f"(risk {str(d.get('tier') or '').replace('TIER_', 'tier ')}).{weaker}{retired}"
+            f"{who} changed the AI system {v.get('register_id')}"
+            + (f" (risk level: {level})" if level else "")
+            + f".{weaker}{retired}"
         )
     elif et == EventType.BUDGET_DEFINED:
         kind = d.get("kind")

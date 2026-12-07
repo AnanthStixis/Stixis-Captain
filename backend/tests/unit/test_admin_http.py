@@ -239,8 +239,15 @@ def test_overview_events_and_request_detail(env: Any) -> None:
     assert o["governed_calls"] == 2 and o["spend_micros"] == 120
     assert o["refusals_by_reason"] == {"MODEL_NOT_ALLOWED": 1} and o["latency_ms"]["p50"] == 40
     ev = c.get("/admin/v1/events?days=7", headers=H()).json()
-    assert ev["total"] == 3 and all("content" not in json.dumps(i).lower() for i in ev["items"])
-    rid = next(i["request_id"] for i in ev["items"] if i["event_type"] == "usage.settled")
+    # One row per message: the cost record is joined onto its request's row, not listed.
+    assert ev["total"] == 2 and all("content" not in json.dumps(i).lower() for i in ev["items"])
+    assert all(i["event_type"] != "usage.settled" for i in ev["items"])
+    paid = next(i for i in ev["items"] if i.get("charge") == "charged")
+    assert paid["event_type"] == "call.allowed" and paid["cost_micros"] == 120
+    assert paid["summary"].endswith("went through.") and "svc" not in paid["summary"]
+    refused = next(i for i in ev["items"] if i["event_type"] == "call.refused")
+    assert refused.get("charge") is None and refused["summary"].endswith("was stopped.")
+    rid = paid["request_id"]
     detail = c.get(f"/admin/v1/requests/{rid}", headers=H()).json()
     assert {e["event_type"] for e in detail["events"]} == {"call.allowed", "usage.settled"}
 
@@ -446,6 +453,41 @@ def test_usage_breakdown_groups_by_person_project_application_and_model(env: Any
     assert c.get("/admin/v1/usage/breakdown?by=nonsense", headers=H()).status_code == 422
     assert c.get("/admin/v1/usage/breakdown").status_code == 401
     assert c.get("/admin/v1/usage/breakdown", headers=H(VIEWER)).status_code == 200
+
+
+def test_consumption_shows_budget_used_by_person_team_tool_and_model(env: Any) -> None:
+    h, c = env
+    h.set_budget("principal:svc", 600)  # the person's own limit
+    h.set_budget("project:proj-1", 10_000)  # the team chosen on the key
+    h.set_budget("model:gpt-x", 5_000)  # nothing spent on it yet: still listed
+    activity(h)  # one settled call (120) by svc, and one refused call
+    r = c.get("/admin/v1/usage/consumption", headers=H())
+    assert r.status_code == 200
+    d = r.json()
+    assert d["period"] == "MONTHLY" and d["spent_micros"] == 120
+    co = d["company"]
+    assert co["scope"] == "org:org-1" and co["limit_micros"] == 1_000_000
+    assert co["spent_micros"] == 120 and co["used_pct"] == 0.01
+    g = d["groups"]
+    (person,) = g["people"]["items"]
+    assert person["key"] == "svc" and person["calls"] == 1 and person["spent_micros"] == 120
+    assert person["pct_of_company"] == 0.01 and person["pct_of_spend"] == 100.0
+    assert person["own"]["scope"] == "principal:svc" and person["own"]["used_pct"] == 20.0
+    (team,) = g["teams"]["items"]
+    assert team["key"] == "proj-1" and team["own"]["used_pct"] == 1.2
+    assert [(i["key"], i["own"]) for i in g["tools"]["items"]] == [("app-svc", None)]
+    assert [i["key"] for i in g["cost_centres"]["items"]] == ["CC-100"]
+    models = {i["key"]: i for i in g["models"]["items"]}
+    assert models["claude-sonnet"]["spent_micros"] == 120
+    assert models["gpt-x"]["spent_micros"] == 0 and models["gpt-x"]["own"]["used_pct"] == 0.0
+    assert g["apps"]["items"] == []
+    # The same figures as Budgets shows for each limit.
+    budgets = {b["scope"]: b for b in c.get("/admin/v1/budgets", headers=H()).json()}
+    assert budgets["principal:svc"]["spent_micros"] == person["own"]["spent_micros"] == 120
+    # Spend needs usage:read, limits need budget:read: an approver (usage only) is refused.
+    assert c.get("/admin/v1/usage/consumption").status_code == 401
+    assert c.get("/admin/v1/usage/consumption", headers=H(VIEWER)).status_code == 200
+    assert c.get("/admin/v1/usage/consumption", headers=H("a" * 40)).status_code == 403
 
 
 def test_csv_exports_neutralise_formulas_and_match_the_json(env: Any) -> None:

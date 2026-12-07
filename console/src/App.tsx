@@ -1,14 +1,11 @@
 import {
   Alert,
-  AppShell,
-  Badge,
-  Burger,
+  Box,
   Button,
   Center,
   Divider,
   Group,
   Loader,
-  NavLink,
   Paper,
   PasswordInput,
   Stack,
@@ -16,7 +13,6 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
-import { useDisclosure } from "@mantine/hooks";
 import {
   IconActivity,
   IconAlertTriangle,
@@ -30,19 +26,19 @@ import {
   IconUsers,
   IconUserCog,
   IconListCheck,
-  IconGauge,
+  IconLayoutDashboard,
   IconKey,
   IconLock,
   IconBuildingSkyscraper,
   IconPlugConnected,
-  IconLogout,
   IconPower,
   IconScale,
   IconShieldCheck,
+  IconBellRinging,
   type Icon,
 } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Navigate,
   Route,
@@ -61,8 +57,11 @@ import {
   type AuthConfig,
   type Me,
   type SessionInfo,
+  type Ticket,
 } from "./api";
 import { notifyError } from "./components/common";
+import { Logo, Shell } from "./components/Shell";
+import { C } from "./theme";
 import { AlertsPage } from "./pages/Alerts";
 import { ApprovalsPage } from "./pages/Approvals";
 import { AuditPage } from "./pages/Audit";
@@ -89,6 +88,7 @@ interface NavItem {
   path: string;
   label: string;
   icon: Icon;
+  group: string; // side menu group (see GROUPS in components/Shell)
   needs: string; // permission required to see the page
   element: JSX.Element;
 }
@@ -96,13 +96,15 @@ interface NavItem {
 export const NAV: NavItem[] = [
   {
     path: "/",
+    group: "main",
     label: "Overview",
-    icon: IconGauge,
+    icon: IconLayoutDashboard,
     needs: "usage:read",
     element: <OverviewPage />,
   },
   {
     path: "/activity",
+    group: "main",
     label: "Activity",
     icon: IconActivity,
     needs: "usage:read",
@@ -110,48 +112,103 @@ export const NAV: NavItem[] = [
   },
   {
     path: "/usage",
-    label: "Usage by…",
+    group: "main",
+    label: "Usage",
     icon: IconUsers,
     needs: "usage:read",
     element: <UsageBreakdownPage />,
   },
   {
-    path: "/coverage",
-    label: "Coverage",
-    icon: IconChartPie,
-    needs: "usage:read",
-    element: <CoveragePage />,
-  },
-  {
-    path: "/agents",
-    label: "Agents & systems",
-    icon: IconRobot,
-    needs: "register:read",
-    element: <AgentsPage />,
-  },
-  {
-    path: "/observed",
-    label: "Observed usage",
-    icon: IconEye,
-    needs: "usage:read",
-    element: <ObservedPage />,
-  },
-  {
     path: "/approvals",
+    group: "governance",
     label: "Approvals",
     icon: IconChecklist,
     needs: "approval:decide",
     element: <ApprovalsPage />,
   },
   {
+    path: "/policy",
+    group: "governance",
+    label: "Policy",
+    icon: IconScale,
+    needs: "usage:read",
+    element: <PolicyPage />,
+  },
+  {
     path: "/budgets",
+    group: "governance",
     label: "Budgets",
     icon: IconCash,
     needs: "budget:read",
     element: <BudgetsPage />,
   },
   {
+    path: "/alerts",
+    group: "governance",
+    label: "Alerts",
+    icon: IconBellRinging,
+    needs: "usage:read",
+    element: <AlertsPage />,
+  },
+  {
+    path: "/killswitch",
+    group: "governance",
+    label: "Kill switch",
+    icon: IconPower,
+    needs: "usage:read",
+    element: <KillSwitchPage />,
+  },
+  {
+    path: "/register",
+    group: "inventory",
+    label: "AI Register",
+    icon: IconBook2,
+    needs: "register:read",
+    element: <RegisterPage />,
+  },
+  {
+    path: "/agents",
+    group: "inventory",
+    label: "Agents & systems",
+    icon: IconRobot,
+    needs: "register:read",
+    element: <AgentsPage />,
+  },
+  {
+    path: "/registry",
+    group: "inventory",
+    label: "Models & tools",
+    icon: IconBox,
+    needs: "register:read",
+    element: <RegistryPage />,
+  },
+  {
+    path: "/observed",
+    group: "inventory",
+    label: "Observed usage",
+    icon: IconEye,
+    needs: "usage:read",
+    element: <ObservedPage />,
+  },
+  {
+    path: "/coverage",
+    group: "inventory",
+    label: "Coverage",
+    icon: IconChartPie,
+    needs: "usage:read",
+    element: <CoveragePage />,
+  },
+  {
+    path: "/users",
+    group: "access",
+    label: "Users",
+    icon: IconUserCog,
+    needs: "keys:read",
+    element: <UsersPage />,
+  },
+  {
     path: "/keys",
+    group: "access",
     label: "Captain keys",
     icon: IconKey,
     needs: "keys:read",
@@ -159,6 +216,7 @@ export const NAV: NavItem[] = [
   },
   {
     path: "/ai-keys",
+    group: "access",
     label: "AI keys",
     icon: IconLock,
     needs: "register:read",
@@ -166,13 +224,31 @@ export const NAV: NavItem[] = [
   },
   {
     path: "/connect",
+    group: "access",
     label: "Connect your tools",
     icon: IconPlugConnected,
     needs: "register:read",
     element: <ConnectToolsPage />,
   },
   {
+    path: "/audit",
+    group: "reports",
+    label: "Audit & reports",
+    icon: IconShieldCheck,
+    needs: "audit:read",
+    element: <AuditPage />,
+  },
+  {
+    path: "/setup",
+    group: "company",
+    label: "Setup",
+    icon: IconListCheck,
+    needs: "org:write",
+    element: <SetupPage />,
+  },
+  {
     path: "/stixis",
+    group: "main",
     label: "Dashboard (Stixis)",
     icon: IconBuildingSkyscraper,
     needs: "companies:write",
@@ -180,66 +256,11 @@ export const NAV: NavItem[] = [
   },
   {
     path: "/companies",
+    group: "main",
     label: "Companies (Stixis)",
     icon: IconBuildingSkyscraper,
     needs: "companies:write",
     element: <CompaniesPage />,
-  },
-  {
-    path: "/register",
-    label: "AI Register",
-    icon: IconBook2,
-    needs: "register:read",
-    element: <RegisterPage />,
-  },
-  {
-    path: "/registry",
-    label: "Models & tools",
-    icon: IconBox,
-    needs: "register:read",
-    element: <RegistryPage />,
-  },
-  {
-    path: "/policy",
-    label: "Policy",
-    icon: IconScale,
-    needs: "usage:read",
-    element: <PolicyPage />,
-  },
-  {
-    path: "/killswitch",
-    label: "Kill switch",
-    icon: IconPower,
-    needs: "usage:read",
-    element: <KillSwitchPage />,
-  },
-  {
-    path: "/alerts",
-    label: "Alerts",
-    icon: IconAlertTriangle,
-    needs: "usage:read",
-    element: <AlertsPage />,
-  },
-  {
-    path: "/audit",
-    label: "Audit & reports",
-    icon: IconShieldCheck,
-    needs: "audit:read",
-    element: <AuditPage />,
-  },
-  {
-    path: "/users",
-    label: "Users",
-    icon: IconUserCog,
-    needs: "keys:read",
-    element: <UsersPage />,
-  },
-  {
-    path: "/setup",
-    label: "Setup",
-    icon: IconListCheck,
-    needs: "org:write",
-    element: <SetupPage />,
   },
 ];
 
@@ -271,36 +292,55 @@ function AcceptInvite({ onDone }: { onDone: () => void }) {
         ),
       );
   }, [nav, onDone]);
-  return (
-    <Center mih="100vh">
-      {error ? (
-        <Paper withBorder p="xl" w={460} maw="94vw">
-          <Stack>
-            <Title order={3}>Sign-in link not accepted</Title>
-            <Alert
-              color="red"
-              icon={<IconAlertTriangle size={16} />}
-              role="alert"
-            >
-              {error}
-            </Alert>
-            <Button component="a" href="/" variant="default">
-              Go to sign-in
-            </Button>
-          </Stack>
-        </Paper>
-      ) : (
-        <Loader aria-label="Signing you in" />
-      )}
+  return error ? (
+    <AuthFrame>
+      <Stack>
+        <Title order={3}>Sign-in link not accepted</Title>
+        <Alert color="red" icon={<IconAlertTriangle size={16} />} role="alert">
+          {error}
+        </Alert>
+        <Button component="a" href="/" variant="default">
+          Go to sign-in
+        </Button>
+      </Stack>
+    </AuthFrame>
+  ) : (
+    <Center mih="100vh" bg={C.page}>
+      <Loader aria-label="Signing you in" size="sm" />
     </Center>
   );
 }
 
+/** The sign-in screens: the logo above a centred card on the page colour. */
+function AuthFrame({ children, footer }: { children: ReactNode; footer?: ReactNode }) {
+  return (
+    <Center mih="100vh" bg={C.page} px={16} py={40}>
+      <Box w={420} maw="100%">
+        <Group gap={10} justify="center" mb={24}>
+          <Logo size={36} />
+          <Text fz={22} fw={600} style={{ letterSpacing: "-0.01em" }}>
+            Captain
+          </Text>
+        </Group>
+        <Paper withBorder shadow="md" p={32}>
+          {children}
+        </Paper>
+        {footer && (
+          <Text fz={12} c="dimmed" ta="center" mt={20} px={12}>
+            {footer}
+          </Text>
+        )}
+      </Box>
+    </Center>
+  );
+}
+
+/** The Stixis console (control plane) menu: only what a Stixis super admin needs. */
 const STIXIS_MENU = [
-  { path: "/stixis", label: "Dashboard" },
-  { path: "/companies", label: "Companies" },
-  { path: "/users", label: "Stixis staff" },
-  { path: "/audit", label: "Audit" },
+  { path: "/stixis", label: "Dashboard", group: "main" },
+  { path: "/companies", label: "Companies", group: "main" },
+  { path: "/users", label: "Stixis staff", group: "access" },
+  { path: "/audit", label: "Audit", group: "reports" },
 ];
 
 const ROLE_LABELS: Record<string, string> = {
@@ -419,101 +459,92 @@ function Login({ onSignedIn }: { onSignedIn: () => void }) {
     if (code) window.history.replaceState({}, "", window.location.pathname); // keep the URL clean
     return code ? (SSO_ERRORS[code] ?? SSO_ERRORS.failed) : null;
   });
+  const stixisCfg = !!cfg.data?.stixis_console;
   return (
-    <Center mih="100vh" bg="var(--mantine-color-gray-light)">
-      <Paper withBorder shadow="sm" p="xl" w={420} maw="94vw">
-        <Stack>
-          <div>
-            <Title order={2}>
-              {cfg.data?.stixis_console ? "Stixis console" : "Captain Console"}
-            </Title>
-            <Text c="dimmed" size="sm">
-              Central control for AI governance
-            </Text>
-          </div>
-          {ssoError && (
-            <Alert
-              color="red"
-              icon={<IconAlertTriangle size={16} />}
-              role="alert"
-            >
-              {ssoError}
-            </Alert>
-          )}
-          {cfg.isLoading ? (
-            <Center>
-              <Loader size="sm" aria-label="Loading" />
-            </Center>
-          ) : (
-            <>
-              {cfg.data?.email_link && <EmailLinkForm />}
-              {(cfg.data?.sso || !cfg.data?.email_link) && (
-                <Button
-                  component="a"
-                  href="/admin/v1/auth/login"
-                  disabled={!cfg.data?.sso}
-                  variant={cfg.data?.sso ? "filled" : "default"}
-                  title={
-                    cfg.data?.sso
-                      ? undefined
-                      : "SSO is not configured (CAPTAIN_ADMIN_OIDC)"
-                  }
+    <AuthFrame footer="Captain records who used AI, what was decided and what it cost. The text people type and the AI's answers are never stored.">
+      <Stack gap="lg">
+        <div>
+          <Title order={2} fz={22} lh="30px">
+            {stixisCfg ? "Sign in to the Stixis console" : "Sign in to Captain"}
+          </Title>
+          <Text c="dimmed" mt={4}>
+            Central control for AI governance
+          </Text>
+        </div>
+        {ssoError && (
+          <Alert color="red" icon={<IconAlertTriangle size={16} />} role="alert">
+            {ssoError}
+          </Alert>
+        )}
+        {cfg.isLoading ? (
+          <Center py="md">
+            <Loader size="sm" aria-label="Loading" />
+          </Center>
+        ) : (
+          <>
+            {cfg.data?.email_link && <EmailLinkForm />}
+            {(cfg.data?.sso || !cfg.data?.email_link) && (
+              <Button
+                component="a"
+                href="/admin/v1/auth/login"
+                size="md"
+                disabled={!cfg.data?.sso}
+                variant={cfg.data?.sso ? "filled" : "default"}
+                title={cfg.data?.sso ? undefined : "SSO is not configured (CAPTAIN_ADMIN_OIDC)"}
+              >
+                Sign in with SSO
+              </Button>
+            )}
+            {(cfg.data?.dev_token || cfg.data?.admin_key) && (
+              <>
+                <Divider
+                  label={cfg.data?.admin_key ? "Stixis admin key" : "Development only"}
+                  labelPosition="center"
+                />
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setBusy(true);
+                    setToken(token.trim());
+                    try {
+                      await api.get<Me>("/me");
+                      onSignedIn();
+                    } catch (err) {
+                      setToken(null);
+                      notifyError(err);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
                 >
-                  Sign in with SSO
-                </Button>
-              )}
-              {cfg.data?.dev_token && (
-                <>
-                  <Divider label="development only" labelPosition="center" />
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      setBusy(true);
-                      setToken(token.trim());
-                      try {
-                        await api.get<Me>("/me");
-                        onSignedIn();
-                      } catch (err) {
-                        setToken(null);
-                        notifyError(err);
-                      } finally {
-                        setBusy(false);
+                  <Stack gap="sm">
+                    <PasswordInput
+                      label={cfg.data?.admin_key ? "Admin key" : "Dev admin token"}
+                      description={
+                        cfg.data?.admin_key
+                          ? "The Stixis super admin key (CAPTAIN_PLATFORM_ADMIN_KEY)"
+                          : "Accepted from this machine only"
                       }
-                    }}
-                  >
-                    <Stack>
-                      <PasswordInput
-                        label="Dev admin token"
-                        description="Accepted from this machine only"
-                        value={token}
-                        onChange={(e) => setTok(e.currentTarget.value)}
-                        required
-                      />
-                      <Button
-                        type="submit"
-                        variant="default"
-                        loading={busy}
-                        disabled={token.trim().length < 32}
-                      >
-                        Sign in with token
-                      </Button>
-                    </Stack>
-                  </form>
-                </>
-              )}
-              {cfg.data &&
-                !cfg.data.sso &&
-                !cfg.data.dev_token &&
-                !cfg.data.email_link && (
-                  <Text c="red">
-                    No sign-in method is configured on the server.
-                  </Text>
-                )}
-            </>
-          )}
-        </Stack>
-      </Paper>
-    </Center>
+                      value={token}
+                      onChange={(e) => setTok(e.currentTarget.value)}
+                      required
+                    />
+                    <Button type="submit" variant="default" loading={busy} disabled={token.trim().length < 32}>
+                      Sign in with token
+                    </Button>
+                  </Stack>
+                </form>
+              </>
+            )}
+            {cfg.data && !cfg.data.sso && !cfg.data.dev_token && !cfg.data.admin_key && !cfg.data.email_link && (
+              <Alert color="red" icon={<IconAlertTriangle size={16} />}>
+                No sign-in method is configured on the server.
+              </Alert>
+            )}
+          </>
+        )}
+      </Stack>
+    </AuthFrame>
   );
 }
 
@@ -527,9 +558,14 @@ export function App() {
   });
   const stixis = !!authCfg.data?.stixis_console;
   const stixisLoading = authCfg.isLoading;
-  const [opened, { toggle, close }] = useDisclosure();
-  const nav = useNavigate();
   const loc = useLocation();
+  const approvalsOk = can(me.data, "approval:decide") || can(me.data, "audit:read");
+  const pending = useQuery({
+    queryKey: ["approvals", "PENDING"],
+    queryFn: () => api.get<Ticket[]>("/approvals?state=PENDING"),
+    enabled: !!me.data && !stixis && approvalsOk,
+    refetchInterval: 60_000,
+  });
 
   if (loc.pathname === "/accept-invite")
     return (
@@ -545,8 +581,8 @@ export function App() {
     );
   if (me.isLoading || !me.data || stixisLoading)
     return (
-      <Center mih="100vh">
-        <Loader aria-label="Loading" />
+      <Center mih="100vh" bg={C.page}>
+        <Loader aria-label="Loading" size="sm" />
       </Center>
     );
   const allowed = NAV.filter(
@@ -557,88 +593,47 @@ export function App() {
   // Stixis console (control plane): only what a Stixis super admin needs. Everything else
   // governs a company's own AI use and lives in that company's Captain.
   const visible = stixis
-    ? STIXIS_MENU.flatMap(({ path, label }) =>
-        allowed.filter((n) => n.path === path).map((n) => ({ ...n, label })),
+    ? STIXIS_MENU.flatMap(({ path, label, group }) =>
+        allowed.filter((n) => n.path === path).map((n) => ({ ...n, label, group })),
       )
     : allowed;
+  const waiting = (pending.data ?? []).filter((t) => t.state === "PENDING").length;
 
   return (
-    <AppShell
-      header={{ height: 56 }}
-      navbar={{ width: 240, breakpoint: "sm", collapsed: { mobile: !opened } }}
-      padding="lg"
+    <Shell
+      me={me.data}
+      roleLabel={roleText(me.data.roles, stixis)}
+      stixis={stixis}
+      canSetup={can(me.data, "org:write") && visible.some((n) => n.path === "/setup")}
+      items={visible.map((n) => ({
+        path: n.path,
+        label: n.label,
+        icon: n.icon as Icon,
+        group: n.group,
+        count: n.path === "/approvals" ? waiting : null,
+      }))}
+      onSignOut={async () => {
+        try {
+          if (!getToken()) await api.post("/auth/logout"); // ends the server-side SSO session
+        } catch {
+          /* already signed out */
+        }
+        setToken(null);
+        setCsrf(null);
+        // reset (not clear): the mounted "me" query refetches, gets 401 and the
+        // app shows the sign-in screen; all cached data from the session is dropped.
+        await qc.resetQueries();
+      }}
     >
-      <AppShell.Header>
-        <Group h="100%" px="md" justify="space-between">
-          <Group gap="xs">
-            <Burger
-              opened={opened}
-              onClick={toggle}
-              hiddenFrom="sm"
-              size="sm"
-              aria-label="Toggle navigation"
-            />
-            <IconShieldCheck size={22} />
-            <Text fw={700}>Captain</Text>
-            <Badge
-              variant="light"
-              size="sm"
-              color={stixis ? "grape" : undefined}
-            >
-              {stixis ? "Stixis console" : "Console"}
-            </Badge>
-          </Group>
-          <Group gap="xs">
-            <Text size="sm" c="dimmed" visibleFrom="xs">
-              {me.data.id} · {roleText(me.data.roles, stixis)}
-            </Text>
-            <Button
-              size="xs"
-              variant="subtle"
-              leftSection={<IconLogout size={14} />}
-              onClick={async () => {
-                try {
-                  if (!getToken()) await api.post("/auth/logout"); // ends the server-side SSO session
-                } catch {
-                  /* already signed out */
-                }
-                setToken(null);
-                setCsrf(null);
-                // reset (not clear): the mounted "me" query refetches, gets 401 and the
-                // app shows the sign-in screen; all cached data from the session is dropped.
-                await qc.resetQueries();
-              }}
-            >
-              Sign out
-            </Button>
-          </Group>
-        </Group>
-      </AppShell.Header>
-      <AppShell.Navbar p="xs">
+      <Routes>
         {visible.map((n) => (
-          <NavLink
-            key={n.path}
-            label={n.label}
-            leftSection={<n.icon size={18} />}
-            active={loc.pathname === n.path}
-            onClick={() => {
-              nav(n.path);
-              close();
-            }}
-          />
+          <Route key={n.path} path={n.path} element={n.element} />
         ))}
-      </AppShell.Navbar>
-      <AppShell.Main>
-        <Routes>
-          {visible.map((n) => (
-            <Route key={n.path} path={n.path} element={n.element} />
-          ))}
-          <Route
-            path="*"
-            element={<Navigate to={visible[0]?.path ?? "/"} replace />}
-          />
-        </Routes>
-      </AppShell.Main>
-    </AppShell>
+        <Route
+          path="*"
+          element={<Navigate to={visible[0]?.path ?? "/"} replace />}
+        />
+      </Routes>
+    </Shell>
   );
 }

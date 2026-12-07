@@ -1,27 +1,59 @@
 import {
   ActionIcon,
   Alert,
-  Badge,
+  Box,
   Button,
   Code,
-  CopyButton,
   Group,
   List,
   MultiSelect,
   PasswordInput,
-  SegmentedControl,
+  Select,
+  SimpleGrid,
   Stack,
   Text,
   TextInput,
 } from "@mantine/core";
-import { IconCheck, IconPlus, IconTrash } from "@tabler/icons-react";
+import { CopyButton } from "../components/CopyButton";
+import { IconCheck, IconCopy, IconLogin, IconPlugConnected, IconPlus, IconPower, IconTrash } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { api } from "../api";
 import { roleText } from "../App";
 import { notifyError, notifyOk } from "../components/common";
+import { StatusBadge } from "../components/ui";
+import { C } from "../theme";
 import { ROLES } from "./Users";
+
+/** A numbered step heading ("1  Register Captain in your provider"). */
+function StepTitle({ n, children }: { n: number; children: ReactNode }) {
+  return (
+    <Group gap={10} wrap="nowrap" mt={4}>
+      <Box
+        aria-hidden
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          flex: "none",
+          width: 22,
+          height: 22,
+          borderRadius: "50%",
+          background: C.accentSoft,
+          color: C.accentHover,
+          fontSize: 12,
+          fontWeight: 600,
+        }}
+      >
+        {n}
+      </Box>
+      <Text size="sm" fw={600} c={C.heading}>
+        {children}
+      </Text>
+    </Group>
+  );
+}
 
 interface SsoPublic {
   provider: string;
@@ -184,10 +216,10 @@ export function SsoSetup() {
         <Alert color={result.ok ? "green" : "red"}>{result.text}</Alert>
       )}
       {v.on ? (
-        <Group>
-          <Badge color="green" leftSection={<IconCheck size={12} />}>
+        <Group gap="sm">
+          <StatusBadge tone="good" icon={IconCheck}>
             SSO is on
-          </Badge>
+          </StatusBadge>
           <Text size="sm" c="dimmed">
             {v.active?.issuer} · turned on by {v.active?.turned_on_by}
           </Text>
@@ -199,33 +231,32 @@ export function SsoSetup() {
           a one-time link.
         </Text>
       )}
-      <Stack gap={4}>
-        <Text size="sm" fw={500}>
-          1. Register Captain in your provider
-        </Text>
+      <Stack gap={6}>
+        <StepTitle n={1}>Register Captain in your provider</StepTitle>
         <Text size="sm" c="dimmed">
           Create a web app called "Captain" with this redirect address, and add
           a groups claim to its tokens:
         </Text>
         <Group gap="xs" wrap="nowrap">
-          <Code style={{ flex: 1 }}>{v.redirect_uri}</Code>
+          <Code style={{ flex: 1, wordBreak: "break-all" }}>{v.redirect_uri}</Code>
           <CopyButton value={v.redirect_uri ?? ""}>
             {({ copied, copy }) => (
-              <Button size="xs" variant="default" onClick={copy}>
+              <Button size="xs" variant="default" leftSection={copied ? <IconCheck size={14} /> : <IconCopy size={14} />} onClick={copy}>
                 {copied ? "Copied" : "Copy"}
               </Button>
             )}
           </CopyButton>
         </Group>
       </Stack>
-      <Text size="sm" fw={500}>
-        2. Enter its details
-      </Text>
-      <SegmentedControl
+      <StepTitle n={2}>Enter its details</StepTitle>
+      <Select
+        label="Identity provider"
         data={PROVIDERS}
         value={provider}
+        allowDeselect={false}
+        maw={360}
         onChange={(p) => {
-          setProvider(p as Provider);
+          setProvider((p ?? "oidc") as Provider);
           setWhere("");
         }}
       />
@@ -238,7 +269,7 @@ export function SsoSetup() {
           required
         />
       )}
-      <Group grow>
+      <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
         <TextInput
           label="Application (client) ID"
           value={clientId}
@@ -255,9 +286,9 @@ export function SsoSetup() {
           onChange={(e) => setSecret(e.currentTarget.value)}
           autoComplete="off"
         />
-      </Group>
-      <Stack gap={4}>
-        <Text size="sm">
+      </SimpleGrid>
+      <Stack gap={6}>
+        <Text size="sm" fw={500} c={C.body}>
           Groups → Captain roles{" "}
           <Text span c="dimmed">
             (optional: roles given on the Users page also count)
@@ -341,6 +372,7 @@ export function SsoSetup() {
         </Button>
         <Button
           variant="default"
+          leftSection={<IconPlugConnected size={16} />}
           disabled={!v.draft}
           loading={busy === "check"}
           onClick={() =>
@@ -353,9 +385,7 @@ export function SsoSetup() {
           Check connection
         </Button>
       </Group>
-      <Text size="sm" fw={500}>
-        3. Test, then turn on
-      </Text>
+      <StepTitle n={3}>Test, then turn on</StepTitle>
       <List size="sm" c="dimmed">
         <List.Item>
           Test sign-in takes you to your provider and back. Sign in with your
@@ -371,18 +401,20 @@ export function SsoSetup() {
           component="a"
           href="/admin/v1/auth/login?test=1"
           variant="default"
+          leftSection={<IconLogin size={16} />}
           disabled={!v.draft}
         >
           Test sign-in
         </Button>
         {tested && (
-          <Text size="sm" c="green">
+          <StatusBadge tone="good" icon={IconCheck} size="sm">
             Tested by {v.draft?.tested_by}
-          </Text>
+          </StatusBadge>
         )}
         {!v.on && (
           <Button
             color="green"
+            leftSection={<IconPower size={16} />}
             disabled={!tested}
             loading={busy === "on"}
             onClick={() =>

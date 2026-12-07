@@ -1,20 +1,38 @@
 import {
+  ActionIcon,
   Alert,
-  Badge,
+  Anchor,
+  Box,
   Button,
-  Code,
-  CopyButton,
+  Code as MCode,
   Group,
+  Menu,
   Modal,
   ScrollArea,
   SegmentedControl,
   Select,
+  SimpleGrid,
   Stack,
   Table,
   Text,
   TextInput,
+  Tooltip,
+  VisuallyHidden,
 } from "@mantine/core";
-import { IconKey, IconUserX } from "@tabler/icons-react";
+import { CopyButton } from "../components/CopyButton";
+import {
+  IconBan,
+  IconCheck,
+  IconCircleCheck,
+  IconCircleDashed,
+  IconClock,
+  IconCopy,
+  IconDots,
+  IconKey,
+  IconRefresh,
+  IconSearch,
+  IconUserX,
+} from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -28,12 +46,72 @@ import {
   ReasonModal,
 } from "../components/common";
 import { SetupSteps, useReadiness } from "../components/SetupSteps";
-import { when } from "../format";
+import { TeamInput } from "../components/TeamInput";
+import {
+  Code,
+  EmptyState,
+  matches,
+  QuickViews,
+  SearchBox,
+  Section,
+  StatusBadge,
+  useNewFromAddress,
+  useUrlSearch,
+  Who,
+} from "../components/ui";
+import { ago, day, TOOL_LABEL, TOOLS, when } from "../format";
+import { C, TONES } from "../theme";
 
 interface Issued {
   key: KeyView;
   raw_key: string;
   notice: string;
+}
+
+const WEEK = 7 * 86_400_000;
+const expired = (k: KeyView) =>
+  k.status === "ACTIVE" && !!k.expires_at && Date.parse(k.expires_at) <= Date.now();
+const usable = (k: KeyView) => k.status === "ACTIVE" && !expired(k);
+const soon = (k: KeyView) =>
+  usable(k) && !!k.expires_at && Date.parse(k.expires_at) - Date.now() < WEEK;
+
+type View = "all" | "active" | "soon" | "off";
+const VIEWS: { value: View; label: string; test: (k: KeyView) => boolean }[] = [
+  { value: "all", label: "All", test: () => true },
+  { value: "active", label: "Active", test: usable },
+  { value: "soon", label: "Expiring in 7 days", test: soon },
+  { value: "off", label: "Revoked or expired", test: (k) => !usable(k) },
+];
+
+const toolOf = (k: KeyView) => {
+  const t = k.application_id.split(".")[0] ?? "";
+  return TOOL_LABEL[t] ?? t;
+};
+
+function KeyStatus({ k }: { k: KeyView }) {
+  if (k.status === "REVOKED")
+    return (
+      <StatusBadge tone="crit" icon={IconBan} size="sm">
+        Revoked
+      </StatusBadge>
+    );
+  if (expired(k))
+    return (
+      <StatusBadge tone="neutral" icon={IconCircleDashed} size="sm">
+        Expired
+      </StatusBadge>
+    );
+  if (k.status !== "ACTIVE")
+    return (
+      <StatusBadge tone="neutral" size="sm">
+        {k.status.toLowerCase()}
+      </StatusBadge>
+    );
+  return (
+    <StatusBadge tone="good" icon={IconCircleCheck} size="sm">
+      Active
+    </StatusBadge>
+  );
 }
 
 export function KeysPage() {
@@ -43,12 +121,50 @@ export function KeysPage() {
     queryKey: ["keys"],
     queryFn: () => api.get<KeyView[]>("/keys"),
   });
+  const people = useQuery({
+    queryKey: ["users"],
+    queryFn: () => api.get<UserView[]>("/users"),
+  });
+  const nameOf = (id: string) =>
+    id.startsWith("app:")
+      ? id.slice(4)
+      : (people.data?.find((u) => u.id === id)?.name ?? id);
   const [issueOpen, setIssueOpen] = useState(false);
   const [issued, setIssued] = useState<Issued | null>(null);
   const [revoke, setRevoke] = useState<KeyView | null>(null);
   const write = can(me, "keys:write");
+  useNewFromAddress(() => setIssueOpen(true), write);
   const erase = can(me, "subjects:erase");
   const [eraseOpen, setEraseOpen] = useState(false);
+  const [view, setView] = useState<View>("all");
+  const [search, setSearch] = useUrlSearch();
+
+  const all = q.data ?? [];
+  const test = VIEWS.find((v) => v.value === view)!.test;
+  const rows = all.filter(
+    (k) =>
+      test(k) &&
+      matches(
+        search,
+        k.key_id,
+        k.label,
+        k.principal_id,
+        nameOf(k.principal_id),
+        k.project_id,
+        k.register_id,
+        toolOf(k),
+      ),
+  );
+  const filtered = !!search.trim() || view !== "all";
+
+  const rotate = async (k: KeyView) => {
+    try {
+      setIssued(await api.post<Issued>(`/keys/${k.key_id}/rotate`));
+      await qc.invalidateQueries({ queryKey: ["keys"] });
+    } catch (e) {
+      notifyError(e);
+    }
+  };
 
   return (
     <>
@@ -56,12 +172,11 @@ export function KeysPage() {
         title="Captain keys"
         description="A Captain key lets a person or an app use AI through Captain (instead of a provider's own key), so every use is checked and recorded. A key is shown once, when you create it; Captain keeps only a fingerprint."
         actions={
-          <Group gap="xs">
+          <>
             {erase && (
               <Button
-                variant="outline"
-                color="red"
-                leftSection={<IconUserX size={16} />}
+                variant="default"
+                leftSection={<IconUserX size={16} color={TONES.crit.text} />}
                 onClick={() => setEraseOpen(true)}
               >
                 Erase a person
@@ -75,120 +190,198 @@ export function KeysPage() {
                 Create a key
               </Button>
             )}
-          </Group>
+          </>
         }
       />
       <EraseModal
         opened={eraseOpen}
         onClose={() => setEraseOpen(false)}
-        keys={q.data ?? []}
+        keys={all}
       />
-      <QueryState
-        isLoading={q.isLoading}
-        error={q.error}
-        empty={q.data?.length === 0}
-        emptyText="No keys yet. Press Create a key."
+      <Section
+        flush
+        title="Keys"
+        description={
+          q.data
+            ? `${all.length.toLocaleString()} ${all.length === 1 ? "key" : "keys"}, ${all.filter(usable).length.toLocaleString()} active`
+            : undefined
+        }
+        actions={
+          <SearchBox
+            label="Search keys"
+            placeholder="Search key, person, team or tool"
+            value={search}
+            onChange={setSearch}
+          />
+        }
       >
-        <ScrollArea>
-          <Table striped miw={900}>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Key</Table.Th>
-                <Table.Th>For</Table.Th>
-                <Table.Th>Used for · tool</Table.Th>
-                <Table.Th>Stage</Table.Th>
-                <Table.Th>Status</Table.Th>
-                <Table.Th>Last used</Table.Th>
-                <Table.Th>Expires</Table.Th>
-                <Table.Th />
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {q.data?.map((k) => (
-                <Table.Tr key={k.key_id}>
-                  <Table.Td>
-                    <Code>{k.key_id}</Code>
-                    {k.label && (
-                      <Text size="xs" c="dimmed">
-                        {k.label}
-                      </Text>
-                    )}
-                  </Table.Td>
-                  <Table.Td>
-                    {k.principal_id.startsWith("app:")
-                      ? `App: ${k.principal_id.slice(4)}`
-                      : k.principal_id}
-                  </Table.Td>
-                  <Table.Td>
-                    {k.register_id}
-                    <Text size="xs" c="dimmed">
-                      {TOOL_LABEL[k.application_id] ?? k.application_id}
-                    </Text>
-                  </Table.Td>
-                  <Table.Td>
-                    {STAGE_LABEL[k.environment] ?? k.environment}
-                  </Table.Td>
-                  <Table.Td>
-                    <Badge
-                      color={k.status === "ACTIVE" ? "teal" : "red"}
-                      variant="light"
+        <Box px={20} py={14}>
+          <QuickViews
+            label="Show"
+            value={view}
+            onChange={setView}
+            items={VIEWS.map((v) => ({
+              value: v.value,
+              label: v.label,
+              count: q.data ? all.filter(v.test).length : null,
+            }))}
+          />
+        </Box>
+        <Box style={{ borderTop: `1px solid ${C.lineSoft}` }}>
+          <QueryState isLoading={q.isLoading} error={q.error}>
+            {all.length === 0 ? (
+              <EmptyState
+                title="No keys yet"
+                icon={IconKey}
+                action={
+                  write && (
+                    <Button
+                      leftSection={<IconKey size={16} />}
+                      onClick={() => setIssueOpen(true)}
                     >
-                      {k.status === "ACTIVE"
-                        ? "Active"
-                        : k.status === "REVOKED"
-                          ? "Revoked"
-                          : k.status.toLowerCase()}
-                    </Badge>
-                    {k.revoked_reason && (
-                      <Text size="xs" c="dimmed">
-                        {k.revoked_reason}
-                      </Text>
-                    )}
-                  </Table.Td>
-                  <Table.Td>{when(k.last_used_at)}</Table.Td>
-                  <Table.Td>
-                    {k.expires_at ? when(k.expires_at) : "never"}
-                  </Table.Td>
-                  <Table.Td>
-                    {write && k.status === "ACTIVE" && (
-                      <Group gap={4} wrap="nowrap">
-                        <Button
-                          size="xs"
-                          variant="default"
-                          onClick={async () => {
-                            try {
-                              setIssued(
-                                await api.post<Issued>(
-                                  `/keys/${k.key_id}/rotate`,
-                                ),
-                              );
-                              await qc.invalidateQueries({
-                                queryKey: ["keys"],
-                              });
-                            } catch (e) {
-                              notifyError(e);
-                            }
-                          }}
-                        >
-                          Rotate
-                        </Button>
-                        <Button
-                          size="xs"
-                          color="red"
-                          variant="light"
-                          onClick={() => setRevoke(k)}
-                        >
-                          Revoke
-                        </Button>
-                      </Group>
-                    )}
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-        </ScrollArea>
-      </QueryState>
+                      Create a key
+                    </Button>
+                  )
+                }
+              >
+                Give each person or app its own key, so every AI call is checked
+                and counted for them.
+              </EmptyState>
+            ) : rows.length === 0 ? (
+              <EmptyState
+                title="No keys match"
+                icon={IconSearch}
+                action={
+                  filtered && (
+                    <Button
+                      variant="default"
+                      onClick={() => {
+                        setSearch("");
+                        setView("all");
+                      }}
+                    >
+                      Clear search
+                    </Button>
+                  )
+                }
+              >
+                Try another key, person, team or tool.
+              </EmptyState>
+            ) : (
+              <ScrollArea>
+                <Table highlightOnHover miw={980}>
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>Key</Table.Th>
+                      <Table.Th>Who</Table.Th>
+                      <Table.Th>AI use</Table.Th>
+                      <Table.Th>Status</Table.Th>
+                      <Table.Th>Last used</Table.Th>
+                      <Table.Th>Expires</Table.Th>
+                      <Table.Th w={56}>
+                        <VisuallyHidden>Actions</VisuallyHidden>
+                      </Table.Th>
+                    </Table.Tr>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {rows.map((k) => (
+                      <Table.Tr key={k.key_id}>
+                        <Table.Td>
+                          <Code>{k.key_id}</Code>
+                          {k.label && (
+                            <Text fz={12} c="dimmed" mt={2}>
+                              {k.label}
+                            </Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td maw={280}>
+                          <Who
+                            name={nameOf(k.principal_id)}
+                            app={k.principal_id.startsWith("app:")}
+                            sub={[k.project_id && `${k.project_id} team`, toolOf(k)]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          />
+                        </Table.Td>
+                        <Table.Td>
+                          <Code>{k.register_id}</Code>
+                        </Table.Td>
+                        <Table.Td>
+                          <KeyStatus k={k} />
+                          {k.revoked_reason && (
+                            <Text fz={12} c="dimmed" mt={4} maw={220}>
+                              {k.revoked_reason}
+                            </Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          {k.last_used_at ? (
+                            <Tooltip label={when(k.last_used_at)}>
+                              <Text span size="sm" c={C.secondary}>
+                                {ago(k.last_used_at)}
+                              </Text>
+                            </Tooltip>
+                          ) : (
+                            <Text span size="sm" c="dimmed">
+                              Never used
+                            </Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          {!k.expires_at ? (
+                            <Text span size="sm" c="dimmed">
+                              Never
+                            </Text>
+                          ) : soon(k) ? (
+                            <StatusBadge tone="warn" icon={IconClock} size="sm">
+                              {day(k.expires_at)}
+                            </StatusBadge>
+                          ) : (
+                            <Text span size="sm" c={C.secondary}>
+                              {day(k.expires_at)}
+                            </Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          {write && k.status === "ACTIVE" && (
+                            <Menu position="bottom-end" width={190}>
+                              <Menu.Target>
+                                <ActionIcon
+                                  variant="subtle"
+                                  color="gray"
+                                  aria-label={`Actions for key ${k.key_id}`}
+                                >
+                                  <IconDots size={18} />
+                                </ActionIcon>
+                              </Menu.Target>
+                              <Menu.Dropdown>
+                                <Menu.Item
+                                  leftSection={<IconRefresh size={16} />}
+                                  onClick={() => void rotate(k)}
+                                >
+                                  Replace with a new key
+                                </Menu.Item>
+                                <Menu.Divider />
+                                <Menu.Item
+                                  color="red"
+                                  leftSection={<IconBan size={16} />}
+                                  onClick={() => setRevoke(k)}
+                                >
+                                  Revoke
+                                </Menu.Item>
+                              </Menu.Dropdown>
+                            </Menu>
+                          )}
+                        </Table.Td>
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </ScrollArea>
+            )}
+          </QueryState>
+        </Box>
+      </Section>
 
       <IssueModal
         opened={issueOpen}
@@ -197,6 +390,7 @@ export function KeysPage() {
           setIssueOpen(false);
           setIssued(i);
           await qc.invalidateQueries({ queryKey: ["keys"] });
+          await qc.invalidateQueries({ queryKey: ["teams"] });
         }}
       />
       <Modal
@@ -210,20 +404,24 @@ export function KeysPage() {
         {issued && (
           <Stack>
             <Alert color="yellow">{issued.notice}</Alert>
-            <Code block style={{ wordBreak: "break-all" }}>
+            <MCode block style={{ wordBreak: "break-all", fontSize: 13 }}>
               {issued.raw_key}
-            </Code>
+            </MCode>
             <Group justify="flex-end">
+              <Button variant="default" onClick={() => setIssued(null)}>
+                I have stored it
+              </Button>
               <CopyButton value={issued.raw_key}>
                 {({ copied, copy }) => (
-                  <Button onClick={copy} color={copied ? "teal" : undefined}>
+                  <Button
+                    onClick={copy}
+                    color={copied ? "teal" : undefined}
+                    leftSection={copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
+                  >
                     {copied ? "Copied" : "Copy key"}
                   </Button>
                 )}
               </CopyButton>
-              <Button variant="default" onClick={() => setIssued(null)}>
-                I have stored it
-              </Button>
             </Group>
           </Stack>
         )}
@@ -249,28 +447,6 @@ export function KeysPage() {
     </>
   );
 }
-
-const TOOLS = [
-  { value: "vscode", label: "VS Code / GitHub Copilot" },
-  { value: "claude-code", label: "Claude Code" },
-  { value: "browser", label: "Browser extension" },
-  { value: "mcp", label: "MCP tools (VS Code, Claude Desktop, Cursor)" },
-  { value: "desktop", label: "Desktop agent" },
-  { value: "sdk", label: "Python / JS / .NET code (SDK)" },
-  { value: "api", label: "Direct API calls" },
-  { value: "other", label: "Something else" },
-];
-const TOOL_LABEL: Record<string, string> = Object.fromEntries(
-  TOOLS.map((t) => [t.value, t.label]),
-);
-const STAGES = [
-  { value: "DEVELOPMENT", label: "Trying out" },
-  { value: "QA", label: "Testing" },
-  { value: "PRODUCTION", label: "Real work" },
-];
-const STAGE_LABEL: Record<string, string> = Object.fromEntries(
-  STAGES.map((t) => [t.value, t.label]),
-);
 
 function IssueModal({
   opened,
@@ -298,9 +474,10 @@ function IssueModal({
   const [use, setUse] = useState<string | null>(null);
   const [tool, setTool] = useState<string | null>("vscode");
   const [team, setTeam] = useState("");
-  const [stage, setStage] = useState("DEVELOPMENT");
+  const stage = "DEVELOPMENT";
   const [expiry, setExpiry] = useState<string | null>("90");
   const [note, setNote] = useState("");
+  const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const uses = (reg.data ?? []).filter((r) => r.active);
   const chosenUse = use ?? (uses.length === 1 ? (uses[0]?.id ?? null) : null);
@@ -350,7 +527,7 @@ function IssueModal({
               onChange={(v) => {
                 setPerson(v);
                 const u = users.data?.find((x) => x.id === v);
-                if (u?.team && !team) setTeam(u.team);
+                setTeam(u?.team ?? "");
               }}
               searchable
               nothingFoundMessage="No such user: add them on the Users page first"
@@ -363,13 +540,32 @@ function IssueModal({
               onChange={(e) => setAppName(e.currentTarget.value)}
             />
           )}
+          <SimpleGrid cols={{ base: 1, xs: 2 }}>
+            <TeamInput
+              label="Team"
+              description={
+                forWhom === "person"
+                  ? "Filled in from the person's team; costs are grouped by it"
+                  : "The team that owns this app; costs are grouped by it"
+              }
+              value={team}
+              onChange={setTeam}
+            />
+            <Select
+              label="Which tool will use it?"
+              data={TOOLS}
+              value={tool}
+              onChange={setTool}
+              allowDeselect={false}
+            />
+          </SimpleGrid>
           {reg.data && uses.length === 0 ? (
             <Alert color="yellow">
               First describe at least one approved AI use on the{" "}
               <b>AI Register</b> page (for example "Coding assistant"). Every
               key belongs to one, so Captain knows which rules apply.
             </Alert>
-          ) : (
+          ) : (uses.length > 1 || more) && (
             <Select
               label="What is it for?"
               description="The approved AI use from the AI Register; its rules (models, data, budget) apply to this key"
@@ -382,34 +578,11 @@ function IssueModal({
               searchable
             />
           )}
-          <Group grow align="flex-start">
-            <Select
-              label="Which tool will use it?"
-              data={TOOLS}
-              value={tool}
-              onChange={setTool}
-              allowDeselect={false}
-            />
-            <TextInput
-              label="Team or project"
-              description="Used to group costs"
-              placeholder={chosen?.team ?? "general"}
-              value={team}
-              onChange={(e) => setTeam(e.currentTarget.value)}
-            />
-          </Group>
-          <Group grow align="flex-start">
-            <div>
-              <Text size="sm" fw={500} mb={4}>
-                Stage
-              </Text>
-              <SegmentedControl
-                fullWidth
-                data={STAGES}
-                value={stage}
-                onChange={setStage}
-              />
-            </div>
+          <Anchor component="button" size="sm" onClick={() => setMore(!more)} ta="left">
+            {more ? "Fewer options" : "More options (AI use, expiry, note)"}
+          </Anchor>
+          {more && (
+          <SimpleGrid cols={{ base: 1, xs: 2 }}>
             <Select
               label="Stops working after"
               data={[
@@ -423,13 +596,14 @@ function IssueModal({
               onChange={setExpiry}
               allowDeselect={false}
             />
-          </Group>
-          <TextInput
-            label="Note (optional)"
-            placeholder="e.g. Ravi's laptop"
-            value={note}
-            onChange={(e) => setNote(e.currentTarget.value)}
-          />
+            <TextInput
+              label="Note (optional)"
+              placeholder="e.g. Ravi's laptop"
+              value={note}
+              onChange={(e) => setNote(e.currentTarget.value)}
+            />
+          </SimpleGrid>
+          )}
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>
               Cancel

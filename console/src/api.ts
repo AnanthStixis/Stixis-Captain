@@ -128,6 +128,7 @@ export interface SessionInfo extends Me {
 export interface AuthConfig {
   sso: boolean;
   dev_token: boolean;
+  admin_key?: boolean;
   stixis_console?: boolean;
   email_link?: boolean;
 }
@@ -165,6 +166,42 @@ export interface UsageBreakdown {
     estimated_cost_micros: number;
     share_pct: number;
   }[];
+}
+
+/** A spending limit and how much of it is used this period (money held for calls still
+ * running counts as used). Over 100 means an alert-only limit was passed. */
+export interface LimitUse {
+  scope: string;
+  period: "DAILY" | "MONTHLY";
+  hard: boolean;
+  limit_micros: number;
+  spent_micros: number;
+  reserved_micros: number;
+  used_pct: number;
+}
+
+export interface ConsumptionRow {
+  key: string;
+  calls: number;
+  spent_micros: number;
+  estimated_micros: number;
+  /** Share of the company budget; null when the company has no budget. */
+  pct_of_company: number | null;
+  pct_of_spend: number;
+  /** Its own limit, when it has one. */
+  own: LimitUse | null;
+}
+
+/** GET /usage/consumption: budget used in the company budget's current period. */
+export interface Consumption {
+  period: "DAILY" | "MONTHLY";
+  since: string;
+  company: LimitUse | null;
+  spent_micros: number;
+  groups: Record<
+    "people" | "teams" | "apps" | "tools" | "models" | "cost_centres",
+    { items: ConsumptionRow[]; more: number }
+  >;
 }
 
 export interface ObservedSource {
@@ -236,6 +273,10 @@ export interface EventItem {
   anchor_id: string | null;
   // Plain-language description (backend captain/api/describe.py)
   headline: string;
+  /** Short sentence for the Activity table (no who, no cost: they have their own columns). */
+  summary?: string;
+  /** On Activity, the request's cost joined onto its row: charged, or returned (not charged). */
+  charge?: "charged" | "not_charged";
   outcome: string;
   outcome_tone: string;
   category: string;

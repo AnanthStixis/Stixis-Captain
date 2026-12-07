@@ -1,12 +1,4 @@
-import {
-  Badge,
-  Button,
-  Group,
-  Paper,
-  Stack,
-  Text,
-  ThemeIcon,
-} from "@mantine/core";
+import { Box, Button, Stack, Text } from "@mantine/core";
 import { IconCheck } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -16,6 +8,8 @@ import { KeyModal } from "../pages/AiKeys";
 import { BudgetModal } from "../pages/Budgets";
 import { EntryModal } from "../pages/Register";
 import { AddModel, SetPrice } from "../pages/Registry";
+import { C, TONES } from "../theme";
+import { StatusBadge } from "./ui";
 
 export interface Step {
   key: string;
@@ -80,57 +74,70 @@ export function SetupSteps({
   const next = steps.find((s) => !s.done)?.key;
   const price = all.find((s) => s.key === "price");
   return (
-    <Stack gap={6}>
-      {steps.map((s, i) => (
-        <Paper
-          key={s.key}
-          withBorder
-          p="xs"
-          bg={s.key === next ? "var(--mantine-color-blue-light)" : undefined}
-        >
-          <Group justify="space-between" wrap="nowrap">
-            <Group gap="sm" wrap="nowrap">
-              <ThemeIcon
-                size="md"
-                radius="xl"
-                color={s.done ? "green" : s.key === next ? "blue" : "gray"}
-                variant={s.done ? "filled" : "light"}
+    <Stack gap={0}>
+      <Box style={{ border: `1px solid ${C.line}`, borderRadius: 12, overflow: "hidden" }}>
+        {steps.map((s, i) => {
+          const current = s.key === next;
+          return (
+            <Box
+              key={s.key}
+              className="cp-row"
+              style={{
+                alignItems: "center",
+                padding: "12px 16px",
+                ...(i === 0 ? { borderTop: 0 } : {}),
+                ...(current ? { background: "#F7F8FF" } : {}),
+              }}
+            >
+              <Box
+                aria-hidden
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flex: "none",
+                  width: 28,
+                  height: 28,
+                  borderRadius: "50%",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  background: s.done ? TONES.good.fill : "#fff",
+                  color: s.done ? "#fff" : current ? C.accent : C.muted,
+                  border: s.done ? 0 : `2px solid ${current ? C.accent : C.line}`,
+                }}
               >
-                {s.done ? (
-                  <IconCheck size={14} />
-                ) : (
-                  <Text size="xs">{i + 1}</Text>
-                )}
-              </ThemeIcon>
-              <div>
-                <Text size="sm" fw={500}>
+                {s.done ? <IconCheck size={15} stroke={2.5} /> : i + 1}
+              </Box>
+              <Box style={{ flex: 1, minWidth: 0 }}>
+                <Text size="sm" fw={current ? 600 : 500} c={s.done ? C.secondary : C.heading}>
                   {s.label}
                 </Text>
-                <Text size="xs" c="dimmed">
+                <Text fz={12} c="dimmed">
                   {s.detail}
                 </Text>
-              </div>
-            </Group>
-            {s.done ? (
-              <Badge color="green" variant="light">
-                Done
-              </Badge>
-            ) : (
-              <Button
-                size="xs"
-                variant={s.key === next ? "filled" : "default"}
-                onClick={() =>
-                  s.key === "captain_key" && onKeyStep
-                    ? onKeyStep()
-                    : setOpen(s.key)
-                }
-              >
-                {s.key === next ? "Do it now" : "Open"}
-              </Button>
-            )}
-          </Group>
-        </Paper>
-      ))}
+              </Box>
+              {s.done ? (
+                <StatusBadge tone="good" size="sm">
+                  Done
+                </StatusBadge>
+              ) : (
+                <Button
+                  size="xs"
+                  variant={current ? "filled" : "default"}
+                  style={{ flex: "none" }}
+                  onClick={() =>
+                    s.key === "captain_key" && onKeyStep
+                      ? onKeyStep()
+                      : setOpen(s.key)
+                  }
+                >
+                  {current ? "Do it now" : "Open"}
+                </Button>
+              )}
+            </Box>
+          );
+        })}
+      </Box>
       {open === "ai_key" && (
         <KeyModal
           initial={{ provider_id: "", kind: "openai", base_url: "" }}

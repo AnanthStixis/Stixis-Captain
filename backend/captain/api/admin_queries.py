@@ -31,6 +31,10 @@ from captain.core.models import ApprovalTicket, RegisterEntry
 from captain.core.registry.service import InMemoryRegistryStore
 from captain.core.subjects import Pseudonymiser
 
+# What a governed request cost (or that its held budget was returned). On Activity these
+# are shown on the request's own row instead of as rows of their own.
+USAGE_EVENTS = {"usage.settled", "usage.released"}
+
 
 def key_view(k: KeyRecord) -> dict[str, Any]:
     return {
@@ -296,6 +300,9 @@ class AdminQueries(Protocol):
         limit: int,
         offset: int,
     ) -> tuple[int, list[LedgerEntry]]: ...
+    def usage_for_requests(
+        self, since: datetime | None, until: datetime | None, request_ids: list[str]
+    ) -> list[LedgerEntry]: ...
     def coverage_counts(
         self, since: datetime | None, until: datetime | None, types: set[str], exclude: set[str]
     ) -> list[CoverageRow]: ...
@@ -311,6 +318,27 @@ class AdminQueries(Protocol):
     def usage_by(
         self, by: str, since: datetime | None, until: datetime | None
     ) -> list[UsageRow]: ...
+
+
+def team_names(queries: AdminQueries) -> list[str]:
+    """Every team name in use: people's teams and the team/project on keys. One spelling
+    per name (first seen wins), so "Payments" and "payments" are one team."""
+    seen: dict[str, str] = {}
+    for p in queries.principals():
+        if p.team_id and p.team_id.strip():
+            seen.setdefault(p.team_id.strip().lower(), p.team_id.strip())
+    for k in queries.keys():
+        if k.project_id and k.project_id.strip():
+            seen.setdefault(k.project_id.strip().lower(), k.project_id.strip())
+    return sorted(seen.values(), key=str.lower)
+
+
+def same_team(queries: AdminQueries, name: str | None) -> str | None:
+    """The existing spelling of a team name typed in any case; new names stay as typed."""
+    n = (name or "").strip()
+    if not n:
+        return None
+    return next((t for t in team_names(queries) if t.lower() == n.lower()), n)
 
 
 class PgAdminQueries:
@@ -497,6 +525,29 @@ class PgAdminQueries:
                 PgLedgerStore._entry(r, r.anchor_id)  # noqa: SLF001
                 for r in c.execute(page)
             ]
+
+    def usage_for_requests(
+        self, since: datetime | None, until: datetime | None, request_ids: list[str]
+    ) -> list[LedgerEntry]:
+        """The cost records (settled / released) of these requests only."""
+        if not request_ids:
+            return []
+        from captain.db import schema as s
+        from captain.db.stores import PgLedgerStore
+
+        L = s.evidence_ledger  # noqa: N806
+        A = s.ledger_anchor_ranges  # noqa: N806
+        q = (
+            select(L, A.c.anchor_id)
+            .select_from(self._with_anchors())
+            .where(
+                *self._time_conds(since, until),
+                L.c.event_type.in_(sorted(USAGE_EVENTS)),
+                L.c.body["request_id"].astext.in_(request_ids),
+            )
+        )
+        with self._e.connect() as c:
+            return [PgLedgerStore._entry(r, r.anchor_id) for r in c.execute(q)]  # noqa: SLF001
 
     def coverage_counts(
         self, since: datetime | None, until: datetime | None, types: set[str], exclude: set[str]
@@ -720,6 +771,16 @@ class InMemoryAdminQueries:
         return page_from_entries(
             self.events(since, until), types, decision, principal_id, register_id, limit, offset
         )
+
+    def usage_for_requests(
+        self, since: datetime | None, until: datetime | None, request_ids: list[str]
+    ) -> list[LedgerEntry]:
+        wanted = set(request_ids)
+        return [
+            e
+            for e in self.events(since, until)
+            if e.event_type in USAGE_EVENTS and e.body.get("request_id") in wanted
+        ]
 
     def coverage_counts(
         self, since: datetime | None, until: datetime | None, types: set[str], exclude: set[str]

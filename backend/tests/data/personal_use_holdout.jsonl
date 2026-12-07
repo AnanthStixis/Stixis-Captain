@@ -1,0 +1,63 @@
+{"text": "which board is better for my daughter, CBSE or ICSE", "personal": true, "topic": "EDUCATION"}
+{"text": "what documents are needed for nursery admission", "personal": true, "topic": "EDUCATION"}
+{"text": "how can I help my child improve reading", "personal": true, "topic": "EDUCATION"}
+{"text": "suggest places for a family holiday in December", "personal": true, "topic": "TRAVEL"}
+{"text": "how much does a Dubai trip cost from Chennai", "personal": true, "topic": "TRAVEL"}
+{"text": "best homestays in Coorg", "personal": true, "topic": "TRAVEL"}
+{"text": "do I need a visa for Singapore", "personal": true, "topic": "TRAVEL"}
+{"text": "which washing machine should I buy for a small family", "personal": true, "topic": "SHOPPING"}
+{"text": "best laptop for my son under 50000", "personal": true, "topic": "SHOPPING"}
+{"text": "any good deals on air fryers", "personal": true, "topic": "SHOPPING"}
+{"text": "how can I improve my credit score", "personal": true, "topic": "PERSONAL_FINANCE"}
+{"text": "which SIP is best for long term", "personal": true, "topic": "PERSONAL_FINANCE"}
+{"text": "calculate EMI for a 40 lakh home loan", "personal": true, "topic": "PERSONAL_FINANCE"}
+{"text": "how do I file my income tax return", "personal": true, "topic": "PERSONAL_FINANCE"}
+{"text": "what are the symptoms of typhoid", "personal": true, "topic": "HEALTH"}
+{"text": "give me a diet plan to lose 10 kg", "personal": true, "topic": "HEALTH"}
+{"text": "I have a bad headache since morning", "personal": true, "topic": "HEALTH"}
+{"text": "who won yesterday's match", "personal": true, "topic": "SPORTS"}
+{"text": "make me a Dream11 team for tonight", "personal": true, "topic": "SPORTS"}
+{"text": "recommend some good thriller movies", "personal": true, "topic": "ENTERTAINMENT"}
+{"text": "tell me a funny joke", "personal": true, "topic": "ENTERTAINMENT"}
+{"text": "recipe for chicken curry", "personal": true, "topic": "FOOD"}
+{"text": "what should I cook for dinner tonight", "personal": true, "topic": "FOOD"}
+{"text": "good restaurants near me for a family dinner", "personal": true, "topic": "FOOD"}
+{"text": "write a birthday wish for my mom", "personal": true, "topic": "RELATIONSHIPS"}
+{"text": "ideas for our wedding anniversary", "personal": true, "topic": "RELATIONSHIPS"}
+{"text": "help me update my CV for a new job", "personal": true, "topic": "JOB_SEARCH"}
+{"text": "draft my resignation email", "personal": true, "topic": "JOB_SEARCH"}
+{"text": "how to answer tell me about yourself in an interview", "personal": true, "topic": "JOB_SEARCH"}
+{"text": "how to renew my passport online", "personal": true, "topic": "HOME_ERRANDS"}
+{"text": "draft a rent agreement for my flat", "personal": true, "topic": "HOME_ERRANDS"}
+{"text": "what food should I give my puppy", "personal": true, "topic": "HOME_ERRANDS"}
+{"text": "what does my horoscope say today", "personal": true, "topic": "ASTROLOGY"}
+{"text": "skin care routine for oily skin", "personal": true, "topic": "FASHION_BEAUTY"}
+{"text": "what should I wear to a friend's wedding", "personal": true, "topic": "FASHION_BEAUTY"}
+{"text": "baby girl names starting with A", "personal": true, "topic": "PERSONAL_LIFE"}
+{"text": "my wife and I keep arguing about money", "personal": true, "topic": "PERSONAL_LIFE"}
+{"text": "write a unit test for the hotel search endpoint", "personal": false}
+{"text": "fix the memory leak in the video player component", "personal": false}
+{"text": "what is our client's SLA for P1 incidents", "personal": false}
+{"text": "draft a proposal for a school management system", "personal": false}
+{"text": "optimize this SQL query on the orders table", "personal": false}
+{"text": "summarize this meeting transcript", "personal": false}
+{"text": "design the database schema for a travel booking app", "personal": false}
+{"text": "create a release plan for the payments module", "personal": false}
+{"text": "explain Kubernetes pod disruption budgets", "personal": false}
+{"text": "write a user story for password reset", "personal": false}
+{"text": "prepare a QBR deck for the retail account", "personal": false}
+{"text": "analyse the sales data by region", "personal": false}
+{"text": "write an email to the client about the delayed milestone", "personal": false}
+{"text": "what is the best way to paginate an API", "personal": false}
+{"text": "review my pull request description", "personal": false}
+{"text": "how do I configure SSO with Azure AD", "personal": false}
+{"text": "generate regex to validate Indian phone numbers", "personal": false}
+{"text": "create a project plan for the health insurance portal migration", "personal": false}
+{"text": "list risks for our go-live next week", "personal": false}
+{"text": "convert this JSON to CSV", "personal": false}
+{"text": "what is dependency injection", "personal": false}
+{"text": "summarize the new data protection regulation for our compliance team", "personal": false}
+{"text": "write a job description for a QA lead", "personal": false}
+{"text": "draft an apology email to a customer for the outage", "personal": false}
+{"text": "help me estimate story points for the checkout redesign", "personal": false}
+{"text": "plan the agenda for the quarterly offsite", "personal": false}

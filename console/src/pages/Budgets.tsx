@@ -1,18 +1,20 @@
 import {
+  ActionIcon,
   Autocomplete,
-  Badge,
   Button,
   Group,
+  Menu,
   Modal,
   NumberInput,
-  Progress,
   ScrollArea,
   Select,
+  SimpleGrid,
   Stack,
   Switch,
   Table,
   Text,
 } from "@mantine/core";
+import { IconBell, IconBolt, IconDots, IconDownload, IconHandStop, IconPencil, IconPlus, IconTrash, IconWallet } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -32,9 +34,49 @@ import {
   PageHeader,
   QueryState,
   ReasonModal,
+  StatCard,
 } from "../components/common";
-import { money, pct } from "../format";
+import { EmptyState, Meter, meterTextColor, Section, StatusBadge, useNewFromAddress } from "../components/ui";
+import { money, pctText } from "../format";
+import { C, TONES } from "../theme";
+import { SafeDeleteModal } from "../components/SafeDelete";
 import { RateLimitsSection } from "./RateLimits";
+
+/** "team:payments" -> ["Team", "payments"]; the whole company reads as one phrase. */
+export function scopeParts(scope: string): [string, string] {
+  const i = scope.indexOf(":");
+  const kind = i < 0 ? scope : scope.slice(0, i);
+  const target = i < 0 ? "" : scope.slice(i + 1);
+  const KIND: Record<string, string> = {
+    org: "Whole company",
+    cost_centre: "Cost centre",
+    team: "Team",
+    project: "Team or project",
+    principal: "Person or app",
+    model: "AI model",
+    app: "App",
+    key: "Captain key",
+    tool: "Tool",
+    ptool: "One caller on a tool",
+  };
+  return [KIND[kind] ?? kind, kind === "org" ? "" : target];
+}
+
+export function ScopeCell({ scope }: { scope: string }) {
+  const [kind, target] = scopeParts(scope);
+  return (
+    <div>
+      <Text size="sm" fw={600} c={C.heading}>
+        {target || kind}
+      </Text>
+      {target && (
+        <Text fz={12} c="dimmed">
+          {kind}
+        </Text>
+      )}
+    </div>
+  );
+}
 
 export function BudgetsPage() {
   const me = useMe().data;
@@ -44,18 +86,28 @@ export function BudgetsPage() {
     queryFn: () => api.get<Budget[]>("/budgets"),
   });
   const [edit, setEdit] = useState(false);
+  const [editing, setEditing] = useState<Budget | null>(null);
+  const [removing, setRemoving] = useState<Budget | null>(null);
   const [override, setOverride] = useState<Budget | null>(null);
   const [extra, setExtra] = useState<number | string>(10);
+  const used = (b: Budget) => (b.effective_limit_micros > 0 ? ((b.spent_micros + b.reserved_micros) / b.effective_limit_micros) * 100 : 0);
+  const list = q.data ?? [];
+  const near = list.filter((b) => used(b) >= 80 && used(b) < 100).length;
+  const reached = list.filter((b) => used(b) >= 100).length;
+  const writable = can(me, "budget:write");
+  const overridable = can(me, "budget:override");
+  useNewFromAddress(() => setEdit(true), writable);
 
   return (
     <>
       <PageHeader
         title="Budgets"
-        description="Hard budgets refuse calls before they spend; soft budgets only alert. Every call must be covered by at least one hard budget."
+        description="A spending limit either stops AI calls when reached or only sends an alert. Every AI call needs at least one limit that stops calls."
         actions={
-          <Group>
+          <>
             <Button
               variant="default"
+              leftSection={<IconDownload size={16} />}
               onClick={() =>
                 download(
                   "/reports/chargeback?format=csv",
@@ -65,93 +117,163 @@ export function BudgetsPage() {
             >
               Chargeback CSV
             </Button>
-            {can(me, "budget:write") && (
-              <Button onClick={() => setEdit(true)}>Set budget</Button>
+            {writable && (
+              <Button leftSection={<IconPlus size={16} />} onClick={() => setEdit(true)}>
+                Set budget
+              </Button>
             )}
-          </Group>
+          </>
         }
       />
-      <QueryState
-        isLoading={q.isLoading}
-        error={q.error}
-        empty={q.data?.length === 0}
-        emptyText="No budgets defined. With budgets required, all calls are refused until one exists."
-      >
-        <ScrollArea>
-          <Table miw={860}>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Scope</Table.Th>
-                <Table.Th>Period</Table.Th>
-                <Table.Th>Type</Table.Th>
-                <Table.Th w={260}>Used</Table.Th>
-                <Table.Th ta="right">Spent</Table.Th>
-                <Table.Th ta="right">Reserved</Table.Th>
-                <Table.Th ta="right">Limit</Table.Th>
-                <Table.Th />
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {q.data?.map((b) => {
-                const used = pct(
-                  b.spent_micros + b.reserved_micros,
-                  b.effective_limit_micros,
-                );
-                return (
-                  <Table.Tr key={b.bucket}>
-                    <Table.Td fw={600}>{b.scope}</Table.Td>
-                    <Table.Td>{b.period}</Table.Td>
-                    <Table.Td>
-                      <Badge variant="light" color={b.hard ? "indigo" : "gray"}>
-                        {b.hard ? "hard" : "soft"}
-                      </Badge>
-                    </Table.Td>
-                    <Table.Td>
-                      <Progress
-                        value={used}
-                        color={
-                          used >= 100 ? "red" : used >= 80 ? "yellow" : "teal"
-                        }
-                        aria-label={`${used}% used`}
-                      />
-                      <Text size="xs" c="dimmed">
-                        {used}%
-                      </Text>
-                    </Table.Td>
-                    <Table.Td ta="right">{money(b.spent_micros)}</Table.Td>
-                    <Table.Td ta="right">{money(b.reserved_micros)}</Table.Td>
-                    <Table.Td ta="right">
-                      {money(b.effective_limit_micros)}
-                      {b.effective_limit_micros > b.limit_micros && (
-                        <Text size="xs" c="yellow.7">
-                          incl. override
-                        </Text>
-                      )}
-                    </Table.Td>
-                    <Table.Td>
-                      {can(me, "budget:override") && (
-                        <Button
-                          size="xs"
-                          variant="light"
-                          onClick={() => setOverride(b)}
-                        >
-                          Override
-                        </Button>
-                      )}
-                    </Table.Td>
+      <Stack gap="lg">
+        {list.length > 0 && (
+          <SimpleGrid cols={{ base: 1, xs: 3 }} spacing={20}>
+            <StatCard label="Spending limits" value={list.length} hint={`${list.filter((b) => b.hard).length} stop AI calls`} />
+            <StatCard label="At 80% or more" value={near} color={near ? "yellow" : undefined} hint="Alerts have gone out" />
+            <StatCard label="Limit reached" value={reached} color={reached ? "red" : undefined} hint="Calls stop where the limit stops calls" />
+          </SimpleGrid>
+        )}
+        <Section flush title="Spending limits" description="Used includes money held for calls that are still running.">
+          <QueryState isLoading={q.isLoading} error={q.error}>
+            {list.length === 0 ? (
+              <EmptyState
+                title="No budgets yet"
+                icon={IconWallet}
+                action={
+                  writable && (
+                    <Button leftSection={<IconPlus size={16} />} onClick={() => setEdit(true)}>
+                      Set budget
+                    </Button>
+                  )
+                }
+              >
+                With budgets required, every AI call is refused until a budget exists.
+              </EmptyState>
+            ) : (
+            <ScrollArea>
+              <Table miw={900} highlightOnHover>
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>Applies to</Table.Th>
+                    <Table.Th>Resets</Table.Th>
+                    <Table.Th>When reached</Table.Th>
+                    <Table.Th w={220}>Used</Table.Th>
+                    <Table.Th ta="right">Spent</Table.Th>
+                    <Table.Th ta="right">Reserved</Table.Th>
+                    <Table.Th ta="right">Limit</Table.Th>
+                    <Table.Th w={56} aria-label="Actions" />
                   </Table.Tr>
-                );
-              })}
-            </Table.Tbody>
-          </Table>
-        </ScrollArea>
-      </QueryState>
-      <RateLimitsSection />
+                </Table.Thead>
+                <Table.Tbody>
+                  {list.map((b) => {
+                    const u = used(b);
+                    return (
+                      <Table.Tr key={b.bucket}>
+                        <Table.Td>
+                          <ScopeCell scope={b.scope} />
+                        </Table.Td>
+                        <Table.Td>{b.period === "DAILY" ? "Every day" : b.period === "MONTHLY" ? "Every month" : b.period}</Table.Td>
+                        <Table.Td>
+                          {b.hard ? (
+                            <StatusBadge tone="info" icon={IconHandStop}>
+                              Stops AI calls
+                            </StatusBadge>
+                          ) : (
+                            <StatusBadge tone="neutral" icon={IconBell}>
+                              Alert only
+                            </StatusBadge>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          <Group gap={10} wrap="nowrap">
+                            <Meter value={u} width={120} label={`${pctText(u)} used`} />
+                            <Text size="sm" fw={600} className="tnum" c={meterTextColor(u)}>
+                              {pctText(u, b.spent_micros)}
+                            </Text>
+                          </Group>
+                        </Table.Td>
+                        <Table.Td ta="right">{money(b.spent_micros)}</Table.Td>
+                        <Table.Td ta="right">{money(b.reserved_micros)}</Table.Td>
+                        <Table.Td ta="right">
+                          <Text size="sm" fw={600} c={C.heading} className="tnum">
+                            {money(b.effective_limit_micros)}
+                          </Text>
+                          {b.effective_limit_micros > b.limit_micros && (
+                            <Text fz={12} c={TONES.warn.text}>
+                              incl. override
+                            </Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          {(writable || overridable) && (
+                            <Menu position="bottom-end" width={200}>
+                              <Menu.Target>
+                                <ActionIcon variant="subtle" color="gray" aria-label={`Actions for ${b.scope}`}>
+                                  <IconDots size={18} />
+                                </ActionIcon>
+                              </Menu.Target>
+                              <Menu.Dropdown>
+                                {writable && (
+                                  <Menu.Item leftSection={<IconPencil size={16} />} onClick={() => setEditing(b)}>
+                                    Edit limit
+                                  </Menu.Item>
+                                )}
+                                {overridable && (
+                                  <Menu.Item leftSection={<IconBolt size={16} />} onClick={() => setOverride(b)}>
+                                    Emergency override
+                                  </Menu.Item>
+                                )}
+                                {writable && (
+                                  <>
+                                    <Menu.Divider />
+                                    <Menu.Item color="red" leftSection={<IconTrash size={16} />} onClick={() => setRemoving(b)}>
+                                      Delete
+                                    </Menu.Item>
+                                  </>
+                                )}
+                              </Menu.Dropdown>
+                            </Menu>
+                          )}
+                        </Table.Td>
+                      </Table.Tr>
+                    );
+                  })}
+                </Table.Tbody>
+              </Table>
+            </ScrollArea>
+            )}
+          </QueryState>
+        </Section>
+        <RateLimitsSection />
+      </Stack>
       <BudgetModal
         opened={edit}
         onClose={() => setEdit(false)}
         onSaved={() => qc.invalidateQueries({ queryKey: ["budgets"] })}
       />
+      {editing && (
+        <BudgetModal
+          opened
+          initial={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => qc.invalidateQueries({ queryKey: ["budgets"] })}
+        />
+      )}
+      {removing && (
+        <SafeDeleteModal
+          what={`the spending limit for ${removing.scope}`}
+          checkPath={`/budgets/delete-check?scope=${encodeURIComponent(removing.scope)}`}
+          deletePath={`/budgets?scope=${encodeURIComponent(removing.scope)}`}
+          effect="The limit is removed; spending already recorded stays in reports and the audit trail."
+          details={(c) =>
+            c.spent_micros ? (
+              <Text size="sm">{money(c.spent_micros)} has been spent against it this period.</Text>
+            ) : null
+          }
+          onClose={() => setRemoving(null)}
+          onDeleted={() => qc.invalidateQueries({ queryKey: ["budgets"] })}
+        />
+      )}
       <ReasonModal
         opened={!!override}
         onClose={() => setOverride(null)}
@@ -199,10 +321,12 @@ export function BudgetModal({
   opened,
   onClose,
   onSaved,
+  initial,
 }: {
   opened: boolean;
   onClose: () => void;
   onSaved: () => void;
+  initial?: Budget; // edit: what it applies to stays; period, limit and type change
 }) {
   const org = useQuery({
     queryKey: ["organization"],
@@ -229,11 +353,15 @@ export function BudgetModal({
     queryFn: () => api.get<{ alias: string }[]>("/registry/model"),
     enabled: opened,
   });
-  const [kind, setKind] = useState<string>("org");
-  const [target, setTarget] = useState("");
-  const [period, setPeriod] = useState<string | null>("MONTHLY");
-  const [usd, setUsd] = useState<number | string>(100);
-  const [hard, setHard] = useState(true);
+  const [kind, setKind] = useState<string>(initial?.scope.split(":")[0] ?? "org");
+  const [target, setTarget] = useState(
+    initial ? initial.scope.slice(initial.scope.indexOf(":") + 1) : "",
+  );
+  const [period, setPeriod] = useState<string | null>(initial?.period ?? "MONTHLY");
+  const [usd, setUsd] = useState<number | string>(
+    initial ? initial.limit_micros / 1_000_000 : 100,
+  );
+  const [hard, setHard] = useState(initial?.hard ?? true);
   const [busy, setBusy] = useState(false);
   const uniq = (xs: (string | null | undefined)[]) =>
     [...new Set(xs.filter((x): x is string => !!x))].sort();
@@ -247,14 +375,23 @@ export function BudgetModal({
     ]),
     model: uniq((models.data ?? []).map((m) => m.alias)),
   };
-  const value =
-    kind === "org" ? (org.data?.org_id ?? "default") : target.trim();
+  const value = initial
+    ? target
+    : kind === "org"
+      ? (org.data?.org_id ?? "default")
+      : target.trim();
   return (
-    <Modal opened={opened} onClose={onClose} title="Set a budget" centered>
+    <Modal
+      opened={opened}
+      onClose={onClose}
+      title={initial ? `Edit the limit for ${initial.scope}` : "Set a budget"}
+      centered
+    >
       <Stack>
+        {!initial && (
         <Select
           label="Applies to"
-          description="Every AI call must be covered by at least one hard budget; a company-wide one is the simplest start."
+          description="A company-wide limit is the simplest start."
           data={APPLIES}
           value={kind}
           onChange={(v) => {
@@ -263,7 +400,8 @@ export function BudgetModal({
           }}
           allowDeselect={false}
         />
-        {kind !== "org" && (
+        )}
+        {!initial && kind !== "org" && (
           <Autocomplete
             label="Which one"
             placeholder="Pick or type"

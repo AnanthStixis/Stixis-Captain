@@ -1,19 +1,37 @@
-import { Alert, Badge, Button, Checkbox, Group, MultiSelect, Paper, ScrollArea, Select, SimpleGrid, Stack, Table, Text, TextInput, Title } from "@mantine/core";
+import { Alert, Box, Button, Checkbox, Group, MultiSelect, ScrollArea, Select, SimpleGrid, Stack, Table, Text, TextInput } from "@mantine/core";
+import { IconFlask, IconInfoCircle, IconShieldCheck } from "@tabler/icons-react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { api, type PolicyInfo, type SimulationResult } from "../api";
-import { DecisionBadge, PageHeader, QueryState, notifyError } from "../components/common";
+import { DecisionBadge, PageHeader, QueryState, TierBadge, notifyError } from "../components/common";
+import { Code, EmptyState, Section, StatusBadge } from "../components/ui";
+import { C } from "../theme";
+import { AUTONOMY_NAME } from "./Register";
 
-const TIERS = ["TIER_1", "TIER_2", "TIER_3", "TIER_4"];
-const AUTONOMY = ["A0", "A1", "A2", "A3", "A4"];
+const TIERS = [
+  { value: "TIER_1", label: "Tier 1 · Critical" },
+  { value: "TIER_2", label: "Tier 2 · High" },
+  { value: "TIER_3", label: "Tier 3 · Medium" },
+  { value: "TIER_4", label: "Tier 4 · Low" },
+];
+const AUTONOMY = ["A0", "A1", "A2", "A3", "A4"].map((v) => ({ value: v, label: `${v} · ${AUTONOMY_NAME[v] ?? v}` }));
 const CHANNELS = ["API", "SDK", "MCP", "IDE", "BROWSER", "HOOK", "DESKTOP"];
-const FINDINGS = ["PII", "SECRET", "INJECTION", "UNSAFE", "BANNED_TERM", "SIZE_LIMIT"];
+const ACTIONS = [
+  { value: "MODEL_CALL", label: "Call a model" },
+  { value: "TOOL_CALL", label: "Run a tool" },
+];
+const FINDINGS = ["PII", "SECRET", "INJECTION", "UNSAFE", "PERSONAL_USE", "NON_TECHNICAL", "BANNED_TERM", "SIZE_LIMIT"];
 
 function cell(v: unknown): string {
   if (Array.isArray(v)) return v.join(", ") || "none";
+  if (typeof v === "boolean") return v ? "Yes" : "No";
   return v === undefined || v === null ? "–" : String(v);
 }
+const heading = (c: string) => {
+  const t = c.replaceAll("_", " ");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
 
 export function PolicyPage() {
   const q = useQuery({ queryKey: ["policy"], queryFn: () => api.get<PolicyInfo>("/policy"), retry: false });
@@ -46,37 +64,52 @@ export function PolicyPage() {
   });
   const tiers = q.data?.tiers ?? {};
   const columns = Array.from(new Set(Object.values(tiers).flatMap((t) => Object.keys(t))));
+  const bundle = q.data?.bundle;
 
   return (
     <>
       <PageHeader title="Policy" description="The policy that is active right now, and a safe way to ask what it would decide. Nothing here executes, charges or records anything." />
-      <Stack>
-        <Alert color="blue" variant="light" title="How policy changes are made">
+      <Stack gap="lg">
+        <Alert color="blue" icon={<IconInfoCircle size={18} />} title="How policy changes are made">
           Policy is changed in the repository, reviewed by two named approvers, signed, and deployed as a signed bundle; OPA refuses an unsigned or altered one (ADR-003). Rolling back means deploying the previous signed bundle. This page shows what is active and lets you test it; it cannot change it.
         </Alert>
-        <QueryState isLoading={q.isLoading} error={q.error} empty={false}>
-          {q.data && (
-            <Paper withBorder p="md" radius="md">
-              <Group justify="space-between" mb="xs">
-                <Title order={5}>Active policy</Title>
-                <Badge variant="light">
-                  {cell(q.data.bundle?.name)} @ {cell(q.data.bundle?.version)}
-                </Badge>
-              </Group>
+        <Section
+          flush
+          title="Active policy"
+          description="The checks each risk level gets."
+          actions={
+            bundle && (
+              <StatusBadge tone="info" icon={IconShieldCheck}>
+                {cell(bundle.name)} @ {cell(bundle.version)}
+              </StatusBadge>
+            )
+          }
+        >
+          <QueryState isLoading={q.isLoading} error={q.error}>
+            {Object.keys(tiers).length === 0 ? (
+              <EmptyState title="No policy details to show" icon={IconShieldCheck} />
+            ) : (
               <ScrollArea>
-                <Table striped miw={900}>
+                <Table highlightOnHover miw={900}>
                   <Table.Thead>
                     <Table.Tr>
-                      <Table.Th>Tier</Table.Th>
+                      <Table.Th>Risk level</Table.Th>
                       {columns.map((c) => (
-                        <Table.Th key={c}>{c.replaceAll("_", " ")}</Table.Th>
+                        <Table.Th key={c}>{heading(c)}</Table.Th>
                       ))}
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
                     {Object.entries(tiers).map(([name, t]) => (
                       <Table.Tr key={name}>
-                        <Table.Td>{name.replace("_", " ")}</Table.Td>
+                        <Table.Td style={{ whiteSpace: "nowrap" }}>
+                          <Group gap={8} wrap="nowrap">
+                            <Text size="sm" fw={500} c={C.heading}>
+                              {name.replace("TIER_", "Tier ")}
+                            </Text>
+                            <TierBadge value={name} />
+                          </Group>
+                        </Table.Td>
                         {columns.map((c) => (
                           <Table.Td key={c}>{cell(t[c])}</Table.Td>
                         ))}
@@ -85,58 +118,57 @@ export function PolicyPage() {
                   </Table.Tbody>
                 </Table>
               </ScrollArea>
-            </Paper>
-          )}
-        </QueryState>
-        <Paper withBorder p="md" radius="md">
-          <Title order={5} mb="xs">
-            What would the policy decide?
-          </Title>
-          <SimpleGrid cols={{ base: 1, sm: 2, md: 4 }}>
-            <Select label="Risk tier" data={TIERS} value={tier} onChange={(v) => setTier(v ?? "TIER_3")} allowDeselect={false} />
+            )}
+          </QueryState>
+        </Section>
+        <Section title="What would the policy decide?" description="Describe a request and see the decision. Nothing is executed, charged or recorded.">
+          <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing="md" verticalSpacing="md">
+            <Select label="Risk level" data={TIERS} value={tier} onChange={(v) => setTier(v ?? "TIER_3")} allowDeselect={false} />
             <Select label="Autonomy" data={AUTONOMY} value={autonomy} onChange={(v) => setAutonomy(v ?? "A2")} allowDeselect={false} />
             <Select label="Channel" data={CHANNELS} value={channel} onChange={(v) => setChannel(v ?? "API")} allowDeselect={false} />
-            <Select label="Action" data={["MODEL_CALL", "TOOL_CALL"]} value={action} onChange={(v) => setAction(v ?? "MODEL_CALL")} allowDeselect={false} />
+            <Select label="Action" data={ACTIONS} value={action} onChange={(v) => setAction(v ?? "MODEL_CALL")} allowDeselect={false} />
             {action === "MODEL_CALL" ? (
               <>
-                <TextInput label="Model requested" value={model} onChange={(e) => setModel(e.currentTarget.value)} />
-                <TextInput label="Models the system may use" description="comma separated" value={allowedModels} onChange={(e) => setAllowedModels(e.currentTarget.value)} />
+                <TextInput label="Model requested" description="Exactly as the app asks for it" value={model} onChange={(e) => setModel(e.currentTarget.value)} />
+                <TextInput label="Models the system may use" description="Comma separated" value={allowedModels} onChange={(e) => setAllowedModels(e.currentTarget.value)} />
               </>
             ) : (
               <>
                 <TextInput label="Tool" placeholder="server.tool_name" value={tool} onChange={(e) => setTool(e.currentTarget.value)} />
-                <Select label="Tool impact" data={["low", "high"]} value={impact} onChange={setImpact} clearable placeholder="unknown (treated as high)" />
+                <Select label="Tool impact" data={["low", "high"]} value={impact} onChange={setImpact} clearable placeholder="Unknown (treated as high)" />
               </>
             )}
-            <MultiSelect label="Content findings" description="what the guardrails found" data={FINDINGS} value={findings} onChange={setFindings} />
-            <Checkbox label="EU AI Act high-risk system" mt="xl" checked={highRisk} onChange={(e) => setHighRisk(e.currentTarget.checked)} />
+            <MultiSelect label="Content findings" description="What the guardrails found" data={FINDINGS} value={findings} onChange={setFindings} />
+            <Checkbox label="EU AI Act high-risk system" mt={{ base: 0, sm: 34 }} checked={highRisk} onChange={(e) => setHighRisk(e.currentTarget.checked)} />
           </SimpleGrid>
-          <Group mt="md">
-            <Button onClick={() => sim.mutate()} loading={sim.isPending}>
+          <Group mt="lg">
+            <Button leftSection={<IconFlask size={16} />} onClick={() => sim.mutate()} loading={sim.isPending}>
               Ask the policy
             </Button>
           </Group>
           {sim.data && (
-            <Paper withBorder p="md" mt="md" radius="md" bg="var(--mantine-color-gray-0)">
-              <Group gap="sm" mb={4}>
+            <Box mt="lg" p={16} style={{ background: C.subtle, border: `1px solid ${C.line}`, borderRadius: 10 }}>
+              <Group gap="sm" mb={8} wrap="wrap">
                 <DecisionBadge value={sim.data.decision} />
-                <Badge variant="outline">{sim.data.reason_code}</Badge>
-                <Text size="xs" c="dimmed">
+                <Code>{sim.data.reason_code}</Code>
+                <Text fz={12} c="dimmed">
                   {sim.data.policy_bundle}@{sim.data.policy_version}
                 </Text>
               </Group>
-              <Text size="sm">{sim.data.explanation}</Text>
+              <Text size="sm" c={C.body}>
+                {sim.data.explanation}
+              </Text>
               {sim.data.limits && Object.keys(sim.data.limits).length > 0 && (
-                <Text size="xs" c="dimmed" mt={4}>
+                <Text fz={12} c={C.secondary} mt={6}>
                   Limits: {Object.entries(sim.data.limits).map(([k, v]) => `${k} = ${cell(v)}`).join(" · ")}
                 </Text>
               )}
-              <Text size="xs" c="dimmed" mt={4}>
+              <Text fz={12} c="dimmed" mt={6}>
                 Simulated: nothing was executed, charged or recorded.
               </Text>
-            </Paper>
+            </Box>
           )}
-        </Paper>
+        </Section>
       </Stack>
     </>
   );
