@@ -204,10 +204,7 @@ def test_evidence_and_dashboard_wording() -> None:
             "details": {"detected": detected},
         }
     )
-    assert out["summary"] == (
-        "Message to claude-sonnet was stopped: it looked like personal use "
-        "(a holiday or leisure trip)."
-    )
+    assert out["summary"] == ("Stopped: it looked like personal use (a holiday or leisure trip).")
     assert out["headline"].endswith("It looked like personal use (a holiday or leisure trip).")
     assert "for work only" in out["why"]
 

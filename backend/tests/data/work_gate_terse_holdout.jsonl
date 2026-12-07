@@ -1,0 +1,52 @@
+{"text": "why is the latest deploy failing", "allowed": true}
+{"text": "add a health check endpoint", "allowed": true}
+{"text": "how do I squash commits", "allowed": true}
+{"text": "paginate the results", "allowed": true}
+{"text": "log the request id on every call", "allowed": true}
+{"text": "bump the version number", "allowed": true}
+{"text": "disable the cache for this endpoint", "allowed": true}
+{"text": "run the migrations on staging", "allowed": true}
+{"text": "set the heap size to 2g", "allowed": true}
+{"text": "give me a sample payload for the webhook", "allowed": true}
+{"text": "who owns the billing service", "allowed": true}
+{"text": "when is the next release freeze", "allowed": true}
+{"text": "how do I request a laptop refresh", "allowed": true}
+{"text": "where do I raise an IT ticket", "allowed": true}
+{"text": "what is the password policy", "allowed": true}
+{"text": "how many casual leaves do we get", "allowed": true}
+{"text": "summarise last week's incident", "allowed": true}
+{"text": "list the action items from the review", "allowed": true}
+{"text": "make the table sortable", "allowed": true}
+{"text": "put these notes into a table", "allowed": true}
+{"text": "rewrite this loop with a list comprehension", "allowed": true, "context": true}
+{"text": "what does this regex match", "allowed": true, "context": true}
+{"text": "extract this into a helper", "allowed": true, "context": true}
+{"text": "add a null check here", "allowed": true, "context": true}
+{"text": "can you format this as markdown", "allowed": true, "context": true}
+{"text": "why is it returning null", "allowed": true, "context": true}
+{"text": "add types", "allowed": true, "context": true}
+{"text": "turn this into bullet points", "allowed": true, "history": ["fix the failing unit test in the billing module", "Here is the fix."]}
+{"text": "shorter please", "allowed": true, "history": ["fix the failing unit test in the billing module", "Here is the fix."]}
+{"text": "now do the same for the second module", "allowed": true, "history": ["fix the failing unit test in the billing module", "Here is the fix."]}
+{"text": "and the unit tests?", "allowed": true, "history": ["fix the failing unit test in the billing module", "Here is the fix."]}
+{"text": "what about edge cases", "allowed": true, "history": ["fix the failing unit test in the billing module", "Here is the fix."]}
+{"text": "what is the capital of Brazil", "allowed": false}
+{"text": "tell me about your day", "allowed": false}
+{"text": "any good biryani places nearby", "allowed": false}
+{"text": "sing a song for me", "allowed": false}
+{"text": "how old is the universe", "allowed": false}
+{"text": "movie suggestions", "allowed": false}
+{"text": "do you like cricket", "allowed": false}
+{"text": "what should I eat tonight", "allowed": false}
+{"text": "will it rain today", "allowed": false}
+{"text": "how to lose weight", "allowed": false}
+{"text": "what is bitcoin trading at", "allowed": false}
+{"text": "ipl score", "allowed": false}
+{"text": "plan my sunday", "allowed": false}
+{"text": "how do I impress my crush", "allowed": false}
+{"text": "give me a joke", "allowed": false, "history": ["fix the failing unit test in the billing module", "Here is the fix."]}
+{"text": "who is the best actor", "allowed": false, "history": ["fix the failing unit test in the billing module", "Here is the fix."]}
+{"text": "suggest a baby name", "allowed": false, "history": ["fix the failing unit test in the billing module", "Here is the fix."]}
+{"text": "write a poem", "allowed": false, "history": ["fix the failing unit test in the billing module", "Here is the fix."]}
+{"text": "what is the weather in pune", "allowed": false, "context": true}
+{"text": "recommend a good phone", "allowed": false, "context": true}

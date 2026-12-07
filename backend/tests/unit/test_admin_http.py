@@ -244,9 +244,11 @@ def test_overview_events_and_request_detail(env: Any) -> None:
     assert all(i["event_type"] != "usage.settled" for i in ev["items"])
     paid = next(i for i in ev["items"] if i.get("charge") == "charged")
     assert paid["event_type"] == "call.allowed" and paid["cost_micros"] == 120
-    assert paid["summary"].endswith("went through.") and "svc" not in paid["summary"]
+    assert paid["summary"] == "Went through." and "svc" not in paid["summary"]
     refused = next(i for i in ev["items"] if i["event_type"] == "call.refused")
-    assert refused.get("charge") is None and refused["summary"].endswith("was stopped.")
+    assert refused.get("charge") is None and refused["summary"].endswith(
+        "Stopped: this model is not approved."
+    )
     rid = paid["request_id"]
     detail = c.get(f"/admin/v1/requests/{rid}", headers=H()).json()
     assert {e["event_type"] for e in detail["events"]} == {"call.allowed", "usage.settled"}

@@ -1,0 +1,43 @@
+{"text": "fix the build", "allowed": true}
+{"text": "why is the build slow", "allowed": true}
+{"text": "write tests for the invoice module", "allowed": true}
+{"text": "add logging to the service", "allowed": true}
+{"text": "what is the time complexity of binary search", "allowed": true}
+{"text": "review my code", "allowed": true}
+{"text": "help me debug", "allowed": true}
+{"text": "it throws an exception on startup", "allowed": true}
+{"text": "the page loads slowly", "allowed": true}
+{"text": "can you convert this to typescript", "allowed": true}
+{"text": "generate sample data for the orders table", "allowed": true}
+{"text": "create a readme for this repo", "allowed": true}
+{"text": "how do I undo my last commit", "allowed": true}
+{"text": "which design pattern fits here", "allowed": true}
+{"text": "why is memory usage growing", "allowed": true}
+{"text": "write a migration to add a column", "allowed": true}
+{"text": "set up a cron job for the nightly export", "allowed": true}
+{"text": "how do I parse a date in utc", "allowed": true}
+{"text": "make the button blue", "allowed": true}
+{"text": "center the text", "allowed": true}
+{"text": "the api returns 500", "allowed": true}
+{"text": "add a retry to the request", "allowed": true}
+{"text": "increase the timeout to 30 seconds", "allowed": true}
+{"text": "write a commit message for these changes", "allowed": true}
+{"text": "create a pipeline that runs on every push", "allowed": true}
+{"text": "why does the test hang", "allowed": true}
+{"text": "how do I reset my vpn password", "allowed": true}
+{"text": "my laptop is not connecting to the office wifi", "allowed": true}
+{"text": "the printer in the office is not working", "allowed": true}
+{"text": "how to request access to the shared drive", "allowed": true}
+{"text": "how do I book a meeting room", "allowed": true}
+{"text": "where can I find the holiday calendar", "allowed": true}
+{"text": "how do I submit my timesheet", "allowed": true}
+{"text": "who approves purchase requests", "allowed": true}
+{"text": "draft a message to the team about the outage", "allowed": true}
+{"text": "help me write an okr for the quarter", "allowed": true}
+{"text": "write a user story for password reset", "allowed": true}
+{"text": "what does this do", "allowed": true, "context": true}
+{"text": "how can I improve this", "allowed": true, "context": true}
+{"text": "explain the flow", "allowed": true, "context": true}
+{"text": "write tests for this", "allowed": true, "context": true}
+{"text": "rename this variable", "allowed": true, "context": true}
+{"text": "is the logic correct", "allowed": true, "context": true}

@@ -1,8 +1,7 @@
-"""Technical-only use: is the person's latest message about coding or technology?
+"""Is the person's latest message about coding or technology?
 
-A client can require that Captain keys are used for programming and technical work and
-nothing else. This is an allow-list, the opposite of the personal-use topics: a message is
-refused unless it shows that it is technical. A message counts as technical when it has
+One kind of work signal for the work-related gate (work.py). A message counts as technical
+when it has
 
 - code in it (backticks, identifiers like `get_user` or `getUser`, file names, SQL, a
   stack trace, a command such as `git push`), or
@@ -10,15 +9,11 @@ refused unless it shows that it is technical. A message counts as technical when
 - two different everyday words with a technical sense ("test" and "server"), or
 - a request about the work in front of the person ("fix this", "why is it failing").
 
-A message that is only a greeting or a short go-ahead ("hi", "yes", "continue") is also
-let through, so a conversation can start and carry on. Nothing else is carried over from
-earlier turns: one coding question does not open the door to the next, unrelated one.
+A message that is only a greeting or a short go-ahead ("hi", "yes", "continue") also counts,
+so a conversation can start and carry on. Nothing is carried over from earlier turns.
 
-The policy (OPA) decides what to do with the result (tier setting `non_technical`).
-
-Limits, stated honestly: these are English keyword patterns. A technical question that
-uses none of the signals is refused, and a non-technical one dressed in technical words is
-let through.
+Limits, stated honestly: English keyword patterns. A technical question that uses none of
+the signals is not recognised, and a non-technical one dressed in technical words is.
 """
 
 from __future__ import annotations
@@ -27,8 +22,6 @@ import re
 
 from captain.core.guardrails.personal_use import CODE
 
-NOT_TECHNICAL = "NOT_TECHNICAL"  # the finding's entity
-
 # Greetings and short go-aheads: the WHOLE message must be made of these.
 _SMALL_TALK = (
     r"hi|hii+|hello|hey|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you|ok|okay"
@@ -36,7 +29,7 @@ _SMALL_TALK = (
     r"|proceed|go\s+ahead|go\s+on|do\s+it|try\s+again|retry|undo|revert|stop"
     r"|do\s+the\s+same|same\s+again|make\s+it\s+(?:shorter|simpler|faster|cleaner)"
 )
-_ONLY_SMALL_TALK = re.compile(rf"(?:\W*\b(?:{_SMALL_TALK})\b){{1,5}}\W*", re.I)
+ONLY_SMALL_TALK = re.compile(rf"(?:\W*\b(?:{_SMALL_TALK})\b){{1,5}}\W*", re.I)
 
 # One of these is enough.
 _STRONG = re.compile(
@@ -64,6 +57,23 @@ _STRONG = re.compile(
     r"|source\s+control|syntax|runtime|boolean|integer|null\s+pointer|seg(?:mentation\s+)?"
     r"fault|memory\s+leak|async(?:hronous)?|recursion|data\s+structures?|time\s+complexity"
     r"|(?:in|on|to)\s+(?:qa|uat|staging|prod)"
+    r"|downtime|outages?|uptime|latency|throughput|(?:left|right|inner|outer|cross|full)\s+joins?"
+    r"|primary\s+key|foreign\s+key|crash\s?loop\w*|kubectl|cors|csv|json|orm"
+    r"|mock(?:s|ed|ing)?\s+(?:the|a|an|out|up|this|that|data|api|service|server|database)"
+    r"|stubs?|fixtures?|payment\s+gateway|api\s+gateway|branching|rebase|cherry-?pick|monorepo"
+    r"|paginat\w+|sortable|bump(?:ed|ing)?|semver|heap|jvm|generics?|enums?|lint\w*|markdown"
+    r"|(?:add|write|improve|remove|fix)\s+(?:the\s+|some\s+|more\s+)?(?:types?|tests?|docs?"
+    r"|documentation|comments?|logging|validation|caching|pagination|retries|tracing|metrics"
+    r"|assertions)\b"
+    r"|version\s+(?:number|bump)|(?:squash|amend|revert)\s+(?:the\s+|my\s+|these\s+)?commits?"
+    r"|cron(?:\s?job|tab)?|utc|time\s?zones?|timestamps?|timeouts?|retry|retries|payload|logic"
+    r"|(?:last|previous|my)\s+commit|commit\s+(?:message|hash|history)|design\s+pattern"
+    r"|(?:memory|cpu|disk)\s+(?:usage|leak|spike)|sample\s+data|test\s+data|on\s+(?:every\s+)?push"
+    r"|button|navbar|modal|dropdown|checkbox|tooltip|(?:cent(?:er|re)|align|resize)\s+(?:the\s+)?"
+    r"(?:text|div|image|header|footer|page|layout|table)|shared\s+drive|network\s+drive|wi-?fi"
+    r"|printer|it\s+helpdesk|password\s+reset|(?:request|get)\s+access\s+to|access\s+request"
+    r"|(?:optimi[sz]e|tune|speed\s+up|profile|benchmark)\s+(?:this|the|my|our)\s+(?:\w+\s+)?"
+    r"(?:query|queries|code|function|script|build|pipeline|page|api|service|app)"
     r"|dependenc(?:y|ies)|environment\s+variables?|error\s+handling|logging"
     r"|(?:add|write|improve)\s+(?:the\s+|some\s+)?(?:comments|docstrings?|type\s+hints)"
     r"|(?:write|create|implement|build)\s+(?:me\s+)?(?:a|an|the)\s+(?:\w+\s+)?"
@@ -80,7 +90,9 @@ _WEAK = re.compile(
     r"|key|token|request|response|log|config|configuration|network|memory|cache|thread"
     r"|commit|branch|merge|pipeline|container|cluster|port|button|page|screen|login"
     r"|install|version|crash|fail|failing|failed|timeout|migration|model|interface"
-    r"|project|command|terminal|console|dashboard|validation)(?:s|es|ed|ing)?\b",
+    r"|project|command|terminal|console|dashboard|validation|fix|debug|resolve|troubleshoot"
+    r"|investigate|upgrade|patch|rollback|hang|freeze|stuck|usage|load|slow|slowly|data"
+    r"|growing|startup)(?:s|es|ed|ing)?\b",
     re.I,
 )
 
@@ -103,9 +115,12 @@ _TRACE = re.compile(
 
 
 def is_technical(words: str) -> bool:
-    """`words` is the person's own text (personal_use.person_words)."""
-    if _ONLY_SMALL_TALK.fullmatch(words):
-        return True
+    """`words` is the person's own text (personal_use.person_words). Greetings count."""
+    return bool(ONLY_SMALL_TALK.fullmatch(words)) or has_technical_signal(words)
+
+
+def has_technical_signal(words: str) -> bool:
+    """Code, a technical term, or a request about the work in hand."""
     if CODE.search(words) or _TRACE.search(words) or _STRONG.search(words):
         return True
     if _ABOUT_THE_WORK.search(words):

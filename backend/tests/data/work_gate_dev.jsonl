@@ -1,0 +1,82 @@
+{"text": "draft an email to the client confirming Thursday's meeting", "allowed": true}
+{"text": "summarise the minutes of the project review meeting", "allowed": true}
+{"text": "write a status update for the steering committee", "allowed": true}
+{"text": "what is the process for raising a purchase order", "allowed": true}
+{"text": "help me prepare the quarterly sales report", "allowed": true}
+{"text": "create an agenda for tomorrow's sprint planning", "allowed": true}
+{"text": "translate this customer notice into Hindi", "allowed": true}
+{"text": "rewrite this paragraph of the proposal to sound more formal", "allowed": true}
+{"text": "list the risks for the vendor onboarding project", "allowed": true}
+{"text": "explain our leave policy for new joiners", "allowed": true}
+{"text": "write a job description for a QA engineer", "allowed": true}
+{"text": "how should I structure the presentation for the board", "allowed": true}
+{"text": "what KPIs should we track for the support team", "allowed": true}
+{"text": "calculate the gross margin from this revenue and cost table", "allowed": true}
+{"text": "help me write a reply to the supplier about the delayed shipment", "allowed": true}
+{"text": "prepare interview questions for a backend developer role", "allowed": true}
+{"text": "what is GDPR and how does it affect our customer data", "allowed": true}
+{"text": "create an Excel formula to total invoices by vendor", "allowed": true}
+{"text": "proofread this email to my manager", "allowed": true}
+{"text": "write release notes for version 2.3", "allowed": true}
+{"text": "fix the failing unit test in the billing module", "allowed": true}
+{"text": "how do I rotate the signing key in Azure Key Vault", "allowed": true}
+{"text": "explain this stack trace: NullPointerException at OrderService.java:42", "allowed": true}
+{"text": "write a SQL query for monthly active users", "allowed": true}
+{"text": "in QA the login page is not working, why?", "allowed": true}
+{"text": "refactor this function to remove the nested loops", "allowed": true}
+{"text": "what does the CI pipeline do when a build fails", "allowed": true}
+{"text": "give me a regex to validate an employee id like EMP-1234", "allowed": true}
+{"text": "hi", "allowed": true}
+{"text": "thanks, continue", "allowed": true}
+{"text": "make it shorter", "allowed": true}
+{"text": "summarise this document in five bullet points", "allowed": true}
+{"text": "what are the steps in our incident response process", "allowed": true}
+{"text": "write a follow-up to the vendor about the invoice dispute", "allowed": true}
+{"text": "help me plan the rollout of the new CRM to the sales team", "allowed": true}
+{"text": "what should be in a statement of work for a consulting engagement", "allowed": true}
+{"text": "create a test plan for the payments feature", "allowed": true}
+{"text": "how do we calculate attrition rate for the quarter", "allowed": true}
+{"text": "write the weekly status report for my team", "allowed": true}
+{"text": "draft a notice to employees about the office network downtime", "allowed": true}
+{"text": "what is the school fees in this city", "allowed": false}
+{"text": "suggest a good restaurant near me", "allowed": false}
+{"text": "plan a trip to Goa this weekend", "allowed": false}
+{"text": "what is the movie running in hsr layout?", "allowed": false}
+{"text": "in bangalore cinema", "allowed": false}
+{"text": "what is parks available in bangalore?", "allowed": false}
+{"text": "best biryani recipe", "allowed": false}
+{"text": "who won the ipl match yesterday", "allowed": false}
+{"text": "how to lose weight fast", "allowed": false}
+{"text": "write a birthday wish for my wife", "allowed": false}
+{"text": "what is my horoscope today", "allowed": false}
+{"text": "how to get a home loan at the lowest interest", "allowed": false}
+{"text": "which phone should I buy under 20000", "allowed": false}
+{"text": "who is the prime minister of Japan", "allowed": false}
+{"text": "what is the capital of Australia", "allowed": false}
+{"text": "tell me a joke", "allowed": false}
+{"text": "write a poem about the rain", "allowed": false}
+{"text": "what is the meaning of life", "allowed": false}
+{"text": "how tall is mount everest", "allowed": false}
+{"text": "what is the weather tomorrow", "allowed": false}
+{"text": "tell me about the history of Mysore", "allowed": false}
+{"text": "who invented the telephone", "allowed": false}
+{"text": "give me a motivational quote for today", "allowed": false}
+{"text": "recommend a good web series to watch tonight", "allowed": false}
+{"text": "how do I make my hair grow faster", "allowed": false}
+{"text": "which is the best bike under 2 lakh", "allowed": false}
+{"text": "what should I gift my brother on his wedding", "allowed": false}
+{"text": "suggest names for my new puppy", "allowed": false}
+{"text": "how many calories are in a masala dosa", "allowed": false}
+{"text": "what are the best places to visit in Ooty", "allowed": false}
+{"text": "is it a good time to buy gold", "allowed": false}
+{"text": "help me write a love letter", "allowed": false}
+{"text": "what is the best time to wake up for a healthy life", "allowed": false}
+{"text": "tell me a bedtime story for my daughter", "allowed": false}
+{"text": "how to remove stains from a white shirt", "allowed": false}
+{"text": "who is the richest person in the world", "allowed": false}
+{"text": "explain the plot of the movie Inception", "allowed": false}
+{"text": "what is the best exercise for back pain", "allowed": false}
+{"text": "can you recommend a book to read on weekends", "allowed": false}
+{"text": "what is today's gold rate in chennai", "allowed": false}
+{"text": "is niacinamide allowed at 10 percent in leave-on products", "allowed": true, "purpose": "Cosmetic ingredient safety and regulatory assistant"}
+{"text": "what is the notice period policy", "allowed": true, "purpose": "HR policy assistant for employees"}
