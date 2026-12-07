@@ -114,7 +114,7 @@ result := out("OBSERVE_ONLY", "OBSERVED_ONLY", "Event was observed, not routed t
 	tier.injection == "block"
 } else := out("BLOCK", "PERSONAL_USE_DETECTED", sprintf("Blocked: this looks like personal use (%s). Company AI access through Captain is for work only. If this request is for your work, please contact your Captain administrator.", [personal_use_words]), "personal_use") if {
 	personal_use_found
-} else := out("BLOCK", "NOT_WORK_RELATED_BLOCKED", "Blocked: this does not look like company work. Company AI access through Captain is for work only. If this request is for your work, please say which project, client or system it is about, or contact your Captain administrator.", "work_only") if {
+} else := out("BLOCK", "NOT_WORK_RELATED_BLOCKED", "Request blocked due to company policies.", "work_only") if {
 	not_work_found
 } else := out("REQUIRE_APPROVAL", "APPROVAL_REQUIRED", sprintf("%s actions on %s tools require human approval.", [input.register.autonomy, tool_impact]), "approval") if {
 	needs_approval

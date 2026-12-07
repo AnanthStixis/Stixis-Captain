@@ -139,7 +139,7 @@ test_not_work_related_blocked_on_every_tier if {
 		r := decision.result with input as with_findings(base_input(t, "A1"), off_topic)
 		r.decision == "BLOCK"
 		r.reason_code == "NOT_WORK_RELATED_BLOCKED"
-		contains(r.explanation, "company work")
+		contains(r.explanation, "company policies")
 	}
 }
 
