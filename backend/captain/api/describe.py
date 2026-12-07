@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from captain.core.guardrails import reliability
 from captain.core.guardrails.personal_use import TOPIC_LABELS
 from captain.core.models import EventType, ReasonCode
 
@@ -83,6 +84,7 @@ OUTCOMES: dict[str, tuple[str, str]] = {
     "expired": ("Expired", "gray"),
     "scored": ("Scored", "blue"),
     "low_score": ("Low score", "orange"),
+    "flagged": ("Worth a check", "orange"),
     "failed": ("Failed", "red"),
     "erased": ("Erased", "violet"),
 }
@@ -111,6 +113,7 @@ CATEGORIES: dict[str, str] = {
     EventType.ALERT_RAISED: "Alert",
     EventType.EVALUATION_SCORED: "Answer quality",
     EventType.EVALUATION_FAILED: "Answer quality",
+    EventType.ANSWER_FLAGGED: "Answer quality",
     EventType.SUBJECT_ERASED: "Privacy",
     EventType.AIKEY_CHANGED: "Settings change",
     EventType.COMPANY_CHANGED: "Companies",
@@ -496,6 +499,13 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
             f"An answer from {system} got a quality score of {d.get('overall')} out of 1"
             + (", which is below the alert level." if low else "."),
             cat, who, None,
+        )  # fmt: skip
+    if et == EventType.ANSWER_FLAGGED:
+        flags = [f for f in str(d.get("flags") or "").split(",") if f]
+        return _result(
+            "flagged",
+            f"Worth a check: an answer from {system} may be unreliable.",
+            cat, who, "It had " + reliability.describe(flags) + ".",
         )  # fmt: skip
     if et == EventType.EVALUATION_FAILED:
         return _result(

@@ -204,6 +204,7 @@ class EventType(StrEnum):
     APPROVAL_ESCALATED = "approval.escalated"
     EVALUATION_SCORED = "evaluation.scored"
     EVALUATION_FAILED = "evaluation.failed"
+    ANSWER_FLAGGED = "answer.flagged"
     SUBJECT_ERASED = "subject.erased"
     AIKEY_CHANGED = "aikey.changed"
     COMPANY_CHANGED = "company.changed"
