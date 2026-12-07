@@ -52,8 +52,10 @@ REASONS: dict[str, str] = {
     "the text.",
     ReasonCode.PERSONAL_USE_DETECTED: "The request looked like personal use, and company "
     "AI is for work only.",
+    ReasonCode.NOT_WORK_RELATED_BLOCKED: "The request did not look like company work, and "
+    "company AI is for work only.",
     ReasonCode.NON_TECHNICAL_BLOCKED: "The request was not about coding or technology, "
-    "and only technical use is allowed.",
+    "and only technical use was allowed.",
     ReasonCode.APPROVAL_REQUIRED: "This action needs a person's approval first.",
     ReasonCode.CONTENT_TOO_LARGE: "The request was too large.",
     ReasonCode.CONTROL_UNAVAILABLE: "This system's risk level needs a safety check that is "
@@ -253,7 +255,8 @@ def _personal_reason(detected: Any) -> str:
     return "it looked like personal use" + (f" ({topics})" if topics else "")
 
 
-NOT_TECHNICAL_REASON = "it was not about coding or technology"
+NOT_WORK_REASON = "it did not look like company work"
+LEGACY_NOT_TECHNICAL_REASON = "it was not about coding or technology"  # 0.3.0 evidence
 
 
 # Why something was stopped, in a few words, for the Activity table.
@@ -283,7 +286,7 @@ def _entities(detected: Any) -> list[str]:
     for part in str(detected or "").split(","):
         key = part.strip().split(" ")[0]
         entity = key.split(":")[-1]
-        if entity and not key.startswith(("PERSONAL_USE:", "NON_TECHNICAL:")):
+        if entity and not key.startswith(("PERSONAL_USE:", "NOT_WORK_RELATED:", "NON_TECHNICAL:")):
             out.append(entity)
     return out
 
@@ -350,8 +353,10 @@ def _summary(v: dict[str, Any]) -> str | None:
             return f"{thing} is waiting for approval." if thing else "Waiting for approval."
         if reason == ReasonCode.PERSONAL_USE_DETECTED:
             return f"{stopped}: {_personal_reason(d.get('detected'))}."
+        if reason == ReasonCode.NOT_WORK_RELATED_BLOCKED:
+            return f"{stopped}: {NOT_WORK_REASON}."
         if reason == ReasonCode.NON_TECHNICAL_BLOCKED:
-            return f"{stopped}: {NOT_TECHNICAL_REASON}."
+            return f"{stopped}: {LEGACY_NOT_TECHNICAL_REASON}."
         if short := SHORT_REFUSAL.get(str(reason)):
             return f"{stopped}: {short}."
         found = found_label(d.get("detected"))
@@ -443,8 +448,13 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
         if reason == ReasonCode.PERSONAL_USE_DETECTED:
             said = _personal_reason(d.get("detected"))
             extra = f" {said[0].upper()}{said[1:]}."
-        if reason == ReasonCode.NON_TECHNICAL_BLOCKED:
-            extra = f" {NOT_TECHNICAL_REASON[0].upper()}{NOT_TECHNICAL_REASON[1:]}."
+        if reason in (ReasonCode.NOT_WORK_RELATED_BLOCKED, ReasonCode.NON_TECHNICAL_BLOCKED):
+            said = (
+                NOT_WORK_REASON
+                if reason == ReasonCode.NOT_WORK_RELATED_BLOCKED
+                else LEGACY_NOT_TECHNICAL_REASON
+            )
+            extra = f" {said[0].upper()}{said[1:]}."
         return _result(
             "blocked", f"{who} tried to {do}, but Captain stopped it.{extra}", cat, who, why
         )

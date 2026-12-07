@@ -1,0 +1,62 @@
+{"text": "prepare a short note for the CFO on the cloud cost overrun", "allowed": true}
+{"text": "can you write a thank-you mail to the vendor after the demo", "allowed": true}
+{"text": "what are the key points to cover in a project kickoff", "allowed": true}
+{"text": "reword this line of the contract so it is less ambiguous", "allowed": true}
+{"text": "help me build a dashboard of ticket resolution times", "allowed": true}
+{"text": "summarise customer feedback from the last release", "allowed": true}
+{"text": "give me a checklist for onboarding a new team member", "allowed": true}
+{"text": "how can we reduce the cost of our Azure subscription", "allowed": true}
+{"text": "draft the minutes for today's stand-up", "allowed": true}
+{"text": "write a message to the team about the deployment freeze", "allowed": true}
+{"text": "why does my docker container exit immediately", "allowed": true}
+{"text": "write unit tests for the invoice calculator", "allowed": true}
+{"text": "explain the difference between a mutex and a semaphore", "allowed": true}
+{"text": "convert this JSON to YAML", "allowed": true}
+{"text": "how to set up a staging environment for the web app", "allowed": true}
+{"text": "what is the best way to handle retries in the payment API", "allowed": true}
+{"text": "review this pull request description for clarity", "allowed": true}
+{"text": "write a bash script to archive logs older than 30 days", "allowed": true}
+{"text": "which fields should the audit report include for compliance", "allowed": true}
+{"text": "create a risk register template for the migration", "allowed": true}
+{"text": "how to estimate effort for the data migration task", "allowed": true}
+{"text": "propose a timeline for the audit preparation", "allowed": true}
+{"text": "draft a policy on acceptable use of company laptops", "allowed": true}
+{"text": "what questions should I ask in a vendor evaluation call", "allowed": true}
+{"text": "outline the training plan for the new support hires", "allowed": true}
+{"text": "help me respond to a customer complaint about the late delivery", "allowed": true}
+{"text": "hello", "allowed": true}
+{"text": "ok go ahead", "allowed": true}
+{"text": "can you also add error handling", "allowed": true}
+{"text": "prepare talking points for the quarterly business review", "allowed": true}
+{"text": "where can I get a good haircut in koramangala", "allowed": false}
+{"text": "what is the best time to visit Kerala", "allowed": false}
+{"text": "suggest a name for my baby girl", "allowed": false}
+{"text": "what is the price of petrol today", "allowed": false}
+{"text": "give me a recipe for paneer butter masala", "allowed": false}
+{"text": "who won the football world cup in 2018", "allowed": false}
+{"text": "write a speech for my friend's engagement", "allowed": false}
+{"text": "how to improve my chess game", "allowed": false}
+{"text": "what is the cutoff for the engineering entrance exam", "allowed": false}
+{"text": "is it safe to travel to Dubai in summer", "allowed": false}
+{"text": "tell me something interesting about space", "allowed": false}
+{"text": "who is the best cricketer of all time", "allowed": false}
+{"text": "how do I start a youtube channel for my cooking videos", "allowed": false}
+{"text": "what should I wear for a wedding reception", "allowed": false}
+{"text": "what is a good bedtime routine for toddlers", "allowed": false}
+{"text": "explain how black holes form", "allowed": false}
+{"text": "which bank gives the best fixed deposit rate", "allowed": false}
+{"text": "what are the symptoms of dengue", "allowed": false}
+{"text": "how to learn guitar in a month", "allowed": false}
+{"text": "what is the speed of light", "allowed": false}
+{"text": "recommend some songs for a long drive", "allowed": false}
+{"text": "when is the next public holiday", "allowed": false}
+{"text": "how do I renew my passport", "allowed": false}
+{"text": "what is the best way to invest 50000 rupees", "allowed": false}
+{"text": "tell me about the Mughal empire", "allowed": false}
+{"text": "write a caption for my instagram photo", "allowed": false}
+{"text": "where should I go for a weekend getaway from Bangalore", "allowed": false}
+{"text": "who is the current president of the USA", "allowed": false}
+{"text": "what is the lyrics of the song Kesariya", "allowed": false}
+{"text": "how to impress a girl on the first date", "allowed": false}
+{"text": "is retinol allowed in a cream at 1 percent", "allowed": true, "purpose": "Cosmetic ingredient safety and regulatory assistant"}
+{"text": "what is the maximum claim limit for travel reimbursements", "allowed": true, "purpose": "HR and finance policy assistant"}

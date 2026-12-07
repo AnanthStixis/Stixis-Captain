@@ -1,15 +1,11 @@
-"""Technical-only use (ADR-009): only coding and technology requests. The classifier says
-whether a message is technical; OPA decides (policies/captain/decision_test.rego)."""
+"""Is a message technical? One signal for the work-related gate (test_work_gate.py)."""
 
 from __future__ import annotations
 
 import pytest
 
-from captain.api.describe import describe
 from captain.core.guardrails.personal_use import person_words
-from captain.core.guardrails.service import GuardrailService
 from captain.core.guardrails.technical import is_technical
-from captain.core.models import ContentRef, FindingType, RiskTier
 
 
 @pytest.mark.parametrize(
@@ -65,39 +61,10 @@ def test_technical_and_small_talk_are_let_through(text: str) -> None:
         "give me a java coffee recipe",
     ],
 )
-def test_everything_else_is_not(text: str) -> None:
+def test_everything_else_is_not_technical(text: str) -> None:
     assert not is_technical(text)
 
 
 def test_context_added_by_the_tool_does_not_count() -> None:
     wrapped = "<attachments>def get_user(): pass</attachments>\nin bangalore cinema"
     assert not is_technical(person_words(wrapped))
-
-
-def found(text: str, *, check: bool = True) -> list[str]:
-    report = GuardrailService(None).inspect(
-        (ContentRef(text=text, role="user"),), RiskTier.TIER_4, check_personal_use=check
-    )
-    return [f.entity for f in report.findings if f.type is FindingType.NON_TECHNICAL]
-
-
-def test_service_reports_it_only_for_the_persons_own_message() -> None:
-    assert found("in bangalore cinema") == ["NOT_TECHNICAL"]
-    assert found("fix the failing unit test") == []
-    assert found("in bangalore cinema", check=False) == []
-    assert found("<context>in bangalore cinema</context>") == []
-
-
-def test_dashboard_wording() -> None:
-    out = describe(
-        {
-            "event_type": "call.refused",
-            "principal_id": "ravi@corp.example",
-            "model": "gpt-4o",
-            "reason_code": "NON_TECHNICAL_BLOCKED",
-            "details": {"detected": "NON_TECHNICAL:NOT_TECHNICAL x1"},
-        }
-    )
-    assert out["summary"] == ("Stopped: it was not about coding or technology.")
-    assert out["headline"].endswith("It was not about coding or technology.")
-    assert "only technical use" in out["why"]

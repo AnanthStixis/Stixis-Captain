@@ -6,7 +6,7 @@
 | Personal data      | run   | run   | run  | run |
 | Guard model        | run   | run   | run  | off |
 | Personal use       | run   | run   | run  | run |
-| Technical only     | run   | run   | run  | run |
+| Work related       | run   | run   | run  | run |
 
 Detection only: this module reports findings. The OPA policy decides block / mask /
 log from the findings, and `apply_redaction` performs masking when told to.
@@ -30,6 +30,7 @@ from captain.core.guardrails.masking import MaskMap, mask
 from captain.core.guardrails.personal_use import (
     PersonalUseClassifier,
     PersonalUseVerdict,
+    person_message,
     person_turn,
     person_words,
 )
@@ -37,7 +38,7 @@ from captain.core.guardrails.personal_use_model import (
     ClassifierUnavailableError,
     PersonalUseModel,
 )
-from captain.core.guardrails.technical import NOT_TECHNICAL, is_technical
+from captain.core.guardrails.work import NOT_WORK_RELATED, WorkRelatedClassifier
 from captain.core.models import (
     ContentRef,
     FindingType,
@@ -48,6 +49,8 @@ from captain.core.models import (
 GUARD_TIERS = {RiskTier.TIER_1, RiskTier.TIER_2, RiskTier.TIER_3}
 # A keyword score this high is clear enough that the model is not asked.
 KEYWORDS_SETTLE = 0.7
+# A model that rates a message this work-related overrules the keywords' doubt.
+WORK_RESCUE = 0.6
 
 
 @dataclass
@@ -65,10 +68,12 @@ class GuardrailService:
         banned_terms: Sequence[str] = (),
         max_content_chars: int = 400_000,
         personal_model: PersonalUseModel | None = None,
+        work_terms: Sequence[str] = (),
     ) -> None:
         self._guard = guard
         self._personal = PersonalUseClassifier()
         self._personal_model = personal_model
+        self._work = WorkRelatedClassifier(work_terms)
         self._secrets: Detector = SecretDetector()
         self._pii: Detector = pii or RegexPiiDetector()
         self._banned: Detector = BannedTermDetector(banned_terms)
@@ -112,8 +117,8 @@ class GuardrailService:
     def _run_personal_use(
         self, contents: Sequence[ContentRef], purpose: str, report: GuardrailReport
     ) -> None:
-        """Is the message personal, and is it technical? Only the person's latest
-        message is read: see personal_use.person_turn."""
+        """Is the message personal, and is it work? Only the person's latest message is
+        read: see personal_use.person_turn."""
         turn = person_turn(contents)
         if turn is None:
             return
@@ -121,25 +126,42 @@ class GuardrailService:
         found: list[tuple[str, PersonalUseVerdict]] = [
             (self._personal.name, v) for v in self._personal.classify(text, purpose)
         ]
-        words = person_words(text)
-        if words and not is_technical(words):
+        words, wrapped = person_message(text)
+        earlier = any(
+            self._work.clearly(person_words(c.text or ""))
+            for c in contents[: picked[0]]
+            if c.role == "user"
+        )
+        work = (
+            self._work.related(
+                words,
+                purpose,
+                context=wrapped or any(c.role == "tool" for c in contents),
+                earlier_work=earlier,
+                personal_hint=bool(found),
+            )
+            if words
+            else True
+        )
+        settled = any(v.score >= KEYWORDS_SETTLE for _, v in found)
+        if self._personal_model is not None and words and not settled:
+            try:
+                verdict = self._personal_model.classify(words, purpose)
+            except ClassifierUnavailableError:
+                pass  # the keyword result stands
+            else:
+                found.append((self._personal_model.name, verdict))
+                work = work or (verdict.work is not None and verdict.work >= WORK_RESCUE)
+        if not work:
             report.findings.append(
                 GuardrailFinding(
-                    type=FindingType.NON_TECHNICAL,
-                    entity=NOT_TECHNICAL,
-                    detector="classifier:technical",
+                    type=FindingType.NOT_WORK_RELATED,
+                    entity=NOT_WORK_RELATED,
+                    detector=self._work.name,
                     content_index=picked[-1],
                     score=1.0,
                 )
             )
-        settled = any(v.score >= KEYWORDS_SETTLE for _, v in found)
-        if self._personal_model is not None and words and not settled:
-            try:
-                found.append(
-                    (self._personal_model.name, self._personal_model.classify(words, purpose))
-                )
-            except ClassifierUnavailableError:
-                pass  # the keyword result stands
         report.findings += [
             GuardrailFinding(
                 type=FindingType.PERSONAL_USE,

@@ -33,6 +33,8 @@ variables by the client's secret store; they are never in code or config files.
 |                                   |          | keywords only. Never a hosted model              |
 | CAPTAIN_CLASSIFIER_MODEL / _KEY   |          | its model name (required with the URL) / key     |
 | CAPTAIN_CLASSIFIER_TIMEOUT_S      |          | seconds to wait for it, default 3                |
+| CAPTAIN_WORK_TERMS                |          | comma list of the company's own words (products, |
+|                                   |          | projects, clients): count as work (ADR-009)      |
 | CAPTAIN_EVAL_RUBRIC               |          | rubric file (policies/evaluation/rubric.json)    |
 | CAPTAIN_EVAL_SAMPLE_RATE          |          | share of Tier 1-2 calls judged, default 0.05    |
 | CAPTAIN_SECRETS_KEY               |          | AI keys entered on screen: hex:<64 hex> (dev) or |
@@ -128,6 +130,7 @@ class Settings:
     classifier_model: str | None = None
     classifier_key: str | None = None
     classifier_timeout_s: float = 3.0
+    work_terms: tuple[str, ...] = ()  # CAPTAIN_WORK_TERMS: company product/project names
 
 
 def _csv(v: str | None) -> tuple[str, ...]:
@@ -205,6 +208,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         **_eval_settings(env),
         secrets_key=env.get("CAPTAIN_SECRETS_KEY") or None,
         **_classifier_settings(env),
+        work_terms=_csv(env.get("CAPTAIN_WORK_TERMS")),
     )
 
 
@@ -369,6 +373,7 @@ def build_from_settings(s: Settings) -> BuiltCore:
             )
             if s.classifier_url and s.classifier_model
             else None,
+            work_terms=s.work_terms,
             notifiers=tuple(notifiers),
             alert_store=PgAlertStore(engine),
             registry=RegistryService(PgRegistryStore(engine)),

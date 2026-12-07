@@ -91,6 +91,7 @@ class CoreInfra:
     ledger_store: LedgerStore = field(default_factory=InMemoryLedgerStore)
     worm: WormStore = field(default_factory=InMemoryWormStore)
     banned_terms: tuple[str, ...] = ()
+    work_terms: tuple[str, ...] = ()  # the company's own words, counted as work
     workload: WorkloadAuthenticator | None = None
     # Personal-data detector. None = regex + checksums only. For NER use
     # CombinedDetector(RegexPiiDetector(), PresidioDetector(AnalyzerEngine())).
@@ -191,6 +192,7 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
             pii=infra.pii,
             banned_terms=infra.banned_terms,
             personal_model=infra.personal_model,
+            work_terms=infra.work_terms,
         ),
         policy=infra.policy,
         budget=BudgetService(
