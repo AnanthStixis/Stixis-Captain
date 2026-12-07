@@ -163,6 +163,22 @@ class ReasonCode(StrEnum):
     OBSERVED_ONLY = "OBSERVED_ONLY"
 
 
+# Blocks by a guardrail. The person is told only that company policy stopped the request;
+# the detail stays in the evidence for administrators.
+GUARDRAIL_REASONS = frozenset(
+    {
+        ReasonCode.SECRET_DETECTED,
+        ReasonCode.INJECTION_DETECTED,
+        ReasonCode.PERSONAL_USE_DETECTED,
+        ReasonCode.NOT_WORK_RELATED_BLOCKED,
+        ReasonCode.NON_TECHNICAL_BLOCKED,
+    }
+)
+BLOCKED_MESSAGE = (
+    "This request is blocked due to company policy. Please contact your administrator."
+)
+
+
 class EventType(StrEnum):
     """Evidence ledger event types (CTO review, Problem 4 schema)."""
 

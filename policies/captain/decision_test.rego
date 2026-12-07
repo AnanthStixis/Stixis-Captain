@@ -101,8 +101,7 @@ test_personal_use_blocked_on_every_tier if {
 		r := decision.result with input as with_findings(base_input(t, "A1"), personal(0.7))
 		r.decision == "BLOCK"
 		r.reason_code == "PERSONAL_USE_DETECTED"
-		contains(r.explanation, "school, college or children's studies")
-		contains(r.explanation, "for work only")
+		contains(r.explanation, "company policies")
 	}
 }
 
@@ -113,7 +112,7 @@ test_personal_use_below_threshold_allowed if {
 test_personal_use_unknown_topic_still_blocks if {
 	fs := [{"type": "PERSONAL_USE", "entity": "SOMETHING_NEW", "score": 0.9}]
 	r := decision.result with input as with_findings(base_input("TIER_3", "A1"), fs)
-	contains(r.explanation, "a personal topic")
+	contains(r.explanation, "company policies")
 }
 
 test_personal_use_can_be_set_to_log if {

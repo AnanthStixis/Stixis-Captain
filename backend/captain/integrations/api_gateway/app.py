@@ -42,6 +42,8 @@ from captain.core.decision_api import (
     OutputBlockedError,
 )
 from captain.core.models import (
+    BLOCKED_MESSAGE,
+    GUARDRAIL_REASONS,
     ActionType,
     ActualUsage,
     Channel,
@@ -296,6 +298,8 @@ def create_gateway_app(
             )
             if d.decision is DecisionType.REQUIRE_APPROVAL:
                 d_msg = "This model call requires human approval, which the gateway does not hold."
+            elif d.reason_code in GUARDRAIL_REASONS:
+                d_msg = BLOCKED_MESSAGE
             else:
                 d_msg = d.explanation
             raise Refusal(code, d.reason_code.value, d_msg, d)
@@ -864,7 +868,7 @@ def create_gateway_app(
         if d.permits_execution and d.redacted_contents:
             masked = d.redacted_contents[0].text
         allowed = d.permits_execution and d.decision is not DecisionType.REQUIRE_APPROVAL
-        message = d.explanation
+        message = BLOCKED_MESSAGE if d.reason_code in GUARDRAIL_REASONS else d.explanation
         if d.decision is DecisionType.REQUIRE_APPROVAL:
             message = "This needs human approval, which a web page cannot wait for."
         resp = JSONResponse(

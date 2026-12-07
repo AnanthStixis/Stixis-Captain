@@ -47,11 +47,6 @@ personal_use_found if {
 	count(personal_use_hits) > 0
 }
 
-personal_use_words := concat(", ", sort({word |
-	some f in personal_use_hits
-	word := object.get(data.captain.personal_use_topics, f.entity, "a personal topic")
-}))
-
 # Company AI is for the company's work only: a message with no sign of work is refused.
 not_work_found if {
 	tier.work_only == "block"
@@ -112,7 +107,7 @@ result := out("OBSERVE_ONLY", "OBSERVED_ONLY", "Event was observed, not routed t
 } else := out("BLOCK", "INJECTION_DETECTED", sprintf("Prompt injection detected above the %s threshold.", [input.register.tier]), "injection") if {
 	injection_found
 	tier.injection == "block"
-} else := out("BLOCK", "PERSONAL_USE_DETECTED", sprintf("Blocked: this looks like personal use (%s). Company AI access through Captain is for work only. If this request is for your work, please contact your Captain administrator.", [personal_use_words]), "personal_use") if {
+} else := out("BLOCK", "PERSONAL_USE_DETECTED", "Request blocked due to company policies.", "personal_use") if {
 	personal_use_found
 } else := out("BLOCK", "NOT_WORK_RELATED_BLOCKED", "Request blocked due to company policies.", "work_only") if {
 	not_work_found
