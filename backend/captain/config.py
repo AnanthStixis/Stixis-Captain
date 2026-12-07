@@ -71,6 +71,7 @@ from captain.db.bus import PostgresBus
 from captain.db.registry_store import PgRegistryStore
 from captain.db.scrub import PgScrubber
 from captain.db.stores import (
+    PgAddressStore,
     PgAlertStore,
     PgApprovalStore,
     PgBudgetCatalog,
@@ -371,6 +372,7 @@ def build_from_settings(s: Settings) -> BuiltCore:
             else None,
             notifiers=tuple(notifiers),
             alert_store=PgAlertStore(engine),
+            address_store=PgAddressStore(engine),
             registry=RegistryService(PgRegistryStore(engine)),
             require_budget=s.require_budget,
             prices=load_price_catalog(engine),

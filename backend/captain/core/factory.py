@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from captain.core.addresses import AddressStore, AddressWatch, InMemoryAddressStore
 from captain.core.alerts import (
     Alert,
     AlertService,
@@ -112,6 +113,7 @@ class CoreInfra:
     # in-memory scrubber, which only works over the in-memory stores.
     scrubber: Scrubber | None = None
     alert_store: AlertStore = field(default_factory=InMemoryAlertStore)
+    address_store: AddressStore = field(default_factory=InMemoryAddressStore)
     notifiers: tuple[Notifier, ...] = (LogNotifier(),)
     alert_recipients: RecipientResolver = lambda a: ()
 
@@ -213,6 +215,7 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
         )
         if infra.judge is not None and infra.rubric is not None
         else None,
+        addresses=AddressWatch(infra.address_store, infra.pepper, svc.raise_alert),
     )  # fmt: skip
     scrubber = infra.scrubber
     if scrubber is None and pseudo is not None:

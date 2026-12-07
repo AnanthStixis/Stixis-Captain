@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, insert, select, update
+from sqlalchemy import Boolean, and_, delete, func, insert, literal_column, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Engine
 
@@ -871,6 +871,37 @@ class PgAlertStore:
             )
 
 
+class PgAddressStore:
+    """Networks a key has been used from (hashed). `record` is atomic across instances: only
+    the INSERT that creates the row reports "first time", so one alert per key and network."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._e = engine
+
+    def record(self, key_id: str, network_hash: str, now: datetime) -> tuple[bool, int]:
+        t = s.key_addresses
+        # `xmax = 0` is true only for a row this statement just created, so a conflict (the
+        # network was already known) reports False. One statement, no read-then-write race.
+        stmt = (
+            pg_insert(t)
+            .values(key_id=key_id, network_hash=network_hash, first_seen=now, last_seen=now)
+            .on_conflict_do_update(
+                index_elements=[t.c.key_id, t.c.network_hash], set_={"last_seen": now}
+            )
+            .returning(literal_column("(xmax = 0)", Boolean).label("inserted"))
+        )
+        with self._e.begin() as c:
+            inserted = bool(c.execute(stmt).scalar_one())
+            known = c.execute(
+                select(func.count()).select_from(t).where(t.c.key_id == key_id)
+            ).scalar_one()
+        return inserted, int(known)
+
+    def prune_before(self, before: datetime) -> int:
+        with self._e.begin() as c:
+            return c.execute(
+                delete(s.key_addresses).where(s.key_addresses.c.last_seen < before)
+            ).rowcount
 class PgSubjectStore:
     """Erasure keys (ADR-005). `get_or_create` is race-safe: two writers creating the same
     subject at once both end up with the one row that won.

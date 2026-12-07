@@ -32,7 +32,15 @@ def test_tick_runs_all_jobs_and_drains_outbox() -> None:
     for _ in range(3):
         h.core.decide(model_call(ctx))
     ran = w.tick(now=0)
-    assert ran == ["ledger", "ledger_lag", "anchor", "sweep", "escalation", "alert_retry"]
+    assert ran == [
+        "ledger",
+        "ledger_lag",
+        "anchor",
+        "sweep",
+        "escalation",
+        "alert_retry",
+        "key_networks",
+    ]
     store = h.built.infra.ledger_store
     assert isinstance(store, InMemoryLedgerStore)
     assert not store.outbox and len(store.rows) == 3 and all(e.anchor_id for e in store.rows)

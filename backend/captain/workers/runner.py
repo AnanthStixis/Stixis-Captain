@@ -115,6 +115,17 @@ class CoreWorker:
             *(
                 [
                     Job(
+                        "key_networks",
+                        c.ip_key_prune_every_s,
+                        partial(core.addresses.prune, c.ip_key_keep_days),
+                    )
+                ]
+                if core.addresses is not None
+                else []
+            ),
+            *(
+                [
+                    Job(
                         "ip_keys",
                         c.ip_key_prune_every_s,
                         partial(pz.prune_ip_days, c.ip_key_keep_days),

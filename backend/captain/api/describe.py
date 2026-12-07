@@ -629,6 +629,12 @@ ALERTS: dict[str, tuple[str, str]] = {
         "The quality judge scored an answer below the alert level. Review the AI system's "
         "recent use on Agents & systems.",
     ),
+    "key.new_address": (
+        "A key was used from a new network",
+        "A Captain key that normally works from one network just appeared on another. Ask the "
+        "key's owner if this is expected (working from home, a new office). If not, revoke the "
+        "key on Captain keys and issue a new one.",
+    ),
     "ledger.lag": (
         "Evidence recording is delayed",
         "The background worker is falling behind. Ask your platform team to check it.",

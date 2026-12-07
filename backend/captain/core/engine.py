@@ -80,6 +80,7 @@ from captain.core.risk import RiskAssessment, ToolFacts, assess
 from captain.core.usage.normalize import normalize
 
 if TYPE_CHECKING:
+    from captain.core.addresses import AddressWatch
     from captain.core.evaluation.service import EvaluationService
 from captain.core.usage.pricing import (
     ModelPrice,
@@ -118,6 +119,7 @@ class CoreModules:
     registry: RegistryService | None = None
     prices: PriceCatalog | None = None
     evaluation: EvaluationService | None = None  # live evaluation (ADR-005); None = off
+    addresses: AddressWatch | None = None  # new-network alert for keys; None = off
 
 
 def summarize_findings(findings: tuple[GuardrailFinding, ...]) -> str | None:
@@ -396,6 +398,8 @@ class CaptainCore:
         try:
             if credential.kind == "virtual_key":
                 key = self.m.identity.authenticate(credential.secret, hints.client_ip)
+                if self.m.addresses is not None:
+                  self.m.addresses.observe(key, hints.client_ip)  # never raises
             elif credential.kind == "workload_oidc" and self.m.workload is not None:
                 key = self.m.workload.authenticate(credential.secret)
             else:
