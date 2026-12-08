@@ -1,0 +1,152 @@
+"""Read side for vendor-reported usage: newest revision per day, then day/week/month totals.
+
+Used by the Usage page query. Pure functions, no database.
+
+- A vendor may revise a day after Captain imported it. The ledger keeps every sealed
+  revision (they are never edited), so reading takes only the newest revision of each
+  `logical_key` and never adds revisions together.
+- Weeks start on Monday; days are UTC days, as the vendor reports them.
+- A total is None ("Not Available") when no contributing row reported it. It is never 0
+  for a missing figure. `partial` is True when some, not all, contributing rows lacked it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Any, Literal
+
+Period = Literal["day", "week", "month"]
+GroupBy = Literal["none", "employee", "model", "employee_model"]
+
+
+@dataclass(frozen=True, slots=True)
+class VendorDay:
+    logical_key: str
+    day: date
+    principal: str | None
+    model: str | None
+    refreshed_at: str  # vendor watermark of this revision (ISO, sorts as text)
+    tokens_reported: bool
+    cost_reported: bool
+    # None = the vendor did not report tokens for this row (never 0). input_tokens already
+    # includes cache creation (5m + 1h); cache_creation_tokens says how much of it that is.
+    input_tokens: int | None
+    output_tokens: int | None
+    cache_read_tokens: int | None
+    cache_creation_tokens: int | None
+    total_tokens: int | None  # the vendor's own total
+    cost_micro: int | None
+
+
+def from_event(
+    principal: str | None, model: str | None, details: Mapping[str, Any]
+) -> VendorDay | None:
+    """Build a row from a ledger event's details; None if it is not a Claude Enterprise record."""
+    if details.get("v_source") != "claude_enterprise_analytics" or not details.get("v_logical_key"):
+        return None
+    tr, cr = bool(details.get("v_tokens_reported")), bool(details.get("v_cost_reported"))
+
+    def n(k: str) -> int | None:
+        v = details.get(k)
+        return int(v) if tr and v is not None else None
+
+    def add(*ks: str) -> int | None:
+        parts = [n(k) for k in ks]
+        return None if all(p is None for p in parts) else sum(p or 0 for p in parts)
+
+    return VendorDay(
+        logical_key=str(details["v_logical_key"]),
+        day=date.fromisoformat(str(details["period"])),
+        principal=principal,
+        model=model,
+        refreshed_at=str(details.get("v_data_refreshed_at") or ""),
+        tokens_reported=tr,
+        cost_reported=cr,
+        input_tokens=add(
+            "v_uncached_input_tokens", "v_cache_creation_5m_tokens", "v_cache_creation_1h_tokens"
+        ),
+        output_tokens=n("v_output_tokens"),
+        cache_read_tokens=n("v_cache_read_tokens"),
+        cache_creation_tokens=add("v_cache_creation_5m_tokens", "v_cache_creation_1h_tokens"),
+        total_tokens=(
+            int(details["v_total_tokens"])
+            if tr and details.get("v_total_tokens") is not None
+            else None
+        ),
+        cost_micro=(
+            int(details["v_cost_micro"]) if cr and details.get("v_cost_micro") is not None else None
+        ),
+    )
+
+
+def latest_revisions(rows: Iterable[VendorDay]) -> list[VendorDay]:
+    """Keep the newest revision of each logical key. Revisions are never summed."""
+    best: dict[str, VendorDay] = {}
+    for r in rows:
+        cur = best.get(r.logical_key)
+        if cur is None or r.refreshed_at >= cur.refreshed_at:
+            best[r.logical_key] = r
+    return list(best.values())
+
+
+def period_start(d: date, period: Period) -> date:
+    if period == "day":
+        return d
+    if period == "week":
+        return d - timedelta(days=d.weekday())  # Monday
+    return d.replace(day=1)
+
+
+_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens")
+
+
+@dataclass(slots=True)
+class Totals:
+    total_tokens: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cache_creation_tokens: int | None = None
+    cost_micro: int | None = None
+    partial_tokens: bool = False
+    partial_cost: bool = False
+    rows: int = 0
+
+
+def rollup(
+    rows: Iterable[VendorDay], period: Period = "day", by: GroupBy = "none"
+) -> dict[tuple[date, Any], Totals]:
+    """(period start, group) -> totals, over the newest revision of each day only.
+
+    The group is the employee, the model, nothing, or an (employee, model) pair."""
+    out: dict[tuple[date, Any], Totals] = {}
+    for r in latest_revisions(rows):
+        group: Any = (
+            r.principal
+            if by == "employee"
+            else r.model
+            if by == "model"
+            else (r.principal, r.model)
+            if by == "employee_model"
+            else None
+        )
+        t = out.setdefault((period_start(r.day, period), group), Totals())
+        t.rows += 1
+        if r.total_tokens is not None:
+            t.total_tokens = (t.total_tokens or 0) + r.total_tokens
+        else:
+            t.partial_tokens = True
+        for f in _FIELDS:
+            v = getattr(r, f)
+            if v is not None:
+                setattr(t, f, (getattr(t, f) or 0) + v)
+        if r.cost_micro is not None:
+            t.cost_micro = (t.cost_micro or 0) + r.cost_micro
+        else:
+            t.partial_cost = True
+    for t in out.values():  # partial only means something when something was reported
+        t.partial_tokens = t.partial_tokens and t.total_tokens is not None
+        t.partial_cost = t.partial_cost and t.cost_micro is not None
+    return out

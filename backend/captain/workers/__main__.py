@@ -32,6 +32,10 @@ class StateDone:
     def mark(self, key: str, info: dict[str, Any]) -> None:
         self._s.put("import_done", key, OWNER, info)
 
+    def get(self, key: str) -> dict[str, Any] | None:
+        v = self._s.get("import_done", key, OWNER)
+        return v if isinstance(v, dict) else None
+
 
 def build_worker() -> CoreWorker:
     built, settings = build_from_env()

@@ -16,7 +16,8 @@ Configuration (environment), parsed by `jobs_from_env`:
 
     CAPTAIN_IMPORTS='[{"source": "claude-code", "every_hours": 6, "lookback_days": 3},
                       {"source": "copilot", "org": "acme"}]'
-    ANTHROPIC_ADMIN_KEY / GITHUB_TOKEN      credentials, never inside CAPTAIN_IMPORTS
+    ANTHROPIC_ADMIN_KEY / ANTHROPIC_ANALYTICS_KEY / GITHUB_TOKEN
+                                            credentials, never inside CAPTAIN_IMPORTS
     CAPTAIN_ACTOR_MAP_FILE                  JSON: vendor identity -> Captain principal id
 """
 
@@ -37,6 +38,7 @@ from captain.integrations.telemetry.base import (
     RecordSource,
     import_records,
 )
+from captain.integrations.telemetry.claude_analytics import ClaudeEnterpriseAnalytics
 from captain.integrations.telemetry.claude_code import ClaudeCodeAnalytics
 from captain.integrations.telemetry.copilot import CopilotUsers
 
@@ -48,6 +50,7 @@ class DoneStore(Protocol):
 
     def is_done(self, key: str) -> bool: ...
     def mark(self, key: str, info: dict[str, Any]) -> None: ...
+    def get(self, key: str) -> dict[str, Any] | None: ...
 
 
 class InMemoryDone:
@@ -59,6 +62,9 @@ class InMemoryDone:
 
     def mark(self, key: str, info: dict[str, Any]) -> None:
         self.items[key] = info
+
+    def get(self, key: str) -> dict[str, Any] | None:
+        return self.items.get(key)
 
 
 # (kind, title, details) -> raise an operator alert
@@ -87,6 +93,7 @@ class ScheduledImport:
         lookback_days: int = 3,
         settle_hours: float = 3,
         alert_after: int = 3,
+        refresh_days: int = 0,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.name, self.every_s = name, every_s
@@ -94,6 +101,7 @@ class ScheduledImport:
         self._done, self._notify = done, notify
         self._lookback, self._settle = lookback_days, settle_hours
         self._alert_after, self._clock = alert_after, clock
+        self._refresh = max(0, refresh_days)
         self._streak = 0
         self.last: RunSummary | None = None
 
@@ -106,7 +114,9 @@ class ScheduledImport:
         days = [end - timedelta(days=i) for i in range(self._lookback - 1, -1, -1)]
         for day in days:
             key = f"{self._src.vendor}|{self.name}|{day.isoformat()}"
-            if self._done.is_done(key):
+            # days inside the refresh window are fetched again: vendors revise recent days
+            settled = (end - day).days >= self._refresh
+            if settled and self._done.is_done(key):
                 out.days_skipped += 1
                 continue
             try:
@@ -178,6 +188,9 @@ def jobs_from_env(
             if not isinstance(item, dict):
                 raise ValueError("each entry must be an object")
             source, name = _source(item, env)
+            bind = getattr(source, "bind_revisions", None)
+            if callable(bind):  # lets a source remember what it last sealed
+                bind(done)
             jobs.append(
                 ScheduledImport(
                     name,
@@ -189,6 +202,9 @@ def jobs_from_env(
                     every_s=float(item.get("every_hours", 6)) * 3600,
                     lookback_days=int(item.get("lookback_days", 3)),
                     settle_hours=float(item.get("settle_hours", 3)),
+                    refresh_days=int(
+                        item.get("refresh_days", getattr(source, "default_refresh_days", 0))
+                    ),
                     clock=clock,
                 )  # fmt: skip
             )
@@ -205,9 +221,15 @@ def _source(item: dict[str, Any], env: Mapping[str, str]) -> tuple[RecordSource,
             raise ValueError("claude-code needs ANTHROPIC_ADMIN_KEY in the environment")
         kwargs = {"base_url": item["base_url"]} if "base_url" in item else {}
         return ClaudeCodeAnalytics(key, **kwargs), "claude-code"
+    if kind == "claude-enterprise":
+        key = env.get("ANTHROPIC_ANALYTICS_KEY")
+        if not key:
+            raise ValueError("claude-enterprise needs ANTHROPIC_ANALYTICS_KEY in the environment")
+        kwargs = {"base_url": item["base_url"]} if "base_url" in item else {}
+        return ClaudeEnterpriseAnalytics(key, **kwargs), "claude-enterprise"
     if kind == "copilot":
         token, org = env.get("GITHUB_TOKEN"), item.get("org")
         if not token or not org:
             raise ValueError("copilot needs GITHUB_TOKEN in the environment and an 'org'")
         return CopilotUsers(str(org), token), f"copilot:{org}"
-    raise ValueError(f"unknown source {kind!r} (use claude-code or copilot)")
+    raise ValueError(f"unknown source {kind!r} (use claude-code, claude-enterprise or copilot)")
