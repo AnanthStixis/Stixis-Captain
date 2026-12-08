@@ -143,6 +143,8 @@ export interface Overview {
   spend_micros: number;
   estimated_spend_micros: number;
   tokens: { input: number; output: number };
+  // Browser extension usage: recorded prompt counts, apart from spend and tokens above.
+  browser: BrowserUsageStats;
   latency_ms: { p50: number | null; p95: number | null };
   spend_by_model: Record<string, number>;
   daily: { day: string; calls: number; refused: number; spend_micros: number }[];
@@ -165,6 +167,80 @@ export interface UsageBreakdown {
     cost_micros: number;
     estimated_cost_micros: number;
     share_pct: number;
+  }[];
+  // Browser extension usage for the same grouping. Recorded counts, kept beside the governed
+  // rows and never added to cost, share or totals. Prompt counts exist for people only.
+  browser_items: BrowserBreakdownRow[];
+}
+
+// Browser-extension usage, per employee. Every figure is a count Captain recorded. There are
+// no token or cost figures: only the AI vendor's own usage report has them.
+export interface BrowserUsageStats {
+  prompts: number;
+  allowed: number;
+  blocked: number;
+  submitted: number;
+  first_used: string | null;
+  last_used: string | null;
+}
+
+export type BrowserBreakdownRow = Omit<BrowserUsageStats, "prompts" | "allowed" | "blocked"> &
+  Partial<Pick<BrowserUsageStats, "prompts" | "allowed" | "blocked">> & { key: string };
+
+// One row per (group, platform). Every figure is a count Captain recorded.
+export interface BrowserDetailRow {
+  key: string | null; // null = not attributed
+  platform: string;
+  module: "browser";
+  prompts: number;
+  allowed: number;
+  blocked: number;
+  submitted: number;
+}
+export interface BrowserDetail {
+  module: "browser_detail";
+  period_days: number;
+  basis: string;
+  truncated: boolean;
+  items: BrowserDetailRow[];
+}
+export type BrowserUsagePlatform = BrowserUsageStats & { platform: string };
+export type BrowserUsageDay = BrowserUsageStats & { date: string; platforms: BrowserUsagePlatform[] };
+export type BrowserUsageEmployee = BrowserUsageStats & {
+  principal_id: string;
+  display_name: string;
+  platforms: BrowserUsagePlatform[];
+  daily: BrowserUsageDay[];
+};
+
+export interface BrowserUsage {
+  module: "browser";
+  period_days: number;
+  day_offset_minutes: number;
+  basis: string;
+  employees: BrowserUsageEmployee[];
+}
+
+/** Vendor-reported tokens and cost (Claude Enterprise). Actual figures from the vendor:
+ * null means the vendor did not report it, shown as "Not Available", never 0. */
+export interface VendorUsage {
+  module: "vendor";
+  source: string;
+  period_days: number;
+  period: "day" | "week" | "month";
+  group: "employee" | "model";
+  week_starts_on: "monday";
+  timezone: "UTC";
+  data_refreshed_at: string | null;
+  truncated: boolean;
+  items: {
+    period_start: string;
+    key: string | null;
+    total_tokens: number | null;
+    cost_micros: number | null;
+    tokens_partial: boolean;
+    cost_partial: boolean;
+    rows: number;
   }[];
 }
 

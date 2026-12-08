@@ -160,6 +160,9 @@ class ReasonCode(StrEnum):
     CONTROL_UNAVAILABLE = "CONTROL_UNAVAILABLE"  # fail-closed path
     CONTROL_UNAVAILABLE_FAIL_OPEN = "CONTROL_UNAVAILABLE_FAIL_OPEN"
     OBSERVED_ONLY = "OBSERVED_ONLY"
+    # Purpose governance (company AI access is for work): see captain.core.purpose
+    PURPOSE_PERSONAL_USE = "PURPOSE_PERSONAL_USE"  # clearly personal: blocked
+    PURPOSE_UNCLEAR = "PURPOSE_UNCLEAR"  # not clearly work, and this tier does not let it pass
 
 
 class EventType(StrEnum):
@@ -268,10 +271,14 @@ class ContentRef(_Frozen):
     text: str | None = Field(default=None, repr=False)
     content_hmac: str | None = None
     trusted: bool = True  # False for retrieved docs, tool results, web pages
+    trusted: bool = True  # False for retrieved docs, tool results, web pages
     # Who wrote it, when the channel knows: the personal-use check reads only the person's
     # latest message (role "user"), never system prompts, replies or tool results.
     role: str | None = Field(default=None, pattern="^(system|user|assistant|tool)$")
-
+    # The person's own prompt (not a system prompt, tool argument or retrieved text). The
+    # purpose check classifies only content an adapter marks this way, on any channel.
+    is_prompt: bool = False
+    
     @model_validator(mode="after")
     def _one_of(self) -> ContentRef:
         if self.text is None and self.content_hmac is None:
@@ -289,6 +296,9 @@ class GovernanceRequest(_Frozen):
     coverage: CoverageClass = CoverageClass.GOVERNED
     model: str | None = None
     tool: str | None = None
+    # The AI product behind a channel that has no model of its own (web chat): "chatgpt",
+    # "claude", "gemini". Recorded on the decision event so reports can group by it.
+    platform: str | None = Field(default=None, max_length=64)
     tool_arguments: dict[str, object] | None = None
     contents: tuple[ContentRef, ...] = ()
     max_output_tokens: int | None = Field(default=None, gt=0)
@@ -326,6 +336,33 @@ class GuardrailFinding(_Frozen):
     score: float = Field(ge=0.0, le=1.0, default=1.0)
 
 
+class PurposeLabel(StrEnum):
+    WORK = "WORK"
+    PERSONAL = "PERSONAL"
+    UNCLEAR = "UNCLEAR"
+
+
+class PurposeAssessment(_Frozen):
+    """One classifier's view of one text. `signals` are reason codes (categories such as
+    PERSONAL:TRAVEL_LEISURE or PURPOSE_TERM_MATCH), never the matched words. Policy and
+    clients read only this shape."""
+
+    label: PurposeLabel
+    confidence: float = Field(ge=0.0, le=1.0)
+    signals: tuple[str, ...] = ()
+    classifier: str  # e.g. rules
+    version: str  # e.g. rules-1
+
+
+class PurposeEvidence(_Frozen):
+    """What the purpose check saw for one decision: the person's prompt, judged on its own."""
+
+    prompt: PurposeAssessment
+    # Set by the engine from the policy result: the mode in force and what enforcement would do.
+    mode: str = ""
+    would_decide: str = ""
+
+
 class Limits(_Frozen):
     max_output_tokens: int | None = None
     streaming_mode: str | None = None  # buffer | chunk | passthrough_async_check | passthrough
@@ -356,6 +393,7 @@ class Decision(_Frozen):
     risk_score: int | None = Field(default=None, ge=0, le=100)
     risk_factors: tuple[str, ...] = ()
     budget_scopes: tuple[str, ...] = ()  # e.g. ("org:o1", "team:t1", "key:k1"); set by Core
+    purpose: PurposeEvidence | None = None  # set only when the purpose check ran
     decided_at: datetime = Field(default_factory=_now)
 
     @property

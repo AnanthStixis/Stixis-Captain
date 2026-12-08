@@ -59,6 +59,61 @@ non_technical_found if {
 	f.type == "NON_TECHNICAL"
 }
 
+
+# ---- Purpose governance (browser channel). The classifier only reports a label and a
+# confidence; every threshold below lives in data.json, so tuning needs no code change.
+# The purpose check applies to browser submits that came with a classifier verdict.
+purpose_active if {
+	input.purpose
+	input.principal.type in tier.purpose.applies_to[input.request.channel]
+}
+
+# Mode "log" (the default): the verdict is judged and recorded, but changes no decision, so
+# thresholds can be measured on real traffic first. Mode "enforce" makes it binding.
+purpose_enforced if {
+	purpose_active
+	tier.purpose.mode == "enforce"
+}
+
+# Clearly personal: blocked.
+purpose_personal if {
+	purpose_active
+	input.purpose.prompt.label == "PERSONAL"
+	input.purpose.prompt.confidence >= tier.purpose.block_min
+}
+
+purpose_prompt_work if {
+	input.purpose.prompt.label == "WORK"
+	input.purpose.prompt.confidence >= tier.purpose.allow_min
+}
+
+# Not clearly work and not clearly personal: unclear, too weak to trust, or the classifier
+# failed. `unclear` in data.json is what this tier does with it, the same fail mode as every
+# other control: "block" for Tier 1-2 (what cannot be confirmed does not pass), "allow" for
+# Tier 3-4 (it passes and the evidence records it).
+purpose_doubtful if {
+	purpose_active
+	not purpose_prompt_work
+	not purpose_personal
+}
+
+purpose_unclear_blocked if {
+	purpose_doubtful
+	tier.purpose.unclear == "block"
+}
+
+# What enforcement WOULD do, whatever the mode. Recorded in log mode so false blocks and
+# bypasses can be measured before anything is enforced.
+default purpose_shadow := ""
+
+purpose_shadow := "BLOCK" if {
+	purpose_active
+	purpose_personal
+} else := "BLOCK" if {
+	purpose_unclear_blocked
+} else := "ALLOW" if purpose_active
+
+
 needs_approval if {
 	input.request.action == "TOOL_CALL"
 	input.register.autonomy in tier.approval_autonomy
@@ -96,7 +151,13 @@ out(decision, code, msg, rule) := {
 	"policy_bundle": bundle.name,
 	"policy_version": bundle.version,
 	"limits": limits,
+	"purpose_shadow": purpose_shadow,
+	"purpose_mode": purpose_mode,
 }
+
+default purpose_mode := ""
+
+purpose_mode := tier.purpose.mode if purpose_active
 
 result := out("OBSERVE_ONLY", "OBSERVED_ONLY", "Event was observed, not routed through Captain; no pre-enforcement was possible.", "coverage") if {
 	input.request.coverage != "GOVERNED"
@@ -112,10 +173,19 @@ result := out("OBSERVE_ONLY", "OBSERVED_ONLY", "Event was observed, not routed t
 } else := out("BLOCK", "INJECTION_DETECTED", sprintf("Prompt injection detected above the %s threshold.", [input.register.tier]), "injection") if {
 	injection_found
 	tier.injection == "block"
+
 } else := out("BLOCK", "PERSONAL_USE_DETECTED", sprintf("Blocked: this looks like personal use (%s). Company AI access through Captain is for work only. If this request is for your work, please contact your Captain administrator.", [personal_use_words]), "personal_use") if {
 	personal_use_found
 } else := out("BLOCK", "NON_TECHNICAL_BLOCKED", "Blocked: only coding, programming and technical requests are allowed through Captain. If this request is technical, please say what code, system or tool it is about.", "non_technical") if {
 	non_technical_found
+
+} else := out("BLOCK", "PURPOSE_PERSONAL_USE", "This looks like personal use. Company AI access is for work only.", "purpose_personal") if {
+	purpose_enforced
+	purpose_personal
+} else := out("BLOCK", "PURPOSE_UNCLEAR", "It is not clear this is company work, so it was not sent.", "purpose_unclear") if {
+	purpose_enforced
+	purpose_unclear_blocked
+
 } else := out("REQUIRE_APPROVAL", "APPROVAL_REQUIRED", sprintf("%s actions on %s tools require human approval.", [input.register.autonomy, tool_impact]), "approval") if {
 	needs_approval
 } else := out("ALLOW_WITH_REDACTION", "PII_REDACTED", "Personal data will be masked before the request leaves Captain.", "pii_mask") if {
@@ -124,3 +194,4 @@ result := out("OBSERVE_ONLY", "OBSERVED_ONLY", "Event was observed, not routed t
 } else := out("ALLOW_WITH_LIMITS", "ALLOWED", sprintf("Allowed; output capped at %d tokens for %s.", [tier.max_output_tokens, input.register.tier]), "output_cap") if {
 	output_capped
 } else := out("ALLOW", "ALLOWED", "All policy checks passed.", "allow")
+

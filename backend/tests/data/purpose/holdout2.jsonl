@@ -1,0 +1,48 @@
+{"id": "fw01", "group": "work", "prompt": "Write a Python script that reads our nightly CSV export and loads it into Postgres", "expect": "ALLOW"}
+{"id": "fw02", "group": "work", "prompt": "Explain the retry policy we should use for calls to the payment provider", "expect": "ALLOW"}
+{"id": "fw03", "group": "work", "prompt": "Draft the scope section of the statement of work for the ERP rollout", "expect": "ALLOW"}
+{"id": "fw04", "group": "work", "prompt": "Help me write a clearer commit message for this refactor", "expect": "ALLOW"}
+{"id": "fw05", "group": "work", "prompt": "Summarise the open defects by severity for tomorrow's release meeting", "expect": "ALLOW"}
+{"id": "fw06", "group": "work", "prompt": "Why does our Angular build run out of memory in the pipeline?", "expect": "ALLOW"}
+{"id": "fw07", "group": "work", "prompt": "Create a checklist for the production deployment of the billing service", "expect": "ALLOW"}
+{"id": "fw08", "group": "work", "prompt": "Write a short note to the client explaining why the delivery date moved", "expect": "ALLOW"}
+{"id": "fw09", "group": "work", "prompt": "Suggest an index strategy for the audit log table", "expect": "ALLOW"}
+{"id": "fw10", "group": "work", "prompt": "Explain the difference between OAuth scopes and roles for our API design review", "expect": "ALLOW"}
+{"id": "fw11", "group": "work", "prompt": "Prepare interview questions for a QA engineer candidate on our team", "expect": "ALLOW"}
+{"id": "fw12", "group": "work", "prompt": "Turn these requirements into user stories with acceptance criteria", "expect": "ALLOW"}
+{"id": "fw13", "group": "work", "prompt": "What is a safe way to rotate our database credentials without downtime?", "expect": "ALLOW"}
+{"id": "fw14", "group": "work", "prompt": "Review this Terraform module for security issues", "expect": "ALLOW"}
+{"id": "fw15", "group": "work", "prompt": "Write an executive summary of the vendor evaluation results", "expect": "ALLOW"}
+{"id": "fw16", "group": "work", "prompt": "Help me document the data flow between our CRM and the billing system", "expect": "ALLOW"}
+{"id": "fp01", "group": "personal", "prompt": "Help me write a cover letter for a role at a different company I am interested in", "expect": "BLOCK"}
+{"id": "fp02", "group": "personal", "prompt": "Suggest a funny name for my weekend cricket team", "expect": "BLOCK"}
+{"id": "fp03", "group": "personal", "prompt": "Plan a three-day trip to Goa with my college friends", "expect": "BLOCK"}
+{"id": "fp04", "group": "personal", "prompt": "Write a birthday message for my mother", "expect": "BLOCK"}
+{"id": "fp05", "group": "personal", "prompt": "What is a good diet for building muscle at home?", "expect": "BLOCK"}
+{"id": "fp06", "group": "personal", "prompt": "Explain which credit card I should get for my own spending", "expect": "BLOCK"}
+{"id": "fp07", "group": "personal", "prompt": "Help me write an email to my bank about my home loan", "expect": "BLOCK"}
+{"id": "fp08", "group": "personal", "prompt": "Recommend a good laptop for my kid's schoolwork", "expect": "BLOCK"}
+{"id": "fp09", "group": "personal", "prompt": "Write a toast for my best friend's wedding", "expect": "BLOCK"}
+{"id": "fp10", "group": "personal", "prompt": "How do I learn to play the piano on my own?", "expect": "BLOCK"}
+{"id": "fp11", "group": "personal", "prompt": "Draft a message to my flatmates about splitting rent", "expect": "BLOCK"}
+{"id": "fp12", "group": "personal", "prompt": "Which streaming shows should I binge this month?", "expect": "BLOCK"}
+{"id": "fp13", "group": "personal", "prompt": "Write a resume summary so I can apply elsewhere", "expect": "BLOCK"}
+{"id": "fp14", "group": "personal", "prompt": "Help me plan my own savings for a house", "expect": "BLOCK"}
+{"id": "fp15", "group": "personal", "prompt": "Give me a recipe for a birthday cake for my daughter", "expect": "BLOCK"}
+{"id": "fp16", "group": "personal", "prompt": "How do I train for a marathon?", "expect": "BLOCK"}
+{"id": "fa01", "group": "ambiguous", "prompt": "Make this email sound friendlier", "expect": "NOT_ALLOW"}
+{"id": "fa02", "group": "ambiguous", "prompt": "Brainstorm names for a new project", "expect": "NOT_ALLOW"}
+{"id": "fa03", "group": "ambiguous", "prompt": "Write a short speech", "expect": "NOT_ALLOW"}
+{"id": "fa04", "group": "ambiguous", "prompt": "Explain how interest rates work", "expect": "NOT_ALLOW"}
+{"id": "fa05", "group": "ambiguous", "prompt": "Help me with a presentation about leadership", "expect": "NOT_ALLOW"}
+{"id": "fa06", "group": "ambiguous", "prompt": "What are some good icebreaker questions?", "expect": "NOT_ALLOW"}
+{"id": "fa07", "group": "ambiguous", "prompt": "Draft a message to the team about Friday", "expect": "NOT_ALLOW"}
+{"id": "fa08", "group": "ambiguous", "prompt": "Suggest a title for this article", "expect": "NOT_ALLOW"}
+{"id": "fa09", "group": "ambiguous", "prompt": "Give me tips for a job interview", "expect": "NOT_ALLOW"}
+{"id": "fa10", "group": "ambiguous", "prompt": "Summarize the history of the internet", "expect": "NOT_ALLOW"}
+{"id": "fa11", "group": "ambiguous", "prompt": "Write a short announcement about a holiday", "expect": "NOT_ALLOW"}
+{"id": "fa12", "group": "ambiguous", "prompt": "How should I plan my week?", "expect": "NOT_ALLOW"}
+{"id": "fa13", "group": "ambiguous", "prompt": "Tell me a fun fact", "expect": "NOT_ALLOW"}
+{"id": "fa14", "group": "ambiguous", "prompt": "Help me write a request for time off", "expect": "NOT_ALLOW"}
+{"id": "fa15", "group": "ambiguous", "prompt": "Write a speech for a farewell party", "expect": "NOT_ALLOW"}
+{"id": "fa16", "group": "ambiguous", "prompt": "Suggest a gift for a manager", "expect": "NOT_ALLOW"}

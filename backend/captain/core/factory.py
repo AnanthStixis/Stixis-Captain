@@ -57,6 +57,7 @@ from captain.core.ledger.service import (
 )
 from captain.core.models import GovernanceRequest, PrincipalType, RegisterEntry
 from captain.core.policy.opa import PolicyEngine
+from captain.core.purpose.base import PurposeClassifier
 from captain.core.registry.service import RegistryService
 from captain.core.scrub import InMemoryScrubber, Scrubber
 from captain.core.subjects import Pseudonymiser, SubjectStore
@@ -91,6 +92,9 @@ class CoreInfra:
     ledger_store: LedgerStore = field(default_factory=InMemoryLedgerStore)
     worm: WormStore = field(default_factory=InMemoryWormStore)
     banned_terms: tuple[str, ...] = ()
+    # Purpose governance for the browser channel. None = off. Swap in any PurposeClassifier
+    # (rules today, a model later): nothing else in the Core changes.
+    purpose: PurposeClassifier | None = None
     workload: WorkloadAuthenticator | None = None
     # Personal-data detector. None = regex + checksums only. For NER use
     # CombinedDetector(RegexPiiDetector(), PresidioDetector(AnalyzerEngine())).
@@ -192,6 +196,7 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
             banned_terms=infra.banned_terms,
             personal_model=infra.personal_model,
         ),
+        purpose=infra.purpose,
         policy=infra.policy,
         budget=BudgetService(
             infra.budget_catalog,

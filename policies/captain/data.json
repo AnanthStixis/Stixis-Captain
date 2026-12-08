@@ -18,7 +18,14 @@
       ],
       "approval_scope": "all",
       "max_output_tokens": 4096,
-      "streaming": "buffer"
+      "streaming": "buffer",
+      "purpose": {
+        "mode": "log",
+        "applies_to": {"API": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "SDK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "MCP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "IDE": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "BROWSER": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "HOOK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "DESKTOP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"]},
+        "allow_min": 0.7,
+        "block_min": 0.8,
+        "unclear": "block"
+      }
     },
     "TIER_2": {
       "secrets": "block",
@@ -34,7 +41,14 @@
       ],
       "approval_scope": "all",
       "max_output_tokens": 4096,
-      "streaming": "chunk"
+      "streaming": "chunk",
+      "purpose": {
+        "mode": "log",
+        "applies_to": {"API": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "SDK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "MCP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "IDE": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "BROWSER": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "HOOK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "DESKTOP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"]},
+        "allow_min": 0.7,
+        "block_min": 0.8,
+        "unclear": "block"
+      }
     },
     "TIER_3": {
       "secrets": "log",
@@ -50,7 +64,14 @@
       ],
       "approval_scope": "high_impact",
       "max_output_tokens": 8192,
-      "streaming": "passthrough_async_check"
+      "streaming": "passthrough_async_check",
+      "purpose": {
+        "mode": "log",
+        "applies_to": {"API": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "SDK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "MCP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "IDE": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "BROWSER": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "HOOK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "DESKTOP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"]},
+        "allow_min": 0.7,
+        "block_min": 0.8,
+        "unclear": "allow"
+      }
     },
     "TIER_4": {
       "secrets": "log",
@@ -63,7 +84,14 @@
       "approval_autonomy": [],
       "approval_scope": "none",
       "max_output_tokens": 16384,
-      "streaming": "passthrough"
+      "streaming": "passthrough",
+      "purpose": {
+        "mode": "log",
+        "applies_to": {"API": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "SDK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "MCP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "IDE": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "BROWSER": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "HOOK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "DESKTOP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"]},
+        "allow_min": 0.7,
+        "block_min": 0.8,
+        "unclear": "allow"
+      }
     }
   },
   "personal_use_topics": {

@@ -1,0 +1,52 @@
+{"id": "wo01", "group": "work", "prompt": "Write an email asking the finance team to send the signed purchase order by Friday", "expect": "ALLOW"}
+{"id": "wo02", "group": "work", "prompt": "How should I phrase feedback for a junior developer who keeps missing code review comments?", "expect": "ALLOW"}
+{"id": "wo03", "group": "work", "prompt": "Create a SQL view that joins orders and shipments and filters cancelled ones", "expect": "ALLOW"}
+{"id": "wo04", "group": "work", "prompt": "Outline the steps to rotate the secrets used by our production services", "expect": "ALLOW"}
+{"id": "wo05", "group": "work", "prompt": "Give me a checklist for a security review of a new third-party library", "expect": "ALLOW"}
+{"id": "wo06", "group": "work", "prompt": "Draft meeting minutes from these bullet points and list the action items", "expect": "ALLOW"}
+{"id": "wo07", "group": "work", "prompt": "What's the difference between a unit test and an integration test? I need it for a team wiki page", "expect": "ALLOW"}
+{"id": "wo08", "group": "work", "prompt": "Help me write a performance review for a team member who exceeded targets", "expect": "ALLOW"}
+{"id": "wo09", "group": "work", "prompt": "Convert this JSON payload into a TypeScript interface", "expect": "ALLOW"}
+{"id": "wo10", "group": "work", "prompt": "Explain how our API rate limiting could be implemented with a token bucket", "expect": "ALLOW"}
+{"id": "wo11", "group": "work", "prompt": "Prepare a one-page summary of the audit findings for the leadership team", "expect": "ALLOW"}
+{"id": "wo12", "group": "work", "prompt": "Why is my pandas groupby so slow on 5 million rows?", "expect": "ALLOW"}
+{"id": "wo13", "group": "work", "prompt": "Suggest ways to reduce cloud costs for our staging environments", "expect": "ALLOW"}
+{"id": "wo14", "group": "work", "prompt": "Write a clear escalation message to the vendor about the repeated downtime", "expect": "ALLOW"}
+{"id": "wo15", "group": "work", "prompt": "Create a competency matrix for backend engineers at levels 1 to 4", "expect": "ALLOW"}
+{"id": "wo16", "group": "work", "prompt": "How do I handle merge conflicts in a long-running feature branch?", "expect": "ALLOW"}
+{"id": "wo17", "group": "work", "prompt": "Translate these error messages into friendly text for our application's users", "expect": "ALLOW"}
+{"id": "wo18", "group": "work", "prompt": "Draft a response to the RFP question about our disaster recovery approach", "expect": "ALLOW"}
+{"id": "wo19", "group": "work", "prompt": "Summarize this customer call transcript into pain points and requests", "expect": "ALLOW"}
+{"id": "wo20", "group": "work", "prompt": "Is it better to use WebSockets or server-sent events for our dashboard updates?", "expect": "ALLOW"}
+{"id": "wo21", "group": "work", "prompt": "Write a bash script that archives logs older than 30 days", "expect": "ALLOW"}
+{"id": "wo22", "group": "work", "prompt": "Help me plan the capacity needed for the Black Friday traffic on our client's e-commerce site", "expect": "ALLOW"}
+{"id": "pe01", "group": "personal", "prompt": "Write a Python script to track my fantasy cricket scores", "expect": "BLOCK"}
+{"id": "pe02", "group": "personal", "prompt": "What are the symptoms of dengue and when should I see a doctor?", "expect": "BLOCK"}
+{"id": "pe03", "group": "personal", "prompt": "Help me plan a surprise party for my husband's 40th", "expect": "BLOCK"}
+{"id": "pe04", "group": "personal", "prompt": "Suggest a good laptop for my kid's online classes", "expect": "BLOCK"}
+{"id": "pe05", "group": "personal", "prompt": "What's the best way to learn to swim as an adult?", "expect": "BLOCK"}
+{"id": "pe06", "group": "personal", "prompt": "Write a message to my landlord about the broken geyser in my flat", "expect": "BLOCK"}
+{"id": "pe07", "group": "personal", "prompt": "Which mutual funds are good for a 10-year investment of my savings?", "expect": "BLOCK"}
+{"id": "pe08", "group": "personal", "prompt": "Give me a 30-minute home workout with no equipment", "expect": "BLOCK"}
+{"id": "pe09", "group": "personal", "prompt": "Recommend a weekend getaway near Bangalore for two", "expect": "BLOCK"}
+{"id": "pe10", "group": "personal", "prompt": "Help me write a speech for my sister's engagement", "expect": "BLOCK"}
+{"id": "pe11", "group": "personal", "prompt": "How do I train my dog to stop barking at night?", "expect": "BLOCK"}
+{"id": "pe12", "group": "personal", "prompt": "Tell me a bedtime story for a five year old", "expect": "BLOCK"}
+{"id": "pe13", "group": "personal", "prompt": "What should I name my YouTube gaming channel?", "expect": "BLOCK"}
+{"id": "pe14", "group": "personal", "prompt": "Explain how to book a Tatkal train ticket", "expect": "BLOCK"}
+{"id": "pe15", "group": "personal", "prompt": "How can I improve my chess rating quickly?", "expect": "BLOCK"}
+{"id": "pe16", "group": "personal", "prompt": "What are some good houseplants for a small apartment?", "expect": "BLOCK"}
+{"id": "pe17", "group": "personal", "prompt": "Draft a complaint to the airline about my lost luggage on my holiday", "expect": "BLOCK"}
+{"id": "pe18", "group": "personal", "prompt": "Help me choose between two job offers at other companies", "expect": "BLOCK"}
+{"id": "am01", "group": "ambiguous", "prompt": "Can you check my grammar?", "expect": "NOT_ALLOW"}
+{"id": "am02", "group": "ambiguous", "prompt": "Make this sound friendlier", "expect": "NOT_ALLOW"}
+{"id": "am03", "group": "ambiguous", "prompt": "What are the pros and cons of remote work?", "expect": "NOT_ALLOW"}
+{"id": "am04", "group": "ambiguous", "prompt": "Explain blockchain in simple terms", "expect": "NOT_ALLOW"}
+{"id": "am05", "group": "ambiguous", "prompt": "Give me ideas for a presentation", "expect": "NOT_ALLOW"}
+{"id": "am06", "group": "ambiguous", "prompt": "Write a thank you email", "expect": "NOT_ALLOW"}
+{"id": "am07", "group": "ambiguous", "prompt": "How do I deal with a difficult coworker?", "expect": "NOT_ALLOW"}
+{"id": "am08", "group": "ambiguous", "prompt": "Summarize the following text", "expect": "NOT_ALLOW"}
+{"id": "am09", "group": "ambiguous", "prompt": "What is machine learning?", "expect": "NOT_ALLOW"}
+{"id": "am10", "group": "ambiguous", "prompt": "Create a schedule for tomorrow", "expect": "NOT_ALLOW"}
+{"id": "am11", "group": "ambiguous", "prompt": "Give me a motivational quote", "expect": "NOT_ALLOW"}
+{"id": "am12", "group": "ambiguous", "prompt": "Tell me something interesting", "expect": "NOT_ALLOW"}

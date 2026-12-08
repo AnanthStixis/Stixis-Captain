@@ -64,6 +64,8 @@ from captain.core.ledger.signers import AzureKeyVaultSigner, PemFileSigner, pars
 from captain.core.ledger.worm_cloud import AzureImmutableBlobWormStore, S3ObjectLockWormStore
 from captain.core.models import ApprovalTicket, GovernanceRequest
 from captain.core.policy.opa import OpaPolicyEngine
+from captain.core.purpose.base import PurposeClassifier
+from captain.core.purpose.rules import RulesPurposeClassifier
 from captain.core.registry.service import RegistryService
 from captain.core.secrets_store import SecretsService, build_wrapper
 from captain.core.servicenow import ServiceNowNotifier
@@ -111,6 +113,7 @@ class Settings:
     guard_urls: tuple[str, ...]
     guard_fallback: str | None
     presidio: bool
+    purpose_classifier: str  # off | rules
     approvers: dict[str, tuple[str, ...]]
     escalation: tuple[str, ...]
     oidc_issuers: tuple[IssuerConfig, ...]
@@ -186,6 +189,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         guard_urls=_csv(env.get("CAPTAIN_GUARD_URLS")),
         guard_fallback=env.get("CAPTAIN_GUARD_FALLBACK") or None,
         presidio=env.get("CAPTAIN_PRESIDIO") == "1",
+        purpose_classifier=env.get("CAPTAIN_PURPOSE_CLASSIFIER", "off").strip().lower(),
         approvers={k: tuple(v) for k, v in approvers_raw.items()},
         escalation=_csv(env.get("CAPTAIN_ESCALATION_APPROVERS")),
         oidc_issuers=tuple(
@@ -272,6 +276,20 @@ def _pii(presidio: bool) -> Detector | None:
     from captain.core.guardrails.presidio import CombinedDetector, PresidioDetector
 
     return CombinedDetector(RegexPiiDetector(), PresidioDetector(AnalyzerEngine()))
+
+
+def _purpose(s: Settings) -> PurposeClassifier | None:
+    """Which purpose classifier judges prompts: off, or the word-list rules. The one place
+    a classifier is chosen; the policy, the gateway and the browser extension only see its
+    report."""
+    name = s.purpose_classifier
+    if name == "off":
+        return None
+    if name == "rules":
+        return RulesPurposeClassifier()
+    raise ConfigError(
+        f"CAPTAIN_PURPOSE_CLASSIFIER: unknown classifier '{name}' (use off or rules)"
+    )
 
 
 def build_worm(spec: str, retention_days: int) -> WormStore:
@@ -369,6 +387,7 @@ def build_from_settings(s: Settings) -> BuiltCore:
             )
             if s.classifier_url and s.classifier_model
             else None,
+            purpose=_purpose(s),
             notifiers=tuple(notifiers),
             alert_store=PgAlertStore(engine),
             registry=RegistryService(PgRegistryStore(engine)),

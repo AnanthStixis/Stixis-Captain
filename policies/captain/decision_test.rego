@@ -154,3 +154,138 @@ test_personal_use_is_the_reason_given_first if {
 	r := decision.result with input as with_findings(base_input("TIER_3", "A1"), fs)
 	r.reason_code == "PERSONAL_USE_DETECTED"
 }
+
+# ------------------------------------------------------------------ purpose governance
+# Shipped mode is "log". These tests exercise enforcement, so they switch it on.
+enforced := object.union(data.captain.tiers, {t: object.union(v, {"purpose": object.union(v.purpose, {"mode": "enforce"})}) |
+	some t, v in data.captain.tiers
+	t != "TIER_4"
+})
+
+web_input(tier) := object.union(base_input(tier, "A1"), {"request": {"channel": "BROWSER", "action": "WEB_SUBMIT", "model": null}, "principal": {"type": "APPLICATION"}})
+
+assessment(label, conf) := {"label": label, "confidence": conf, "signals": [], "classifier": "t", "version": "t"}
+
+with_purpose(inp, prompt) := object.union(inp, {"purpose": {"prompt": prompt}})
+
+# What a tier does with a prompt that is not clearly work comes from data.json (purpose.unclear).
+with_unclear(tier, v) := object.union(enforced, {tier: object.union(enforced[tier], {"purpose": object.union(enforced[tier].purpose, {"unclear": v})})})
+
+test_purpose_work_is_allowed if {
+	i := with_purpose(web_input("TIER_2"), assessment("WORK", 0.9))
+	decision.result.decision == "ALLOW" with input as i with data.captain.tiers as enforced
+	decision.result.reason_code == "ALLOWED" with input as i with data.captain.tiers as enforced
+}
+
+test_purpose_personal_is_blocked_on_every_enforcing_tier if {
+	i := with_purpose(web_input("TIER_3"), assessment("PERSONAL", 0.9))
+	decision.result.reason_code == "PURPOSE_PERSONAL_USE" with input as i with data.captain.tiers as enforced
+	decision.result.decision == "BLOCK" with input as i with data.captain.tiers as enforced
+	j := with_purpose(web_input("TIER_2"), assessment("PERSONAL", 0.9))
+	decision.result.reason_code == "PURPOSE_PERSONAL_USE" with input as j with data.captain.tiers as enforced
+}
+
+test_purpose_unclear_is_blocked_on_tier_1_and_2 if {
+	i := with_purpose(web_input("TIER_2"), assessment("UNCLEAR", 0.5))
+	decision.result.decision == "BLOCK" with input as i with data.captain.tiers as enforced
+	decision.result.reason_code == "PURPOSE_UNCLEAR" with input as i with data.captain.tiers as enforced
+	k := with_purpose(web_input("TIER_1"), assessment("UNCLEAR", 0.5))
+	decision.result.reason_code == "PURPOSE_UNCLEAR" with input as k with data.captain.tiers as enforced
+}
+
+test_purpose_unclear_is_allowed_on_tier_3 if {
+	i := with_purpose(web_input("TIER_3"), assessment("UNCLEAR", 0.5))
+	decision.result.decision == "ALLOW" with input as i with data.captain.tiers as enforced
+	decision.result.purpose_shadow == "ALLOW" with input as i with data.captain.tiers as enforced
+}
+
+test_purpose_a_classifier_failure_follows_the_tier_unclear_setting if {
+	f := assessment("UNCLEAR", 0.0)
+	decision.result.reason_code == "PURPOSE_UNCLEAR" with input as with_purpose(web_input("TIER_2"), f) with data.captain.tiers as enforced
+	decision.result.decision == "ALLOW" with input as with_purpose(web_input("TIER_3"), f) with data.captain.tiers as enforced
+}
+
+test_purpose_weak_personal_or_weak_work_counts_as_unclear if {
+	decision.result.reason_code == "PURPOSE_UNCLEAR" with input as with_purpose(web_input("TIER_2"), assessment("PERSONAL", 0.75)) with data.captain.tiers as enforced
+	decision.result.reason_code == "PURPOSE_UNCLEAR" with input as with_purpose(web_input("TIER_2"), assessment("WORK", 0.6)) with data.captain.tiers as enforced
+}
+
+test_purpose_unclear_handling_is_a_data_change if {
+	i := with_purpose(web_input("TIER_3"), assessment("UNCLEAR", 0.5))
+	decision.result.reason_code == "PURPOSE_UNCLEAR" with input as i with data.captain.tiers as with_unclear("TIER_3", "block")
+	j := with_purpose(web_input("TIER_2"), assessment("UNCLEAR", 0.5))
+	decision.result.decision == "ALLOW" with input as j with data.captain.tiers as with_unclear("TIER_2", "allow")
+}
+
+test_purpose_security_findings_still_come_first if {
+	fs := [{"type": "SECRET", "entity": "AWS_ACCESS_KEY", "score": 1}]
+	i := with_findings(with_purpose(web_input("TIER_2"), assessment("WORK", 0.95)), fs)
+	decision.result.reason_code == "SECRET_DETECTED" with input as i with data.captain.tiers as enforced
+}
+
+test_purpose_work_with_personal_data_is_still_masked if {
+	fs := [{"type": "PII", "entity": "EMAIL_ADDRESS", "score": 1}]
+	i := with_findings(with_purpose(web_input("TIER_3"), assessment("WORK", 0.9)), fs)
+	decision.result.decision == "ALLOW_WITH_REDACTION" with input as i with data.captain.tiers as enforced
+}
+
+test_purpose_tier_4_only_logs if {
+	decision.result.decision == "ALLOW" with input as with_purpose(web_input("TIER_4"), assessment("PERSONAL", 0.95)) with data.captain.tiers as enforced
+}
+
+test_purpose_ignored_outside_the_listed_channels if {
+	i := with_purpose(base_input("TIER_3", "A1"), assessment("PERSONAL", 0.95))
+	decision.result.decision == "ALLOW" with input as i with data.captain.tiers as enforced
+}
+
+# ---- log mode (the shipped default): judged and recorded, never binding
+test_purpose_log_mode_changes_no_decision_but_records_what_enforcement_would_do if {
+	p := with_purpose(web_input("TIER_2"), assessment("PERSONAL", 0.9))
+	decision.result.decision == "ALLOW" with input as p
+	decision.result.purpose_shadow == "BLOCK" with input as p
+	decision.result.purpose_mode == "log" with input as p
+	u := with_purpose(web_input("TIER_2"), assessment("UNCLEAR", 0.5))
+	decision.result.decision == "ALLOW" with input as u
+	decision.result.purpose_shadow == "BLOCK" with input as u
+	w := with_purpose(web_input("TIER_2"), assessment("WORK", 0.9))
+	decision.result.purpose_shadow == "ALLOW" with input as w
+}
+
+test_purpose_shadow_is_empty_when_no_purpose_check_ran if {
+	decision.result.purpose_shadow == "" with input as base_input("TIER_3", "A1")
+}
+
+# ---- one layer for every channel: policy data says where the check applies
+api_input(tier, ptype) := object.union(with_purpose(base_input(tier, "A1"), assessment("PERSONAL", 0.95)), {"principal": {"type": ptype}})
+
+with_applies(applies) := object.union(enforced, {"TIER_3": object.union(enforced.TIER_3, {"purpose": object.union(enforced.TIER_3.purpose, {"applies_to": applies})})})
+
+# object.union merges maps, so it can add a channel but never take one away: to test a
+# deployment that lists fewer channels than the shipped data, the list is replaced whole.
+only_listed(applies) := object.union(object.remove(enforced, ["TIER_3"]), {"TIER_3": object.union(object.remove(enforced.TIER_3, ["purpose"]), {"purpose": object.union(object.remove(enforced.TIER_3.purpose, ["applies_to"]), {"applies_to": applies})})})
+
+test_purpose_a_channel_that_is_not_listed_is_not_checked if {
+	# a deployment that lists only BROWSER: the same personal prompt on the API channel is ignored
+	only_browser := only_listed({"BROWSER": ["USER"]})
+	decision.result.decision == "ALLOW" with input as api_input("TIER_3", "USER") with data.captain.tiers as only_browser
+}
+
+test_purpose_switching_a_channel_on_is_a_data_change if {
+	on := with_applies({"API": ["USER"]})
+	decision.result.reason_code == "PURPOSE_PERSONAL_USE" with input as api_input("TIER_3", "USER") with data.captain.tiers as on
+	decision.result.decision == "BLOCK" with input as api_input("TIER_3", "USER") with data.captain.tiers as on
+}
+
+test_purpose_only_the_listed_kinds_of_caller_are_checked if {
+	on := with_applies({"API": ["USER"]})
+	decision.result.decision == "ALLOW" with input as api_input("TIER_3", "SERVICE_ACCOUNT") with data.captain.tiers as on
+	decision.result.decision == "ALLOW" with input as api_input("TIER_3", "APPLICATION") with data.captain.tiers as on
+	decision.result.decision == "ALLOW" with input as api_input("TIER_3", "AGENT") with data.captain.tiers as on
+}
+
+test_purpose_log_mode_applies_per_channel_too if {
+	patched := object.union(data.captain.tiers, {"TIER_3": object.union(data.captain.tiers.TIER_3, {"purpose": object.union(data.captain.tiers.TIER_3.purpose, {"applies_to": {"API": ["USER"]}})})})
+	decision.result.decision == "ALLOW" with input as api_input("TIER_3", "USER") with data.captain.tiers as patched
+	decision.result.purpose_shadow == "BLOCK" with input as api_input("TIER_3", "USER") with data.captain.tiers as patched
+}
+

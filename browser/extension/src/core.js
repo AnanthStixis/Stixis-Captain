@@ -31,10 +31,12 @@ export function interpret(resp, original) {
   if (!resp.allowed) {
     return { action: "block", message: resp.message || "Blocked by Captain policy.", reason: resp.reason_code };
   }
+  // The receipt proves this check was allowed; it is handed back after the message is released.
+  const receipt = typeof resp.receipt === "string" && resp.receipt ? { receipt: resp.receipt } : {};
   if (resp.masked_text && resp.masked_text !== original) {
-    return { action: "send_masked", text: resp.masked_text, message: "Personal data was masked before sending." };
+    return { action: "send_masked", text: resp.masked_text, message: "Personal data was masked before sending.", ...receipt };
   }
-  return { action: "send", message: "" };
+  return { action: "send", message: "", ...receipt };
 }
 
 /** What to do when Captain cannot be reached: depends on the deployment's fail mode. */
@@ -77,8 +79,36 @@ export function buildRequest(captainUrl, key, site, text, preset) {
   };
 }
 
+/** The usage report sent after an allowed message is released. Only the receipt travels:
+ * who, which request, which site and how long the text was are inside it, signed by Captain. */
+export function buildUsageRequest(captainUrl, key, receipt, preset) {
+  const base = String(captainUrl || "").replace(/\/+$/, "");
+  if (!addressAllowed(base, preset)) {
+    throw new Error("Captain URL must use https (plain http is allowed only for this machine)");
+  }
+  if (!key) throw new Error("no Captain key configured");
+  return {
+    url: `${base}/v1/browser/usage`,
+    init: {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ receipt }),
+      redirect: "manual",
+    },
+  };
+}
+
 /** Texts longer than the gateway accepts are blocked here with a clear reason. */
 export const MAX_TEXT = 100000;
 export function tooLong(text) {
   return text.length > MAX_TEXT;
+}
+
+
+/** Do two texts say the same thing, ignoring spacing and line breaks? Used to confirm that a
+ * message box really holds the masked text before it is released: ChatGPT's editor can
+ * silently ignore a programmatic edit, and an unmasked message must never go out. */
+export function sameText(a, b) {
+  const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+  return norm(a) === norm(b);
 }

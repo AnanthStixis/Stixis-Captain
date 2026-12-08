@@ -1,6 +1,6 @@
 // Service worker: holds the Captain key and talks to the gateway. The content script never
 // sees the key. Messages: { type: "check", site, text } -> { action, text?, message }.
-import { buildRequest, interpret, onUnreachable, tooLong } from "./core.js";
+import { buildRequest, buildUsageRequest, interpret, onUnreachable, tooLong } from "./core.js";
 
 async function config() {
   // Managed (IT-deployed) settings win over what the user typed on the options page.
@@ -48,7 +48,20 @@ async function check(site, text) {
   return interpret(body, text);
 }
 
+// Tell Captain an allowed message was released. Best effort: a failure here never blocks or
+// delays the user, it only means that one message is not counted as submitted.
+async function reportUsage(receipt) {
+  const cfg = await config();
+  const req = buildUsageRequest(cfg.captainUrl, cfg.captainKey, receipt, cfg.preset);
+  const res = await fetch(req.url, req.init);
+  return { ok: res.ok };
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg && msg.type === "usage" && typeof msg.receipt === "string") {
+    reportUsage(msg.receipt).then(sendResponse, () => sendResponse({ ok: false }));
+    return true; // async response
+  }
   if (msg && msg.type === "check" && typeof msg.text === "string" && typeof msg.site === "string") {
     check(msg.site, msg.text).then(sendResponse, () =>
       sendResponse({ action: "block", message: "The check failed unexpectedly." }),

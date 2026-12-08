@@ -11,7 +11,7 @@ never their hash; events never carry prompt content (the ledger never stores it)
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -277,6 +277,260 @@ def usage_from_entries(entries: list[LedgerEntry], by: str) -> list[UsageRow]:
         if u.get("source") != "PROVIDER_REPORTED":
             r[4] += _i(u.get("cost"))
     return [(k, *v) for k, v in rows.items()]  # type: ignore[misc]
+
+
+_DECIDED = {"call.allowed", "call.masked", "call.refused", "tool.held"}
+_PASSED = {"call.allowed", "call.masked"}
+
+
+_BROWSER_SUMS = ("prompts", "allowed", "blocked", "submitted")
+
+
+def _browser_blank() -> dict[str, Any]:
+    return {
+        "prompts": 0,
+        "allowed": 0,
+        "blocked": 0,
+        "submitted": 0,
+        "first_used": None,
+        "last_used": None,
+    }
+
+
+def _browser_touch(c: dict[str, Any], when: str | None) -> None:
+    if when is None:
+        return
+    c["first_used"] = min(c["first_used"] or when, when)
+    c["last_used"] = max(c["last_used"] or when, when)
+
+
+def _browser_finish(c: dict[str, Any]) -> dict[str, Any]:
+    """Public columns for one row. Every figure is a count Captain recorded. There are no
+    tokens or cost: only the AI vendor's own usage report has them."""
+    return dict(c)
+
+
+def _browser_fold(into: dict[str, Any], c: dict[str, Any]) -> None:
+    for k in _BROWSER_SUMS:
+        into[k] += c[k]
+    _browser_touch(into, c["first_used"])
+    _browser_touch(into, c["last_used"])
+
+
+def _browser_requests(entries: list[LedgerEntry]) -> tuple[
+    dict[str, tuple[str, str, bool, str]],
+    dict[str, tuple[str, str, str]],
+    dict[str, str],
+]:
+    """One record per browser request id, the single place that decides what a browser
+    prompt is: decided (who, platform, passed, when), used (who, platform, when) and the
+    `attribution` scopes the usage records carried. Every browser view reads this, so
+    the Browser usage page, Usage by... and the Overview cannot drift apart. A usage record
+    only says the prompt was submitted: it has no tokens and no cost."""
+    decided: dict[str, tuple[str, str, bool, str]] = {}
+    used: dict[str, tuple[str, str, str]] = {}
+    attribution: dict[str, str] = {}
+    for e in sorted(entries, key=lambda x: x.recorded_at):
+        b = e.body
+        if b.get("channel") != "BROWSER" or not b.get("principal_id"):
+            continue
+        rid, who = str(b.get("request_id") or ""), str(b["principal_id"])
+        d = b.get("details") or {}
+        when = e.recorded_at.astimezone(UTC).isoformat()
+        platform = str(d.get("platform") or "unknown")
+        if e.event_type in _DECIDED and rid not in decided:
+            decided[rid] = (who, platform, e.event_type in _PASSED, when)
+        elif e.event_type == "usage.settled" and d.get("basis"):
+            if d.get("attribution") and rid not in attribution:
+                attribution[rid] = str(d["attribution"])
+            if rid not in used:
+                used[rid] = (who, platform, when)
+    return decided, used, attribution
+
+
+def _browser_cells(entries: list[LedgerEntry], by: str) -> dict[str, dict[str, Any]]:
+    """Browser working totals per `by` (person, project, app, cost centre or team).
+
+    A person is read from the decision's own principal, so blocked prompts count there.
+    Every other dimension is read from the `attribution` a usage record carries; a blocked
+    prompt never reaches a usage record, so it belongs to a person only, exactly as
+    refusals do for governed usage. A browser prompt names no model (only a vendor report
+    does), so the model view has no browser rows. A request with no value for the
+    dimension is left out, never put under a made-up name."""
+    if by == "model":
+        return {}
+    decided, used, attribution = _browser_requests(entries)
+
+    def key_of(rid: str, who: str) -> str | None:
+        if by == "principal":
+            return who
+        for part in attribution.get(rid, "").split(","):
+            if part.startswith(f"{by}:"):
+                return part.split(":", 1)[1]
+        return None
+
+    cells: dict[str, dict[str, Any]] = {}
+
+    def cell(key: str) -> dict[str, Any]:
+        return cells.setdefault(key, _browser_blank())
+
+    if by == "principal":
+        for who, _platform, passed, when in decided.values():
+            c = cell(who)
+            c["prompts"] += 1
+            c["allowed" if passed else "blocked"] += 1
+            _browser_touch(c, when)
+    for rid, (who, _platform, when) in used.items():
+        key = key_of(rid, who)
+        if key is None:
+            continue
+        c = cell(key)
+        c["submitted"] += 1
+        _browser_touch(c, when)
+    return cells
+
+
+def browser_usage_by_dimension(entries: list[LedgerEntry], by: str) -> list[dict[str, Any]]:
+    """Browser-extension usage grouped like the governed "Usage by..." rows: one row per
+    person, project, application, cost centre or team. Recorded counts only: there are no
+    tokens or cost for the browser. Prompt counts exist only for people, see
+    `_browser_cells`."""
+    rows = []
+    for key, c in _browser_cells(entries, by).items():
+        row = _browser_finish(c)
+        if by != "principal":
+            for k in ("prompts", "allowed", "blocked"):
+                row.pop(k)
+        rows.append({"key": key, **row})
+    return sorted(rows, key=lambda r: (-r["submitted"], r["key"]))
+
+
+def browser_usage_detail(entries: list[LedgerEntry], by: str) -> list[dict[str, Any]]:
+    """Browser usage by (person, project, app, ...) x platform.
+
+    Built from `_browser_requests`, so it agrees with every other browser view. Every
+    request lands in exactly ONE row, so the rows add up to the totals on any dimension.
+    A request with no value for `by` is kept under key None ("Not attributed"). Every
+    figure is a recorded count; a browser prompt names no model, so there are no rows
+    for the model dimension."""
+    if by == "model":
+        return []
+    decided, used, attribution = _browser_requests(entries)
+
+    def scope_of(rid: str) -> str | None:
+        for part in attribution.get(rid, "").split(","):
+            if part.startswith(f"{by}:"):
+                return part.split(":", 1)[1]
+        return None
+
+    cells: dict[tuple[str | None, str], dict[str, Any]] = {}
+    for rid in decided.keys() | used.keys():
+        who, platform = (decided.get(rid) or used[rid])[:2]
+        key = who if by == "principal" else scope_of(rid)
+        c = cells.setdefault((key, platform), _browser_blank())
+        if rid in decided:
+            _w, _p, passed, when = decided[rid]
+            c["prompts"] += 1
+            c["allowed" if passed else "blocked"] += 1
+            _browser_touch(c, when)
+        if rid in used:
+            _w, _p, when = used[rid]
+            c["submitted"] += 1
+            _browser_touch(c, when)
+    rows = [
+        {"key": key, "platform": platform, "module": "browser", **_browser_finish(c)}
+        for (key, platform), c in cells.items()
+    ]
+    return sorted(rows, key=lambda r: (-r["submitted"], r["key"] or "", r["platform"]))
+
+
+def browser_usage_total(entries: list[LedgerEntry]) -> dict[str, Any]:
+    """Everyone's browser usage added together, for the Overview."""
+    total = _browser_blank()
+    for c in _browser_cells(entries, "principal").values():
+        _browser_fold(total, c)
+    return _browser_finish(total)
+
+
+def browser_usage_from_entries(
+    entries: list[LedgerEntry],
+    names: dict[str, str] | None = None,
+    tz_offset_minutes: int = 0,
+) -> list[dict[str, Any]]:
+    """Browser-extension usage, one row per employee with a breakdown by AI platform.
+
+    A prompt is counted ONCE, by its request id, from the decision Captain made: allowed
+    (or masked) or blocked (including "needs approval", which a web page cannot wait for).
+    "Submitted" comes from the usage record the extension triggers after it releases an
+    allowed prompt, again once per request id, so it is never confused with "allowed".
+    Every figure is a count Captain recorded. There are no tokens, no model and no cost:
+    only the AI vendor's own usage report has them, so Captain does not estimate them.
+
+    Each employee also carries `daily`: one row per calendar day with activity, oldest first,
+    with the same columns and a per-platform split. A day is cut in the viewer's time zone,
+    given as minutes from UTC (IST is 330), so a working day is not split at 05:30. Every
+    record is counted on the day it was made, so the days always add up to the totals. A day
+    with no records has no row: nothing is invented for it."""
+    names = names or {}
+    offset = timedelta(minutes=tz_offset_minutes)
+
+    def day_of(when: str) -> str:
+        return (datetime.fromisoformat(when) + offset).date().isoformat()
+
+    decided, used, _attribution = _browser_requests(entries)
+
+    cells: dict[tuple[str, str, str], dict[str, Any]] = {}  # who, platform, day
+
+    def cell(who: str, platform: str, when: str) -> dict[str, Any]:
+        return cells.setdefault((who, platform, day_of(when)), _browser_blank())
+
+    for who, platform, passed, when in decided.values():
+        c = cell(who, platform, when)
+        c["prompts"] += 1
+        c["allowed" if passed else "blocked"] += 1
+        _browser_touch(c, when)
+    for who, platform, when in used.values():
+        c = cell(who, platform, when)
+        c["submitted"] += 1
+        _browser_touch(c, when)
+
+    by_platform: dict[tuple[str, str], dict[str, Any]] = {}
+    by_day: dict[tuple[str, str], dict[str, Any]] = {}
+    for (who, platform, day), c in cells.items():
+        _browser_fold(by_platform.setdefault((who, platform), _browser_blank()), c)
+        _browser_fold(by_day.setdefault((who, day), _browser_blank()), c)
+    totals: dict[str, dict[str, Any]] = {}
+    plat: dict[str, list[dict[str, Any]]] = {}
+    for (who, platform), c in by_platform.items():
+        _browser_fold(totals.setdefault(who, _browser_blank()), c)
+        plat.setdefault(who, []).append({"platform": platform, **_browser_finish(c)})
+    daily: dict[str, list[dict[str, Any]]] = {}
+    for (who, day), c in sorted(by_day.items(), key=lambda kv: kv[0][1]):
+        split = sorted(
+            ((p, cc) for (w, p, d), cc in cells.items() if w == who and d == day),
+            key=lambda x: (-x[1]["prompts"], x[0]),
+        )
+        daily.setdefault(who, []).append(
+            {
+                "date": day,
+                **_browser_finish(c),
+                "platforms": [{"platform": p, **_browser_finish(cc)} for p, cc in split],
+            }
+        )
+    people: list[dict[str, Any]] = []
+    for who, t in totals.items():
+        rows = sorted(plat[who], key=lambda x: (-x["prompts"], x["platform"]))
+        people.append(
+            {
+                "principal_id": who,
+                "display_name": names.get(who, who),
+                "module": "browser",
+                **_browser_finish(t),
+                "platforms": rows,
+                "daily": daily[who],
+            }
+        )
+    return sorted(people, key=lambda p: (-p["prompts"], p["principal_id"]))
 
 
 class AdminQueries(Protocol):

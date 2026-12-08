@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { manifestFor } from "../build.mjs";
-import { MAX_TEXT, buildRequest, hostOf, interpret, onUnreachable, siteMatches, tooLong } from "../src/core.js";
+import {
+  MAX_TEXT, buildRequest, buildUsageRequest, hostOf, interpret, onUnreachable, sameText, siteMatches, tooLong,
+} from "../src/core.js";
 
 const SITES = { "chatgpt.com": {}, "claude.ai": {} };
 
@@ -75,4 +77,28 @@ test("plain http only for the exact test address the package came from", () => {
   assert.throws(() => buildRequest("http://evil.example", "k", "a.com", "x", qa), /https/);
   // a preset without the flag (an https install's package): still refused
   assert.throws(() => buildRequest(qa.captainUrl, "k", "a.com", "x", { captainUrl: qa.captainUrl }), /https/);
+});
+
+
+test("a box counts as masked only when it holds the masked text, ignoring spacing", () => {
+  assert.equal(sameText("My email is <EMAIL_1>", "My email is <EMAIL_1>"), true);
+  assert.equal(sameText("My email is\n<EMAIL_1>  ", "My email is <EMAIL_1>"), true);
+  assert.equal(sameText("My email is a@b.com", "My email is <EMAIL_1>"), false);
+  assert.equal(sameText("", "My email is <EMAIL_1>"), false);
+  assert.equal(sameText(null, "x"), false);
+});
+test("a receipt in the answer is passed on; without one nothing extra is added", () => {
+  assert.deepEqual(interpret({ allowed: true, masked_text: null, receipt: "r.s" }, "hi"), { action: "send", message: "", receipt: "r.s" });
+  assert.equal(interpret({ allowed: true, masked_text: "m [EMAIL]", receipt: "r.s" }, "m a@b.com").receipt, "r.s");
+  assert.equal(interpret({ allowed: true, masked_text: null, receipt: null }, "hi").receipt, undefined);
+  assert.equal(interpret({ allowed: false, message: "no", receipt: "r.s" }, "x").receipt, undefined);
+});
+
+test("the usage request carries only the receipt, to the usage address, over https", () => {
+  const r = buildUsageRequest("https://captain.example.com/", "k1", "abc.def");
+  assert.equal(r.url, "https://captain.example.com/v1/browser/usage");
+  assert.deepEqual(JSON.parse(r.init.body), { receipt: "abc.def" });
+  assert.equal(r.init.headers.Authorization, "Bearer k1");
+  assert.throws(() => buildUsageRequest("http://captain.example.com", "k", "r"), /https/);
+  assert.throws(() => buildUsageRequest("https://captain.example.com", "", "r"), /key/);
 });

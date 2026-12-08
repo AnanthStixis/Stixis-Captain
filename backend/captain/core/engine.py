@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from captain.core.approvals.service import ApprovalService
 from captain.core.budget.service import BudgetService, RateLimitedError
@@ -62,6 +62,9 @@ from captain.core.models import (
     Limits,
     PricedUsage,
     ProviderTarget,
+    PurposeAssessment,
+    PurposeEvidence,
+    PurposeLabel,
     ReasonCode,
     Reservation,
     ResolvedContext,
@@ -75,6 +78,7 @@ from captain.core.models import (
     UsageSource,
 )
 from captain.core.policy.opa import PolicyEngine, PolicyUnavailableError, build_input
+from captain.core.purpose.base import PurposeClassifier, PurposeInput
 from captain.core.registry.service import RegistryService
 from captain.core.risk import RiskAssessment, ToolFacts, assess
 from captain.core.usage.normalize import normalize
@@ -118,6 +122,7 @@ class CoreModules:
     registry: RegistryService | None = None
     prices: PriceCatalog | None = None
     evaluation: EvaluationService | None = None  # live evaluation (ADR-005); None = off
+    purpose: PurposeClassifier | None = None  # purpose governance (browser channel); None = off
 
 
 def summarize_findings(findings: tuple[GuardrailFinding, ...]) -> str | None:
@@ -135,6 +140,23 @@ def summarize_findings(findings: tuple[GuardrailFinding, ...]) -> str | None:
         k = f"{f.type.value}:{f.entity}"
         counts[k] = counts.get(k, 0) + 1
     return ", ".join(f"{k} x{n}" for k, n in sorted(counts.items()))[:500] or None
+
+
+def _purpose_details(d: Decision) -> dict[str, str | int | float | bool | None]:
+    """The purpose verdict for the evidence ledger: label, confidence and category codes
+    only. The prompt is never recorded."""
+    p = d.purpose
+    if p is None:
+        return {}
+    return {
+        "purpose_assessed": True,
+        "purpose_label": p.prompt.label.value,
+        "purpose_confidence": p.prompt.confidence,
+        "purpose_signals": ",".join(p.prompt.signals)[:300],
+        "purpose_classifier": p.prompt.version,
+        "purpose_mode": p.mode,
+        "purpose_would_decide": p.would_decide,
+    }
 
 
 def budget_scopes(
@@ -562,8 +584,9 @@ class CaptainCore:
 
         findings = tuple(report.findings)
         risk = assess(request, findings, tool_facts)
+        purpose = self._assess_purpose(request)
         try:
-            r = self.m.policy.evaluate(build_input(request, findings, tool_facts, risk))
+            r = self.m.policy.evaluate(build_input(request, findings, tool_facts, risk, purpose))
         except PolicyUnavailableError as e:
             if tier.fails_closed:
                 return self._core_decision(
@@ -588,9 +611,13 @@ class CaptainCore:
         if r.decision is DecisionType.ALLOW_WITH_REDACTION:
             mapping = self._masks.new(request.request_id, ctx.principal.id)
             redacted = apply_redaction(request.contents, findings, mapping)
+        if purpose is not None:
+            purpose = purpose.model_copy(
+                update={"mode": r.purpose_mode, "would_decide": r.purpose_shadow}
+            )
         cap = r.limits.get("max_output_tokens")
         mode = r.limits.get("streaming")
-        return Decision(
+        decision = Decision(
             request_id=request.request_id,
             trace_id=request.trace_id,
             decision=r.decision,
@@ -608,6 +635,7 @@ class CaptainCore:
                 max_output_tokens=int(cap) if isinstance(cap, int) else None,
                 streaming_mode=str(mode) if isinstance(mode, str) else None,
             ),
+            purpose=purpose,
             redacted_contents=redacted,
             fail_open_applied=fail_open,
             findings=findings,
@@ -616,6 +644,53 @@ class CaptainCore:
             risk_factors=risk.factors,
             budget_scopes=budget_scopes(ctx, request.model, request.tool),
         )
+        return decision
+
+    @staticmethod
+    def _prompt_text(request: GovernanceRequest) -> str | None:
+        """The person's own prompt: what an adapter marked, joined; None when it marked none."""
+        parts = [c.text for c in request.contents if c.is_prompt and c.text is not None]
+        return "\n".join(parts) if parts else None
+
+    def _assess_purpose(self, request: GovernanceRequest) -> PurposeEvidence | None:
+        """Is the person's prompt company work? Any channel can ask: an adapter marks the
+        person's own prompt (ContentRef.is_prompt) and policy decides, per tier, channel and
+        kind of caller, whether the verdict applies and what a doubtful one leads to. The
+        classifier reports; OPA decides. A request with no prompt text (a tool call, or only a
+        content hash) is not assessed, and the evidence says so. A classifier that fails
+        reports UNCLEAR with confidence 0, so policy treats it like any doubtful prompt:
+        Tier 1-2 block it, Tier 3-4 let it through and record it. It is never read as work."""
+        clf = self.m.purpose
+        if clf is None:
+            return None
+        text = self._prompt_text(request)
+        if text is None:
+            return None
+        try:
+            a = clf.classify(PurposeInput(text, request.context.register_entry.purpose))
+        except Exception:  # a broken classifier must not become an allow
+            a = PurposeAssessment(
+                label=PurposeLabel.UNCLEAR, confidence=0.0, signals=("CLASSIFIER_ERROR",),
+                classifier=clf.name, version=clf.version,
+            )  # fmt: skip
+        return PurposeEvidence(prompt=a)
+
+    def _purpose_not_assessed(
+        self, request: GovernanceRequest, d: Decision
+    ) -> dict[str, str | int | float | bool | None]:
+        """When the purpose check is on but this request gave it no prompt text (only a content
+        hash, or the adapter marked none), the evidence says it was not assessed. That is
+        recorded, so it is never mistaken for "checked and fine". Tool calls carry no prompt
+        by nature and are not flagged."""
+        if (
+            self.m.purpose is None
+            or d.purpose is not None
+            or request.action is ActionType.TOOL_CALL
+            or request.coverage is not CoverageClass.GOVERNED
+            or self._prompt_text(request) is not None
+        ):
+            return {}
+        return {"purpose_assessed": False}
 
     def _registry_check(self, request: GovernanceRequest) -> Decision | ToolFacts | None:
         """What exists and is enabled (registry) — before policy decides what is allowed."""
@@ -702,6 +777,10 @@ class CaptainCore:
                 "risk_score": d.risk_score,
                 "fail_open": d.fail_open_applied,
                 "detected": summarize_findings(d.findings),
+                "platform": request.platform,
+                "application_id": request.context.application_id,
+                **_purpose_details(d),
+                **self._purpose_not_assessed(request, d),
             },
         )
 
@@ -802,6 +881,38 @@ class CaptainCore:
 
     def release(self, reservation: Reservation) -> Settlement:
         return self._finish(reservation, 0, EventType.USAGE_RELEASED, None)
+
+    def record_browser_submission(
+        self,
+        ctx: ResolvedContext,
+        request_id: UUID,
+        channel: Channel,
+        platform: str,
+    ) -> LedgerReceipt:
+        """A prompt the browser extension released to an AI website (a web chat). It counts
+        the prompt only: there are no tokens and no cost here, because only the AI vendor's
+        own usage report knows them. One record per request: its id is derived from the
+        request id, so a repeat can never add a second record. It never touches a budget,
+        and it carries its scopes under `attribution` (not `scopes`) so governed spend,
+        chargeback and budgets, which read `scopes`, are unchanged."""
+        return self.m.ledger.enqueue(
+            UsageEvent(
+                event_id=uuid5(NAMESPACE_URL, f"captain:browser-submitted:{request_id}"),
+                request_id=request_id,
+                trace_id=f"usage-{request_id.hex[:12]}",
+                event_type=EventType.USAGE_SETTLED,
+                channel=channel,
+                coverage=CoverageClass.GOVERNED,
+                principal_id=ctx.principal.id,
+                register_id=ctx.register_entry.id,
+                details={
+                    "attribution": ",".join(budget_scopes(ctx, None)),
+                    "platform": platform,
+                    "application_id": ctx.application_id,
+                    "basis": "submitted",
+                },
+            )
+        )
 
     # =============================================================== approvals
     def request_approval(self, request: GovernanceRequest, decision: Decision) -> ApprovalTicket:

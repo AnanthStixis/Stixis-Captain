@@ -327,6 +327,11 @@ function RequestDrawer({ id, onClose }: { id: string | null; onClose: () => void
 export function TechnicalDetails({ e, compact }: { e: EventItem; compact?: boolean }) {
   const [open, setOpen] = useState(false);
   const detected = typeof e.details?.detected === "string" ? e.details.detected : null;
+  const d = e.details ?? {};
+  const purposeCheck =
+    typeof d.purpose_label === "string"
+      ? `${d.purpose_label} (${d.purpose_confidence}) · mode ${d.purpose_mode} · would decide ${d.purpose_would_decide}`
+      : null;
   const rows = (
     [
       ["Event type", e.event_type],
@@ -337,6 +342,7 @@ export function TechnicalDetails({ e, compact }: { e: EventItem; compact?: boole
       ["Model / tool", e.model ?? e.tool],
       ["Channel / coverage", `${e.channel ?? ""} / ${e.coverage ?? ""}`],
       ["Found in the request", detected],
+      ["Purpose check", purposeCheck],
       ["Policy", e.policy_version],
       ["Risk", e.risk_level ? `${e.risk_level} (${e.risk_score})` : null],
       ["Tokens in / out", e.input_tokens != null ? `${e.input_tokens} / ${e.output_tokens}` : null],

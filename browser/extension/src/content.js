@@ -16,17 +16,43 @@
     return node.closest('textarea, input[type="text"], input:not([type]), [contenteditable=""], [contenteditable="true"], [role="textbox"]');
   }
   const textOf = (el) => ("value" in el ? el.value : el.innerText || "");
+  // Same rule as sameText() in core.js (content scripts here are classic scripts, no imports).
+  const norm = (t) => String(t ?? "").replace(/\s+/g, " ").trim();
+  const sameText = (a, b) => norm(a) === norm(b);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  function setText(el, text) {
+  // Put `text` in the box and CHECK that the box now holds it. Returns the method that
+  // worked, or null. The editor on sites like ChatGPT can ignore a programmatic edit, so
+  // trusting the edit blindly would send the original, unmasked text.
+  async function setText(el, text) {
     if ("value" in el) {
       const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text); // framework-safe setter
       el.dispatchEvent(new Event("input", { bubbles: true }));
-    } else {
-      el.focus();
-      document.execCommand("selectAll", false);
-      document.execCommand("insertText", false, text);
+      return sameText(textOf(el), text) ? "value" : null;
     }
+    const selectAllInside = () => {
+      el.focus();
+      const range = document.createRange();
+      range.selectNodeContents(el); // only THIS box, never the rest of the page
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    };
+    selectAllInside();
+    document.execCommand("insertText", false, text);
+    await wait(60); // editors re-render after the edit; read the box back only once they have
+    if (sameText(textOf(el), text)) return "insertText";
+    try {
+      selectAllInside();
+      const data = new DataTransfer();
+      data.setData("text/plain", text);
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      await wait(60);
+    } catch {
+      return null; // a page that rejects the fallback must still get the "could not mask" answer
+    }
+    return sameText(textOf(el), text) ? "paste" : null;
   }
 
   function banner(message, kind) {
@@ -38,10 +64,12 @@
     b.setAttribute("role", "alert");
     b.textContent = `Captain: ${message}`; // textContent only: never markup from a response
     Object.assign(b.style, {
-      position: "fixed", top: "12px", right: "12px", zIndex: "2147483647", maxWidth: "360px",
-      padding: "10px 14px", borderRadius: "8px", font: "14px system-ui, sans-serif",
+      position: "fixed", top: "50%", left: "50%", transform: "translate(-50%, -50%)",
+      zIndex: "2147483647", width: "min(420px, 90vw)", boxSizing: "border-box",
+      padding: "18px 24px", borderRadius: "12px", font: "600 17px/1.4 system-ui, sans-serif",
+      textAlign: "center",
       color: "#fff", background: kind === "block" ? "#b42318" : "#1d4ed8",
-      boxShadow: "0 4px 16px rgba(0,0,0,.25)",
+      boxShadow: "0 12px 48px rgba(0,0,0,.45)",
     });
     document.documentElement.appendChild(b);
     setTimeout(() => b.remove(), 9000);
@@ -63,10 +91,20 @@
         return;
       }
       if (answer.action === "send_masked") {
-        setText(el, answer.text);
+        const how = await setText(el, answer.text);
+        if (!how) {
+          // The box still holds the original text: sending it would leak what Captain masked.
+          banner("Personal data could not be masked in the message box, so it was not sent. Remove it and send again.", "block");
+          return;
+        }
+        console.info("[Captain] masked via", how);
         banner(answer.message, "info");
       }
       release(el);
+      if (answer.receipt) {
+        // Message released: let Captain count it as submitted. Never delays or blocks the user.
+        chrome.runtime.sendMessage({ type: "usage", receipt: answer.receipt }).catch(() => {});
+      }
     } catch {
       banner("Captain could not be reached, so this message was not sent.", "block");
     } finally {
@@ -90,6 +128,24 @@
     true,
   );
 
+  // Clicking Send is a send attempt as well as pressing Enter. ChatGPT's Send is a submit
+  // button inside the message form; without this a mouse click would skip the check.
+  document.addEventListener(
+    "click",
+    (e) => {
+      if (releasing || !e.isTrusted || !(e.target instanceof Element)) return;
+      const btn = e.target.closest('button[type="submit"]');
+      if (!btn || !btn.form) return;
+      const el = editableOf(btn.form.querySelector('textarea, [contenteditable="true"], [role="textbox"]'));
+      const text = el ? textOf(el).trim() : "";
+      if (!el || !text) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      guard(el, text);
+    },
+    true,
+  );
+
   document.addEventListener(
     "submit",
     (e) => {
@@ -104,3 +160,4 @@
     true,
   );
 })();
+

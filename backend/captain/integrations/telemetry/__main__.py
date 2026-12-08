@@ -1,6 +1,7 @@
 """Run a vendor usage import:  python -m captain.integrations.telemetry <source> [options]
 
     claude-code   Anthropic Claude Code analytics   (env ANTHROPIC_ADMIN_KEY)
+    claude-enterprise  Claude Enterprise tokens and cost (env ANTHROPIC_ANALYTICS_KEY)
     copilot       GitHub Copilot per-user usage     (env GITHUB_TOKEN; --org ORG)
     csv           a vendor export plus a column mapping (--file F --mapping M.json)
     discovery     a proxy / DNS / IdP log export plus a mapping: records BYPASS_DETECTED
@@ -21,6 +22,7 @@ import sys
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from captain.config import build_from_env
 from captain.envfile import current_env
@@ -32,11 +34,18 @@ from captain.integrations.telemetry.base import (
     RecordSource,
     import_records,
 )
+from captain.integrations.telemetry.claude_analytics import ClaudeEnterpriseAnalytics
 from captain.integrations.telemetry.claude_code import ClaudeCodeAnalytics
 from captain.integrations.telemetry.copilot import CopilotUsers
 from captain.integrations.telemetry.csv_import import read_csv
 from captain.integrations.telemetry.desktop_mcp import scan_configs
 from captain.integrations.telemetry.discovery import read_discovery
+
+
+def _json_file(path: Path) -> Any:
+    """Read a JSON file. `utf-8-sig` also accepts the byte-order mark that Windows
+    PowerShell adds when it writes `-Encoding utf8`; plain UTF-8 files read the same."""
+    return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
 def _days(end: date, n: int) -> list[date]:
@@ -45,7 +54,17 @@ def _days(end: date, n: int) -> list[date]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="captain-import", description=__doc__)
-    ap.add_argument("source", choices=["claude-code", "copilot", "csv", "discovery", "desktop-mcp"])
+    ap.add_argument(
+        "source",
+        choices=[
+            "claude-code",
+            "claude-enterprise",
+            "copilot",
+            "csv",
+            "discovery",
+            "desktop-mcp",
+        ],
+    )
     ap.add_argument("--day", type=date.fromisoformat)
     ap.add_argument("--days", type=int, default=1)
     ap.add_argument("--org")
@@ -58,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
 
     env = current_env()
     end = a.day or (datetime.now(UTC).date() - timedelta(days=1))
-    actors = ActorMap(json.loads(a.actor_map.read_text()) if a.actor_map else None)
+    actors = ActorMap(_json_file(a.actor_map) if a.actor_map else None)
     built, _ = build_from_env()
 
     total = ImportResult()
@@ -82,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
                 ap.error(f"{a.source} needs --file and --mapping")
             reader = read_discovery if a.source == "discovery" else read_csv
             runs.append(
-                reader(a.file.read_text(encoding="utf-8-sig"), json.loads(a.mapping.read_text()))
+                reader(a.file.read_text(encoding="utf-8-sig"), _json_file(a.mapping))
             )
         else:
             src: RecordSource
@@ -90,6 +109,10 @@ def main(argv: list[str] | None = None) -> int:
                 if not env.get("ANTHROPIC_ADMIN_KEY"):
                     ap.error("set ANTHROPIC_ADMIN_KEY in the environment")
                 src = ClaudeCodeAnalytics(env["ANTHROPIC_ADMIN_KEY"])
+            elif a.source == "claude-enterprise":
+                if not env.get("ANTHROPIC_ANALYTICS_KEY"):
+                    ap.error("set ANTHROPIC_ANALYTICS_KEY in the environment")
+                src = ClaudeEnterpriseAnalytics(env["ANTHROPIC_ANALYTICS_KEY"])
             else:
                 if not a.org or not env.get("GITHUB_TOKEN"):
                     ap.error("copilot needs --org and GITHUB_TOKEN in the environment")

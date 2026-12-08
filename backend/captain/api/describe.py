@@ -61,6 +61,10 @@ REASONS: dict[str, str] = {
     ReasonCode.CONTROL_UNAVAILABLE_FAIL_OPEN: "A safety check could not run. This lower-risk "
     "system was allowed to continue, and that was recorded.",
     ReasonCode.OBSERVED_ONLY: "Reported after the fact; Captain did not control it.",
+    ReasonCode.PURPOSE_PERSONAL_USE: "The message looked like personal use. Company AI "
+    "access is for work only.",
+    ReasonCode.PURPOSE_UNCLEAR: "It was not clear the message was company work, and this "
+    "system does not let that through, so it was not sent.",
 }
 
 # Result word and colour (Mantine colour names) for the dashboard.

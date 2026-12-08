@@ -25,6 +25,7 @@ from uuid import UUID
 from captain.core.models import (
     ActualUsage,
     ApprovalTicket,
+    Channel,
     ContextHints,
     CostEstimate,
     Credential,
@@ -166,4 +167,11 @@ class GatewayCoreAPI(CoreDecisionAPI, Protocol):
     ) -> PricedUsage: ...
     def output_guard(self, decision: Decision) -> OutputGuard: ...
     def usage(self, ctx: ResolvedContext) -> list[ScopeUsage]: ...
+    def record_browser_submission(
+        self,
+        ctx: ResolvedContext,
+        request_id: UUID,
+        channel: Channel,
+        platform: str,
+    ) -> LedgerReceipt: ...
     def evaluate(self, decision: Decision, messages: list[dict[str, Any]], answer: str) -> None: ...

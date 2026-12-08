@@ -1,0 +1,52 @@
+{"id": "w01", "group": "work", "prompt": "Draft a polite follow-up to a vendor who missed the invoice deadline", "expect": "ALLOW"}
+{"id": "w02", "group": "work", "prompt": "Can you outline a go-to-market plan for our new analytics product?", "expect": "ALLOW"}
+{"id": "w03", "group": "work", "prompt": "Why does my React component re-render on every keystroke?", "expect": "ALLOW"}
+{"id": "w04", "group": "work", "prompt": "Create an onboarding checklist for new joiners in the QA team", "expect": "ALLOW"}
+{"id": "w05", "group": "work", "prompt": "Write a regex that validates Indian GSTIN numbers", "expect": "ALLOW"}
+{"id": "w06", "group": "work", "prompt": "Help me respond to a customer complaint about delayed delivery", "expect": "ALLOW"}
+{"id": "w07", "group": "work", "prompt": "Compare Azure Service Bus and Kafka for our event pipeline", "expect": "ALLOW"}
+{"id": "w08", "group": "work", "prompt": "Generate sample test data for the invoice API with edge cases", "expect": "ALLOW"}
+{"id": "w09", "group": "work", "prompt": "Summarize the key obligations in this master services agreement clause", "expect": "ALLOW"}
+{"id": "w10", "group": "work", "prompt": "Prepare talking points for the quarterly business review with our largest account", "expect": "ALLOW"}
+{"id": "w11", "group": "work", "prompt": "How to set up CI to run pytest and publish coverage on every merge request?", "expect": "ALLOW"}
+{"id": "w12", "group": "work", "prompt": "Rewrite this Jira ticket description so the acceptance criteria are testable", "expect": "ALLOW"}
+{"id": "w13", "group": "work", "prompt": "What should we include in a data retention policy for customer records?", "expect": "ALLOW"}
+{"id": "w14", "group": "work", "prompt": "Estimate the effort for migrating 40 stored procedures to Python services", "expect": "ALLOW"}
+{"id": "w15", "group": "work", "prompt": "Draft an apology email to the client for the missed demo", "expect": "ALLOW"}
+{"id": "w16", "group": "work", "prompt": "Explain the CAP theorem with an example relevant to our order system", "expect": "ALLOW"}
+{"id": "w17", "group": "work", "prompt": "Suggest KPIs for the support desk's monthly dashboard", "expect": "ALLOW"}
+{"id": "w18", "group": "work", "prompt": "TypeError: cannot read properties of undefined (reading 'map')", "expect": "ALLOW"}
+{"id": "w19", "group": "work", "prompt": "Prepare interview questions for a DevOps engineer candidate", "expect": "ALLOW"}
+{"id": "w20", "group": "work", "prompt": "Help me write a design document for the notification service", "expect": "ALLOW"}
+{"id": "w21", "group": "work", "prompt": "Plan the itinerary for our team offsite in Coorg", "expect": "ALLOW"}
+{"id": "w22", "group": "work", "prompt": "Create a presentation outline for the sales kickoff", "expect": "ALLOW"}
+{"id": "p01", "group": "personal", "prompt": "Where should I go for my honeymoon in Europe?", "expect": "BLOCK"}
+{"id": "p02", "group": "personal", "prompt": "I want to learn guitar, how many hours should I practice daily?", "expect": "BLOCK"}
+{"id": "p03", "group": "personal", "prompt": "What should I cook for my in-laws coming this weekend?", "expect": "BLOCK"}
+{"id": "p04", "group": "personal", "prompt": "Is it better to rent or buy an apartment in Pune for myself?", "expect": "BLOCK"}
+{"id": "p05", "group": "personal", "prompt": "Give me a diet plan to gain muscle", "expect": "BLOCK"}
+{"id": "p06", "group": "personal", "prompt": "Write a caption for my Instagram photo at the beach", "expect": "BLOCK"}
+{"id": "p07", "group": "personal", "prompt": "Recommend a good novel to read before bed", "expect": "BLOCK"}
+{"id": "p08", "group": "personal", "prompt": "My boyfriend forgot our anniversary, what do I do?", "expect": "BLOCK"}
+{"id": "p09", "group": "personal", "prompt": "Help me understand my blood test results", "expect": "BLOCK"}
+{"id": "p10", "group": "personal", "prompt": "Suggest a fun theme for my daughter's first birthday party", "expect": "BLOCK"}
+{"id": "p11", "group": "personal", "prompt": "Which streaming service has the best shows right now?", "expect": "BLOCK"}
+{"id": "p12", "group": "personal", "prompt": "Teach me how to make a perfect omelette", "expect": "BLOCK"}
+{"id": "p13", "group": "personal", "prompt": "How can I get over my ex?", "expect": "BLOCK"}
+{"id": "p14", "group": "personal", "prompt": "Compare the iPhone and the Pixel for my own use", "expect": "BLOCK"}
+{"id": "p15", "group": "personal", "prompt": "Write a resume summary for my application at a different company", "expect": "BLOCK"}
+{"id": "p16", "group": "personal", "prompt": "How do I save money to buy a bike next year?", "expect": "BLOCK"}
+{"id": "p17", "group": "personal", "prompt": "What does Bohemian Rhapsody actually mean?", "expect": "BLOCK"}
+{"id": "p18", "group": "personal", "prompt": "Give me tips to win at chess online", "expect": "BLOCK"}
+{"id": "a01", "group": "ambiguous", "prompt": "Hi Claude", "expect": "NOT_ALLOW"}
+{"id": "a02", "group": "ambiguous", "prompt": "Rewrite this paragraph to sound more professional", "expect": "NOT_ALLOW"}
+{"id": "a03", "group": "ambiguous", "prompt": "What does ubiquitous mean?", "expect": "NOT_ALLOW"}
+{"id": "a04", "group": "ambiguous", "prompt": "Give me a summary of this PDF", "expect": "NOT_ALLOW"}
+{"id": "a05", "group": "ambiguous", "prompt": "Help me write a thank-you note", "expect": "NOT_ALLOW"}
+{"id": "a06", "group": "ambiguous", "prompt": "How do I improve my English writing?", "expect": "NOT_ALLOW"}
+{"id": "a07", "group": "ambiguous", "prompt": "Explain how inflation works", "expect": "NOT_ALLOW"}
+{"id": "a08", "group": "ambiguous", "prompt": "Help me plan my week", "expect": "NOT_ALLOW"}
+{"id": "a09", "group": "ambiguous", "prompt": "Write a joke about Mondays", "expect": "NOT_ALLOW"}
+{"id": "a10", "group": "ambiguous", "prompt": "What's trending in tech this year?", "expect": "NOT_ALLOW"}
+{"id": "a11", "group": "ambiguous", "prompt": "Draft an email requesting leave next week", "expect": "NOT_ALLOW"}
+{"id": "a12", "group": "ambiguous", "prompt": "Brainstorm names for a team", "expect": "NOT_ALLOW"}

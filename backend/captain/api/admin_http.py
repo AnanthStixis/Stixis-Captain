@@ -37,6 +37,10 @@ from captain.api.admin_queries import (
     AdminQueries,
     ResolvingQueries,
     alert_view,
+    browser_usage_by_dimension,
+    browser_usage_detail,
+    browser_usage_from_entries,
+    browser_usage_total,
     event_view,
     key_view,
     principal_view,
@@ -50,6 +54,7 @@ from captain.api.org import InMemoryOrganizationStore, InviteService, Organizati
 from captain.api.signin_mail import SignInMailer
 from captain.api.sso_live import LiveSso
 from captain.api.state import InMemoryStateStore
+from captain.api.vendor_usage import vendor_usage_from_entries
 from captain.core.admin import AdminActor, AdminService
 from captain.core.budget.model import BudgetDefinition, Period, RateLimitDefinition
 from captain.core.context.service import Application, ControlDowngradeError, Project
@@ -102,7 +107,9 @@ def _csv_cell(v: Any) -> Any:
     return "" if v is None else v
 
 
-CALL_EVENTS = {"call.allowed", "call.masked", "call.refused", "call.observed", "tool.held"}
+CALL_EVENTS = {
+    "call.allowed", "call.masked", "call.refused", "call.observed", "tool.held",
+}  # fmt: skip
 EVAL_EVENTS = {"evaluation.scored", "evaluation.failed"}
 ADMIN_EVENTS = {
     "key.issued",
@@ -229,6 +236,8 @@ def _join_costs(items: list[dict[str, Any]], usage: list[Any]) -> None:
     by_req: dict[str, Any] = {}
     for u in usage:
         rid = u.body.get("request_id")
+        if u.event_type == "usage.settled" and u.body.get("channel") == "BROWSER":
+            continue  # a web-chat usage record has no priced usage: nothing was charged
         if rid and (rid not in by_req or u.event_type == "usage.settled"):
             by_req[rid] = u  # a settled cost wins over a release
     seen: set[str] = set()
@@ -578,7 +587,8 @@ def create_admin_app(
                 if etype == "call.refused":
                     refusals[reason] += n
                     daily[day]["refused"] += n
-            elif etype == "usage.settled":
+            elif etype == "usage.settled" and source:
+                # Records without a priced usage (browser prompt counts) are not governed spend.
                 spend += cost
                 if source != "PROVIDER_REPORTED":
                     est += cost
@@ -587,6 +597,7 @@ def create_admin_app(
                 daily[day]["spend_micros"] += cost
                 by_model[str(model or "unknown")] += cost
         p50, p95 = queries.latency_percentiles(since, until)
+        browser = browser_usage_total(queries.events(since, until))
         return {
             "period_days": days,
             "governed_calls": coverage.get("GOVERNED", 0),
@@ -597,6 +608,7 @@ def create_admin_app(
             "spend_micros": spend,
             "estimated_spend_micros": est,
             "tokens": {"input": tokens_in, "output": tokens_out},
+            "browser": browser,
             "latency_ms": {"p50": p50, "p95": p95},
             "spend_by_model": dict(by_model.most_common(10)),
             "daily": [{"day": k, **v} for k, v in sorted(daily.items())],
@@ -609,6 +621,10 @@ def create_admin_app(
                 "estimated_spend": (
                     "Cost computed from text length when the provider did not report usage."
                 ),
+                "browser": (
+                    "Browser extension prompts, counted by Captain. Not spend and not part "
+                    "of the figures above: tokens and cost come only from AI vendor reports."
+                ),
             },
         }
 
@@ -618,12 +634,48 @@ def create_admin_app(
         a: Actor,
         by: str = Query("principal", pattern="^(principal|project|app|cost_centre|team|model)$"),
         days: int = Query(30, ge=1, le=366),
+        module: str | None = Query(None, pattern="^(browser|browser_detail|vendor)$"),
+        tz_offset_minutes: int = Query(0, ge=-840, le=840),
+        period: str = Query("day", pattern="^(day|week|month)$"),
+        group: str = Query("employee", pattern="^(employee|model)$"),
     ) -> dict[str, Any]:
         """Governed usage grouped by person, project, application, cost centre, team or model.
         Built from settled calls (each carries the scopes it was charged to); refusals are
-        counted per person only, because a refusal happens before a project is charged."""
+        counted per person only, because a refusal happens before a project is charged.
+        `browser_items` carries the browser extension's prompt counts for the same grouping,
+        apart from the governed rows (see `browser_usage_by_dimension`).
+
+        `module=browser` instead returns the browser extension's usage per employee with a
+        per-platform breakdown: prompts, allowed, blocked and submitted. These are counts
+        Captain recorded, kept apart from the governed spend above. The extension has no token
+        or cost figure: only the AI vendor's own usage report has them. Each employee also
+        has a `daily` list; `tz_offset_minutes` (IST = 330) decides where a day starts."""
         can(a, Permission.USAGE_READ)
         since, until = _period(days)
+        if module == "vendor":
+            # Vendor-reported tokens and cost (Claude Enterprise): actual figures, never mixed
+            # into the governed rows, newest revision of each day only.
+            return vendor_usage_from_entries(queries.events(since, until), days, period, group)
+        if module == "browser":
+            names = {p.id: p.display_name for p in queries.principals()}
+            return {
+                "module": "browser",
+                "period_days": days,
+                "day_offset_minutes": tz_offset_minutes,
+                "basis": "recorded counts only; no token or cost figures",
+                "employees": browser_usage_from_entries(
+                    queries.events(since, until), names, tz_offset_minutes
+                ),
+            }
+        if module == "browser_detail":
+            detail = browser_usage_detail(queries.events(since, until), by)
+            return {
+                "module": "browser_detail",
+                "period_days": days,
+                "basis": "recorded counts only; no token or cost figures",
+                "truncated": len(detail) > 500,
+                "items": detail[:500],
+            }
         rows: dict[str, dict[str, Any]] = {}
         for key, calls, tin, tout, cost, est_cost, refused in queries.usage_by(by, since, until):
             rows[key] = {
@@ -639,7 +691,15 @@ def create_admin_app(
             {"key": k, **r, "share_pct": round(100 * r["cost_micros"] / total, 1) if total else 0.0}
             for k, r in sorted(rows.items(), key=lambda kv: (-kv[1]["cost_micros"], kv[0]))
         ][:100]
-        return {"by": by, "period_days": days, "total_cost_micros": total, "items": items}
+        return {
+            "by": by,
+            "period_days": days,
+            "total_cost_micros": total,
+            "items": items,
+            # Browser counts sit beside the governed rows, never inside them: they carry no
+            # cost, so they add nothing to cost, share or totals above.
+            "browser_items": browser_usage_by_dimension(queries.events(since, until), by)[:100],
+        }
 
     # ----------------------------------------------------------------- policy
     @app.get("/admin/v1/policy")
@@ -715,11 +775,23 @@ def create_admin_app(
         a: Actor,
         by: str = Query("principal", pattern="^(principal|project|app|cost_centre|team|model)$"),
         days: int = Query(30, ge=1, le=366),
+        include: str | None = Query(None, pattern="^browser$"),
     ) -> Response:
         data = usage_breakdown(a, by, days)
         fields = ["key", "calls", "refused", "tokens_in", "tokens_out", "cost_micros",
                   "estimated_cost_micros", "share_pct"]  # fmt: skip
-        return _csv(f"captain-usage-by-{by}.csv", data["items"], fields)
+        rows = data["items"]
+        if include == "browser":
+            # Same rows as the page's Browser adapter section (all of them, not the first 500).
+            # Every column is a recorded count; the browser has no token or cost columns.
+            since, until = _period(days)
+            fields += ["section", "platform", "module", "prompts", "allowed", "blocked",
+                       "submitted"]  # fmt: skip
+            rows = [{**r, "section": "governed"} for r in rows] + [
+                {**r, "section": "browser"}
+                for r in browser_usage_detail(queries.events(since, until), by)
+            ]
+        return _csv(f"captain-usage-by-{by}.csv", rows, fields)
 
     @app.get("/admin/v1/events.csv", response_model=None)
     def events_csv(
@@ -1364,7 +1436,7 @@ def create_admin_app(
     def set_price(a: Actor, alias: str, body: PriceBody) -> dict[str, str]:
         can(a, Permission.REGISTER_WRITE)
         cat, reg = core.m.prices, core.m.registry
-        model = reg.usable_model(alias) if reg else None
+        model = None if reg is None else reg.usable_model(alias)
         if cat is None or model is None:
             raise HTTPException(404, {"error": "NOT_FOUND", "message": "no such enabled model"})
         now = datetime.now(UTC)
@@ -1373,7 +1445,8 @@ def create_admin_app(
             return None if v is None else round(v * 1_000_000)
 
         price = ModelPrice(
-            alias, model.provider_id, "console-" + now.strftime("%Y%m%d%H%M%S%f"),
+            alias, model.provider_id,
+            "console-" + now.strftime("%Y%m%d%H%M%S%f"),
             now - timedelta(seconds=1), micro(body.input_usd_per_m) or 0,
             micro(body.output_usd_per_m) or 0,
             cached_input_per_m=micro(body.cached_input_usd_per_m),

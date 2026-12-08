@@ -17,6 +17,7 @@ from captain.core.models import (
     DecisionType,
     GovernanceRequest,
     GuardrailFinding,
+    PurposeEvidence,
     ReasonCode,
 )
 from captain.core.risk import RiskAssessment, ToolFacts
@@ -38,6 +39,10 @@ class PolicyResult(BaseModel):
     policy_bundle: str
     policy_version: str
     limits: dict[str, Any] = {}
+    # Purpose check: the mode in force ("log" or "enforce") and what enforcement WOULD decide
+    # (ALLOW / REVIEW / BLOCK), so log mode can be measured. Empty when no check ran.
+    purpose_mode: str = ""
+    purpose_shadow: str = ""
 
 
 class PolicyEngine(Protocol):
@@ -49,6 +54,7 @@ def build_input(
     findings: tuple[GuardrailFinding, ...],
     tool: ToolFacts | None = None,
     risk: RiskAssessment | None = None,
+    purpose: PurposeEvidence | None = None,
 ) -> dict[str, Any]:
     """The OPA input contract. Content never goes to OPA — only finding metadata."""
     ctx = request.context
@@ -88,7 +94,15 @@ def build_input(
         "findings": [
             {"type": f.type.value, "entity": f.entity, "score": f.score} for f in findings
         ],
+        # Present only when the purpose check ran. Labels and confidences, never text.
+        **({"purpose": _purpose_input(purpose)} if purpose else {}),
     }
+
+
+def _purpose_input(p: PurposeEvidence) -> dict[str, Any]:
+    """The purpose verdict for policy: a label and a confidence, never text."""
+    a = p.prompt
+    return {"prompt": {"label": a.label.value, "confidence": a.confidence}}
 
 
 class OpaPolicyEngine:

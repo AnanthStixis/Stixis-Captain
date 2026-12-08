@@ -885,3 +885,83 @@ def test_pg_company_store_round_trip(pg: Engine) -> None:
     assert got is not None and got["status"] == "active"
     assert got["details"]["company_name"] == "ABC Pvt Ltd"
     assert [d["code"] for d in st.all()] == ["abc", "xyz"] and st.get("nope") is None
+
+
+def test_browser_events_leave_governed_usage_alone_and_report_the_same_in_pg(pg: Engine) -> None:
+    from typing import Any
+    from uuid import uuid4
+
+    from captain.api.admin_queries import (
+        PgAdminQueries,
+        browser_usage_detail,
+        browser_usage_total,
+        usage_from_entries,
+    )
+    from captain.core.models import ActualUsage, TokenUsage, UsageSource
+
+    dims = ("principal", "project", "app", "cost_centre", "team", "model")
+    svc, _ = _ledger(pg)
+    for i in range(6):  # gateway traffic
+        who = f"u{i % 2}"
+        svc.enqueue(UsageEvent(
+            trace_id=f"g{i}", event_type=EventType.USAGE_SETTLED, channel=Channel.API,
+            coverage=CoverageClass.GOVERNED, principal_id=who, register_id="AI-1",
+            model="claude-sonnet",
+            usage=ActualUsage(
+                usage=TokenUsage(input_tokens=10 + i, output_tokens=5 + i),
+                source=UsageSource.PROVIDER_REPORTED, cost=100 + i, price_version="v1",
+                latency_ms=20, provider="mock",
+            ),
+            details={"scopes": f"org:o,project:p{i % 2},app:a1,principal:{who},model:claude-sonnet"},
+        ))  # fmt: skip
+    svc.write_pending()
+    q = PgAdminQueries(pg)
+    before = {by: sorted(q.usage_by(by, None, None), key=repr) for by in dims}
+
+    def browser(etype: Any, rid: Any, who: str, platform: str, **d: Any) -> None:
+        svc.enqueue(UsageEvent(
+            trace_id=uuid4().hex, request_id=rid, event_type=etype, channel=Channel.BROWSER,
+            coverage=CoverageClass.GOVERNED, principal_id=who, register_id="AI-1",
+            details={"platform": platform, **d},
+        ))  # fmt: skip
+
+    ids = {n: uuid4() for n in ("r1", "r2", "r3", "r4", "r5", "r6")}
+    base = {"basis": "submitted"}
+    sc_a = "org:o,team:t1,project:p1,app:app-a,principal:emp-a"
+    plan = [  # the same six requests as tests/unit/test_browser_usage_detail.py
+        ("r1", "emp-a", "chatgpt", True, True, sc_a),
+        ("r2", "emp-a", "chatgpt", True, True, sc_a),
+        ("r3", "emp-a", "gemini", True, True, sc_a),
+        ("r4", "emp-b", "chatgpt", False, False, None),
+        ("r5", "emp-b", "chatgpt", True, True, None),
+        ("r6", "emp-b", "chatgpt", True, True, "org:o,team:t2,principal:emp-b"),
+    ]
+    for n, who, platform, ok, was_sent, scopes in plan:
+        browser(EventType.CALL_ALLOWED if ok else EventType.CALL_REFUSED, ids[n], who, platform)
+        if was_sent:
+            extra = {"attribution": scopes} if scopes else {}
+            browser(EventType.USAGE_SETTLED, ids[n], who, platform, **base, **extra)
+        if n == "r3":  # a duplicate report for the same request
+            browser(EventType.USAGE_SETTLED, ids[n], who, platform, attribution=scopes, **base)
+    svc.write_pending()
+
+    after = {by: sorted(q.usage_by(by, None, None), key=repr) for by in dims}
+    for by in dims:
+        if by == "principal":  # a stopped prompt may add a refusal row, never calls or cost
+            assert all(r in after[by] for r in before[by])
+            assert all(r[1] == 0 and r[4] == 0 for r in after[by] if r not in before[by])
+        else:
+            assert after[by] == before[by], by
+    entries = q.events(None, None)
+    for by in dims:  # PostgreSQL and in-memory aggregation agree with browser events present
+        if by != "principal":
+            assert after[by] == sorted(usage_from_entries(entries, by), key=repr), by
+    total = browser_usage_total(entries)
+    expect = {"prompts": 6, "allowed": 5, "blocked": 1, "submitted": 5}
+    assert {k: total[k] for k in expect} == expect
+    for by in dims:
+        rows = browser_usage_detail(entries, by)
+        if by == "model":  # the extension never learns which model answered
+            assert rows == []
+            continue
+        assert {k: sum(r[k] for r in rows) for k in expect} == expect, by

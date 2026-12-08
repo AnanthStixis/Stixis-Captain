@@ -17,14 +17,17 @@ governable), so it cannot become a silent bypass.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import json
 import logging
+import secrets
 import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, TypeVar
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -80,6 +83,12 @@ PASSTHROUGH = {
 }
 DEFAULT_MAX_OUTPUT = 1024
 log = logging.getLogger("captain.gateway")
+if not logging.getLogger().handlers:  # under uvicorn nothing shows our lines, so add a console handler
+    _h = logging.StreamHandler()
+    _h.setFormatter(logging.Formatter("%(levelname)s:     %(message)s"))
+    log.addHandler(_h)
+    log.setLevel(logging.INFO)
+    log.propagate = False
 
 
 class GatewayError(Exception):
@@ -131,6 +140,63 @@ class BrowserCheckBody(BaseModel):
     site: str = Field(min_length=1, max_length=253, pattern=r"^[A-Za-z0-9.-]+$")  # host only
     text: str = Field(min_length=1, max_length=100_000)
     session_id: str | None = Field(default=None, max_length=100)
+
+
+class BrowserUsageBody(BaseModel):
+    """The extension tells Captain that an allowed prompt was released to the AI website.
+    Only the receipt from the check answer is sent: who, which request, which site and how
+    long the text was are all inside it and cannot be changed by the browser."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    receipt: str = Field(min_length=20, max_length=800)
+
+
+# AI websites the extension watches, mapped to the platform name used in reports.
+_PLATFORMS = {
+    "chatgpt.com": "chatgpt",
+    "chat.openai.com": "chatgpt",
+    "claude.ai": "claude",
+    "gemini.google.com": "gemini",
+}
+RECEIPT_TTL_S = 1800  # a usage report must follow its check within 30 minutes
+
+
+def _platform_of(site: str) -> str:
+    host = site.lower()
+    for known, name in _PLATFORMS.items():
+        if host == known or host.endswith("." + known):
+            return name
+    return "other"
+
+
+def _receipt_issue(
+    key: bytes, request_id: str, principal_id: str, platform: str, chars: int
+) -> str:
+    """A signed, expiring proof that THIS person's check of THIS request was allowed."""
+    payload = {"r": request_id, "p": principal_id, "s": platform, "c": chars,
+               "e": int(time.time()) + RECEIPT_TTL_S}  # fmt: skip
+    body = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode())
+    sig = hmac.new(key, body, hashlib.sha256).hexdigest()
+    return f"{body.decode().rstrip('=')}.{sig}"
+
+
+def _receipt_open(key: bytes, receipt: str, principal_id: str) -> dict[str, Any] | None:
+    """The receipt's contents, or None if it is forged, expired or someone else's."""
+    try:
+        body, sig = receipt.rsplit(".", 1)
+        padded = body + "=" * (-len(body) % 4)
+        good = hmac.new(key, padded.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, good):
+            return None
+        data = json.loads(base64.urlsafe_b64decode(padded))
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("p") != principal_id:
+        return None
+    if int(data.get("e", 0)) < time.time():
+        return None
+    return data
 
 
 class EmbeddingsBody(BaseModel):
@@ -218,10 +284,13 @@ def create_gateway_app(
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
     captain_hosts: tuple[str, ...] = (),
     desktop_actors: Mapping[str, str] | None = None,
+    receipt_key: bytes | None = None,
 ) -> FastAPI:
     """`state` holds idempotency markers (content-free); use PgStateStore with several
-    gateway replicas."""
+    gateway replicas. `receipt_key` signs browser usage receipts; replicas must share it
+    (without one, a random per-process key is used, which is only right for one process)."""
     idem = state or InMemoryStateStore(ttl_s=24 * 3600)
+    rkey = receipt_key or secrets.token_bytes(32)
     app = FastAPI(title="Captain API Gateway", version="1", docs_url=None, redoc_url=None)
     app.add_middleware(BodyLimitMiddleware, max_bytes=max_body_bytes)
 
@@ -255,6 +324,7 @@ def create_gateway_app(
         """Everything before the provider call, shared by every wire format: inspect,
         claim idempotency, decide, mask, bound output, reserve budget, route."""
         spots = _texts(messages)
+        last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
         req = GovernanceRequest(
             trace_id=f"gw-{uuid4().hex[:12]}",
             context=ctx,
@@ -267,6 +337,7 @@ def create_gateway_app(
                     trusted=tr,
                     # Text being indexed is not a request someone typed (personal use).
                     role="system" if documents else _ROLES.get(str(messages[i].get("role"))),
+                    is_prompt=(i == last_user),
                 )
                 for i, _, t, tr in spots
             ),
@@ -852,14 +923,29 @@ def create_gateway_app(
         Honest limit: this governs what the extension submits through it. It cannot see
         another browser, another profile, a direct API call or a desktop app."""
         ctx = caller(authorization, (x_forwarded_for or "").split(",")[0].strip() or None)
+        platform = _platform_of(body.site)
         req = GovernanceRequest(
             trace_id=f"br-{uuid4().hex[:12]}",
             context=ctx,
             channel=Channel.BROWSER,
             action=ActionType.WEB_SUBMIT,
-            contents=(ContentRef(text=body.text, trusted=True, role="user"),),
+            platform=platform,
+            contents=(ContentRef(text=body.text, trusted=True, role="user", is_prompt=True),),
         )
         d = core.decide(req)
+        pur = d.purpose
+        log.info(
+            "browser check: site=%s decision=%s reason=%s purpose=%s confidence=%s mode=%s chars=%d principal=%s request=%s",
+            body.site,
+            d.decision.value,
+            d.reason_code.value,
+            pur.prompt.label.value if pur else "not_assessed",
+            f"{pur.prompt.confidence:.2f}" if pur else "-",
+            pur.mode if pur else "-",
+            len(body.text),
+            ctx.principal.id,
+            d.request_id,
+        )
         masked: str | None = None
         if d.permits_execution and d.redacted_contents:
             masked = d.redacted_contents[0].text
@@ -867,6 +953,16 @@ def create_gateway_app(
         message = d.explanation
         if d.decision is DecisionType.REQUIRE_APPROVAL:
             message = "This needs human approval, which a web page cannot wait for."
+        purpose = d.purpose
+        # Proof for the usage report that follows once the extension releases the message.
+        # The length counted is the text that will actually be sent (masked text if masked).
+        receipt = (
+            _receipt_issue(
+                rkey, str(d.request_id), ctx.principal.id, platform, len(masked or body.text)
+            )
+            if allowed
+            else None
+        )
         resp = JSONResponse(
             {
                 "decision": d.decision.value if allowed else "BLOCK",
@@ -876,9 +972,48 @@ def create_gateway_app(
                 "masked_text": masked,
                 "site": body.site,
                 "request_id": str(d.request_id),
+                "receipt": receipt,
+                # Why the purpose check decided as it did: label, confidence, category codes.
+                "purpose": {
+                    "label": purpose.prompt.label.value,
+                    "confidence": purpose.prompt.confidence,
+                    "signals": list(purpose.prompt.signals),
+                    "classifier": purpose.prompt.version,
+                    # "log" = recorded only; "enforce" = binding. would_decide is what
+                    # enforcement would have done, so log mode can be measured.
+                    "mode": purpose.mode,
+                    "would_decide": purpose.would_decide,
+                }
+                if purpose
+                else None,
             }
         )
         return _with_headers(resp, d)
+
+    @app.post("/v1/browser/usage", response_model=None)
+    def browser_usage(
+        body: BrowserUsageBody,
+        authorization: Annotated[str | None, Header()] = None,
+        x_forwarded_for: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        """The extension released an allowed prompt: record that it was submitted. Only the
+        prompt is counted, with no tokens and no cost. The receipt from /v1/browser/check
+        says who sent which request to which platform, so a browser cannot report usage for
+        someone else, for a blocked or unknown request, or twice (the first report wins; a
+        repeat is acknowledged and ignored)."""
+        ctx = caller(authorization, (x_forwarded_for or "").split(",")[0].strip() or None)
+        r = _receipt_open(rkey, body.receipt, ctx.principal.id)
+        if r is None:
+            raise GatewayError(403, ReasonCode.AUTH_INVALID.value, "invalid or expired receipt")
+        request_id = str(r["r"])
+        if not idem.claim("browser_usage", request_id, ctx.principal.id, {"platform": r["s"]}):
+            return JSONResponse({"recorded": False, "duplicate": True})
+        try:
+            core.record_browser_submission(ctx, UUID(request_id), Channel.BROWSER, str(r["s"]))
+        except Exception:
+            idem.delete("browser_usage", request_id)  # let the extension retry
+            raise
+        return JSONResponse({"recorded": True, "duplicate": False})
 
     @app.post("/v1/desktop/report")
     def desktop_report(
