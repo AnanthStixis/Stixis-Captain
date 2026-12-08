@@ -62,3 +62,15 @@ def test_the_activity_page_says_it_is_worth_a_check() -> None:
          "details": {"flags": r.LINK}}
     )  # fmt: skip
     assert "Worth a check" in got["summary"] and "web link" in got["why"]
+
+
+def test_the_activity_row_of_a_flagged_request_says_worth_a_check() -> None:
+    from captain.api.describe import with_answer_flags
+
+    row = {"summary": "Went through.", "why": None}
+    with_answer_flags(row, f"{r.LINK},{r.CITATION}")
+    assert row["summary"] == "Went through. Worth a check."
+    assert "web link" in str(row["answer_check"]) and row["why"] == row["answer_check"]
+    plain = {"summary": "Went through."}
+    with_answer_flags(plain, "")
+    assert plain == {"summary": "Went through."}

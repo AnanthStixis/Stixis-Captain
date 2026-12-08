@@ -78,6 +78,7 @@ _STRONG = re.compile(
     r"|expense|leave|travel)"
     r"|(?:put|turn|convert|format|organi[sz]e)\s+(?:these|this|the|my)\s+\w+\s+(?:into|as|in)\s+"
     r"(?:a\s+)?(?:table|bullets?|bullet\s+points|list|summary|markdown|csv|json)"
+    r"|hr|human\s+resources|paid\s+leaves?|days?\s+of\s+(?:paid\s+)?leaves?|leaves?\s+days?|pto"
     r"|gratuity|probation|increment|handover|hand-over|knowledge\s+transfer|leadership"
     r"|q[1-4]\s+(?:results|review|report|targets?)|nda|non-?disclosure|agreements?|clauses?"
     r"|liabilit(?:y|ies)|indemnit\w+|confidential\w*|terms\s+and\s+conditions"

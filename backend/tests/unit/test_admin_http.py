@@ -254,6 +254,35 @@ def test_overview_events_and_request_detail(env: Any) -> None:
     assert {e["event_type"] for e in detail["events"]} == {"call.allowed", "usage.settled"}
 
 
+def test_activity_row_says_worth_a_check_when_the_answer_was_flagged(env: Any) -> None:
+    from captain.core.models import Channel, CoverageClass, EventType, UsageEvent
+
+    h, c = env
+    activity(h)
+    paid = next(
+        i
+        for i in c.get("/admin/v1/events?days=7", headers=H()).json()["items"]
+        if i.get("charge") == "charged"
+    )
+    h.core.m.ledger.enqueue(
+        UsageEvent(
+            request_id=paid["request_id"],
+            trace_id="t",
+            event_type=EventType.ANSWER_FLAGGED,
+            channel=Channel.API,
+            coverage=CoverageClass.GOVERNED,
+            principal_id=paid["principal_id"],
+            register_id=paid["register_id"],
+            details={"flags": "LINK"},
+        )
+    )
+    h.core.m.ledger.write_pending()
+    ev = c.get("/admin/v1/events?days=7", headers=H()).json()
+    assert ev["total"] == 2  # still one row per message
+    row = next(i for i in ev["items"] if i["request_id"] == paid["request_id"])
+    assert row["summary"] == "Went through. Worth a check." and "web link" in row["why"]
+
+
 def test_register_downgrade_needs_approval_ref(env: Any) -> None:
     h, c = env
     e = next(x for x in c.get("/admin/v1/register", headers=H()).json() if x["id"] == "AI-svc")

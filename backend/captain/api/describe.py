@@ -414,6 +414,17 @@ def describe(v: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def with_answer_flags(item: dict[str, Any], flags: str) -> None:
+    """Add 'worth a check' to the row of a request whose answer showed signs of invention."""
+    names = [f for f in flags.split(",") if f]
+    if not names:
+        return
+    item["summary"] = f"{str(item.get('summary') or 'Went through.').rstrip('.')}. Worth a check."
+    note = "The answer had " + reliability.describe(names) + "."
+    item["answer_check"] = note
+    item["why"] = item.get("why") or note
+
+
 def _describe(v: dict[str, Any]) -> dict[str, Any]:
     et = str(v.get("event_type") or "")
     d: dict[str, Any] = v.get("details") or {}

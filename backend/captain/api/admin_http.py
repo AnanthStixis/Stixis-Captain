@@ -45,6 +45,7 @@ from captain.api.admin_queries import (
 from captain.api.admin_sso import LOGIN_TTL_S, CsrfError, LoginCookie, SsoError, SsoService
 from captain.api.consumption import consumption
 from captain.api.controlplane import CompanyStore, install_controlplane_routes
+from captain.api.describe import with_answer_flags
 from captain.api.limits import BodyLimitMiddleware
 from captain.api.org import InMemoryOrganizationStore, InviteService, OrganizationStore
 from captain.api.signin_mail import SignInMailer
@@ -964,6 +965,17 @@ def create_admin_app(
         )
         items = [_iso(event_view(e)) for e in rows]
         if kind == "calls":
+            ids = {i["request_id"] for i in items if i.get("request_id")}
+            _, flagged = queries.events_page(
+                since, until, {"answer.flagged"}, None, principal_id, register_id, 100_000, 0
+            )
+            by_request = {
+                f.body.get("request_id"): (f.body.get("details") or {}).get("flags", "")
+                for f in flagged
+            }
+            for i in items:
+                if i.get("request_id") in ids and by_request.get(i["request_id"]):
+                    with_answer_flags(i, by_request[i["request_id"]])
             _join_costs(items, queries.usage_for_requests(
                 since, until, sorted({i["request_id"] for i in items if i.get("request_id")}),
             ))  # fmt: skip
