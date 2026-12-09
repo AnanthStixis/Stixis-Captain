@@ -69,6 +69,18 @@ def verhoeff_ok(digits: str) -> bool:
     return c == 0
 
 
+_VERSION_WORD = re.compile(r"(?<![A-Za-z])(?:version|ver|release|build|v)\.?\s*$", re.I)
+
+
+def ip_ok(text: str, start: int, end: int) -> bool:
+    """A dotted number that is an address rather than a version or a placeholder: not
+    0.0.0.0 or loopback (127.x), and not written as a version ("version 1.2.3.4")."""
+    value = text[start:end]
+    if value == "0.0.0.0" or value.startswith("127."):  # noqa: S104 - a value to skip
+        return False
+    return _VERSION_WORD.search(text[max(0, start - 12) : start]) is None
+
+
 # --------------------------------------------------------------- detectors
 
 
@@ -76,7 +88,7 @@ def verhoeff_ok(digits: str) -> bool:
 class _Rule:
     entity: str
     pattern: re.Pattern[str]
-    check: str | None = None  # "luhn" | "verhoeff"
+    check: str | None = None  # "luhn" | "verhoeff" | "ip"
 
 
 def _scan(text: str, rules: Iterable[_Rule], ftype: FindingType) -> list[Span]:
@@ -87,6 +99,8 @@ def _scan(text: str, rules: Iterable[_Rule], ftype: FindingType) -> list[Span]:
             if r.check == "luhn" and not luhn_ok(digits):
                 continue
             if r.check == "verhoeff" and not verhoeff_ok(digits):
+                continue
+            if r.check == "ip" and not ip_ok(text, *m.span()):
                 continue
             start, end = m.span("v") if "v" in r.pattern.groupindex else m.span()
             if end - start >= 2 and text[start] in "\"'" and text[end - 1] == text[start]:
@@ -145,7 +159,11 @@ class RegexPiiDetector:
         ),
         _Rule(
             "IP_ADDRESS",
-            re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"),
+            re.compile(
+                r"(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+                r"(?!\w|\.\d)"
+            ),
+            check="ip",
         ),
     )
 
