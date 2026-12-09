@@ -447,6 +447,8 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
     cat = CATEGORIES.get(et, "Other")
     reason = v.get("reason_code")
     why = REASONS.get(str(reason)) if reason else None
+    if reason == ReasonCode.OUTPUT_BLOCKED and d.get("blocked_entity") == "UNSUPPORTED_ANSWER":
+        why = "The AI's answer was not supported by the sources it was given, so it was withheld."
     found = found_label(d.get("detected"))
     system = v.get("register_id") or "an AI system"
     do, did, noun = _act(v)

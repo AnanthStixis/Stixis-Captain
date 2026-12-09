@@ -93,6 +93,7 @@ class CoreInfra:
     banned_terms: tuple[str, ...] = ()
     work_terms: tuple[str, ...] = ()  # the company's own words, counted as work
     answer_check: bool = True  # log answers that may be made up
+    answer_block: bool = False  # withhold answers the judge finds unsupported
     workload: WorkloadAuthenticator | None = None
     # Personal-data detector. None = regex + checksums only. For NER use
     # CombinedDetector(RegexPiiDetector(), PresidioDetector(AnalyzerEngine())).
@@ -217,6 +218,7 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
         if infra.judge is not None and infra.rubric is not None
         else None,
         answer_check=infra.answer_check,
+        answer_block=infra.answer_block,
     )  # fmt: skip
     scrubber = infra.scrubber
     if scrubber is None and pseudo is not None:

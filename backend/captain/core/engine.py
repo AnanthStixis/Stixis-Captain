@@ -123,6 +123,7 @@ class CoreModules:
     prices: PriceCatalog | None = None
     evaluation: EvaluationService | None = None  # live evaluation (ADR-005); None = off
     answer_check: bool = True  # log answers that may be made up (guardrails/reliability)
+    answer_block: bool = False  # withhold answers the judge finds unsupported (needs a judge)
 
 
 def summarize_findings(findings: tuple[GuardrailFinding, ...]) -> str | None:
@@ -395,6 +396,37 @@ class CaptainCore:
         self._flag_answer(decision, messages, answer)
         if self.m.evaluation is not None:
             self.m.evaluation.consider(decision, messages, answer)
+
+    def withhold_unsupported(
+        self, decision: Decision, messages: list[dict[str, Any]], answer: str
+    ) -> bool:
+        """True when this answer must not reach the person: the judge model scored it as
+        not supported by the sources in the conversation (Tier 1-2, non-streamed, when
+        `answer_block` is on). Records why. Fails open: no judge, no verdict, no block."""
+        if not self.m.answer_block or self.m.evaluation is None:
+            return False
+        from captain.core.evaluation.service import UNSUPPORTED_BELOW
+
+        score = self.m.evaluation.grounded(decision, messages, answer)
+        if score is None or score >= UNSUPPORTED_BELOW:
+            return False
+        try:
+            self.m.ledger.enqueue(
+                UsageEvent(
+                    request_id=decision.request_id,
+                    trace_id=decision.trace_id,
+                    event_type=EventType.ANSWER_FLAGGED,
+                    channel=decision.channel,
+                    coverage=CoverageClass.GOVERNED,
+                    principal_id=decision.principal_id,
+                    register_id=decision.register_id,
+                    model=decision.model,
+                    details={"flags": "UNSUPPORTED"},
+                )
+            )
+        except Exception:
+            log.exception("could not record withheld answer for %s", decision.request_id)
+        return True
 
     def _flag_answer(self, decision: Decision, messages: list[dict[str, Any]], answer: str) -> None:
         """Record, never act on, signs that an answer may be made up (guardrails/reliability).

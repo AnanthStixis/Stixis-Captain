@@ -151,3 +151,6 @@ def test_the_setting_reads_off_and_defaults_on(tmp_path) -> None:  # type: ignor
     assert load_settings(base).answer_check is True
     assert load_settings({**base, "CAPTAIN_ANSWER_CHECK": "off"}).answer_check is False
     assert load_settings({**base, "CAPTAIN_ANSWER_CHECK": "on"}).answer_check is True
+    blocking = load_settings({**base, "CAPTAIN_ANSWER_CHECK": "block"})
+    assert blocking.answer_check is True and blocking.answer_block is True
+    assert load_settings(base).answer_block is False

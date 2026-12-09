@@ -1018,6 +1018,14 @@ def _complete_data(
                 "The model response was blocked by output guardrails.",
             ) from e
         _settle(core, res, target, data.get("usage"), in_chars, len(text), t0)
+        if core.withhold_unsupported(d, payload["messages"], checked):
+            _record_output_block(core, d, "UNSUPPORTED_ANSWER")
+            raise GatewayError(
+                403,
+                ReasonCode.OUTPUT_BLOCKED.value,
+                "This answer could not be checked against its sources and was withheld. "
+                "Please contact your administrator.",
+            )
         core.evaluate(d, payload["messages"], checked)
         return data, checked
     core.release(res)
