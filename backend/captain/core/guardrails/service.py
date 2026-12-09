@@ -3,6 +3,7 @@
 | Stage              | T1    | T2    | T3   | T4  |
 |--------------------|-------|-------|------|-----|
 | Deterministic      | run   | run   | run  | run |
+| Injection patterns | run   | run   | run  | run |
 | Personal data      | run   | run   | run  | run |
 | Guard model        | run   | run   | run  | off |
 | Personal use       | run   | run   | run  | run |
@@ -17,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from captain.core.guardrails import injection
 from captain.core.guardrails.detectors import (
     BannedTermDetector,
     Detector,
@@ -92,6 +94,7 @@ class GuardrailService:
         purpose: str = "",
     ) -> GuardrailReport:
         report = GuardrailReport()
+        self._run_injection_patterns(contents, report)
         if check_personal_use:
             self._run_personal_use(contents, purpose, report)
         for i, c in enumerate(contents):
@@ -113,6 +116,35 @@ class GuardrailService:
             if tier in GUARD_TIERS:
                 self._run_guard(c, i, report)
         return report
+
+    def _run_injection_patterns(
+        self, contents: Sequence[ContentRef], report: GuardrailReport
+    ) -> None:
+        """The person's latest message, and what tools brought in since. Earlier turns are
+        left alone, so one refused message does not block the rest of the conversation."""
+        turn = person_turn(contents)
+        start = turn[0][0] if turn else 0
+        for i, c in enumerate(contents):
+            if i < start or c.text is None or len(c.text) > self._max:
+                continue
+            if turn and i in turn[0]:
+                found = injection.score(person_words(c.text), written_by_person=True)
+                entity = "prompt_injection"
+            elif not c.trusted and c.role not in ("system", "assistant", "user"):
+                found = injection.score(c.text, written_by_person=False)
+                entity = "indirect_prompt_injection"
+            else:
+                continue
+            if found:
+                report.findings.append(
+                    GuardrailFinding(
+                        type=FindingType.INJECTION,
+                        entity=entity,
+                        detector="patterns:injection",
+                        content_index=i,
+                        score=found,
+                    )
+                )
 
     def _run_personal_use(
         self, contents: Sequence[ContentRef], purpose: str, report: GuardrailReport
