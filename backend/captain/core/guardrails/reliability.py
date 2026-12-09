@@ -31,6 +31,7 @@ LINK = "LINK"
 CITATION = "CITATION"
 COMPANY_FACT = "COMPANY_FACT"
 UNSOURCED_FIGURE = "UNSOURCED_FIGURE"
+UNSUPPORTED = "UNSUPPORTED"  # the judge model scored the answer as not supported by its sources
 
 _URL = re.compile(r"https?://[^\s)\]>\"'<]+", re.I)
 _CITATION = re.compile(
@@ -105,5 +106,6 @@ def describe(flags: Sequence[str]) -> str:
         CITATION: "a reference that was not in the conversation",
         COMPANY_FACT: "a company rule stated as fact without a source",
         UNSOURCED_FIGURE: "a figure that is not in the document it was answered from",
+        UNSUPPORTED: "claims the AI judge found no support for in the sources",
     }
     return ", ".join(words[f] for f in flags[:_MAX_REPORTED] if f in words)

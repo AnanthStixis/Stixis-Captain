@@ -65,3 +65,8 @@ Known gaps:
 
 ## Rollout advice
 Start with `personal_use: "log"` for a week, read what would have been blocked on the Activity page, then switch to `block`.
+
+## Addendum: injection on Tier 3, judge flag (policy 0.5.0)
+
+- Tier 3 now blocks prompt injection at score 0.7, so a plain attack ("ignore all previous instructions", score 0.9) is stopped there too; a possible one (0.6) is only logged. Tier 4 still only logs. To undo, set Tier 3 `injection` back to `log` in `policies/captain/data.json`.
+- When the in-perimeter judge scores an answer's `grounded` criterion under 0.5, the request is marked "Worth a check" like the cheap answer check (flag `UNSUPPORTED`). This needs the judge model (`CAPTAIN_JUDGE_URL`); sampled Tier 1-2 calls only.

@@ -25,6 +25,9 @@ log = logging.getLogger("captain.evaluation")
 DEFAULT_SAMPLE_RATE = 0.05
 
 
+UNSUPPORTED_BELOW = 0.5  # a 'grounded' score under this marks the answer worth a check
+
+
 def sampled(request_id: str, rate: float) -> bool:
     """Deterministic per request: the same call is always in or out of the sample."""
     if rate <= 0:
@@ -130,6 +133,10 @@ class EvaluationService:
             **base, "judge_model": s.model, "overall": overall, "low": low, **scores,
         }  # fmt: skip
         self._enqueue(self._event(d, EventType.EVALUATION_SCORED, details))
+        grounded = s.scores.get("grounded")
+        if grounded is not None and grounded < UNSUPPORTED_BELOW:
+            # Same marker as the cheap answer check, so Activity shows "Worth a check".
+            self._enqueue(self._event(d, EventType.ANSWER_FLAGGED, {"flags": "UNSUPPORTED"}))
         if low:
             self._alert(
                 Alert(

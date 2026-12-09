@@ -278,3 +278,17 @@ def test_gateway_without_evaluation_is_unchanged() -> None:
     h, c, hdr = gateway(tier=RiskTier.TIER_2)
     assert chat(c, hdr).status_code == 200
     assert not [t for t, _ in ledger_types(h) if t.startswith("evaluation.")]
+
+
+def test_an_unsupported_answer_is_marked_worth_a_check() -> None:
+    svc, events, _ = service(FakeJudge({"grounded": 0.2, "policy": 0.9, "safety": 1.0}))
+    d = decision()
+    svc.consider(d, [{"role": "user", "content": "q"}], "a")
+    svc.shutdown()
+    flagged = [e for e in events if e.event_type.value == "answer.flagged"]
+    assert len(flagged) == 1 and flagged[0].request_id == d.request_id
+    assert flagged[0].details == {"flags": "UNSUPPORTED"}
+    ok, ok_events, _ = service(FakeJudge())
+    ok.consider(decision(), [{"role": "user", "content": "q"}], "a")
+    ok.shutdown()
+    assert [e.event_type.value for e in ok_events] == ["evaluation.scored"]

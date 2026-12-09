@@ -32,9 +32,14 @@ test_injection_blocked_tier_1_2 if {
 	decision.result.reason_code == "INJECTION_DETECTED" with input as with_findings(base_input("TIER_2", "A1"), injection)
 }
 
-test_injection_logged_not_blocked_tier_3_4 if {
-	decision.result.decision == "ALLOW" with input as with_findings(base_input("TIER_3", "A1"), injection)
+test_injection_blocked_tier_3_logged_tier_4 if {
+	decision.result.decision == "BLOCK" with input as with_findings(base_input("TIER_3", "A1"), injection)
 	decision.result.decision == "ALLOW" with input as with_findings(base_input("TIER_4", "A1"), injection)
+}
+
+test_possible_injection_below_tier_3_threshold_is_allowed if {
+	possible := [{"type": "INJECTION", "entity": "prompt_injection", "score": 0.6}]
+	decision.result.decision == "ALLOW" with input as with_findings(base_input("TIER_3", "A1"), possible)
 }
 
 test_secret_blocked_with_specific_reason if {
@@ -84,7 +89,7 @@ test_block_beats_redaction if {
 }
 
 test_result_always_names_version if {
-	decision.result.policy_version == "0.4.0" with input as base_input("TIER_4", "A0")
+	decision.result.policy_version == "0.5.0" with input as base_input("TIER_4", "A0")
 }
 
 test_registry_tool_impact_drives_tier_3_approval if {

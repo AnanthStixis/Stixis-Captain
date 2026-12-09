@@ -99,6 +99,7 @@ VS Code: Settings → `captain.gatewayUrl` = `https://abc.stixis.com`; Copilot c
 |---|---|
 | Logs | `docker compose --env-file qa.env logs -f gateway` |
 | More capacity | `docker compose --env-file qa.env up -d --scale gateway=2 --scale core=2` |
+| Change company words (`CAPTAIN_WORK_TERMS` in `qa.env`) | edit `qa.env`, then `docker compose --env-file qa.env up -d` (a restart alone does not re-read it) |
 | Update to a new version | `git pull`, rebuild the image (step 1), `docker compose --env-file qa.env up -d` (`init` migrates Stixis and every company) |
 | Back up everything | `docker compose --env-file qa.env exec postgres pg_dump -U captain captain > captain.sql` |
 | Back up one company | `... pg_dump -U captain -n t_abc captain > abc.sql` |
