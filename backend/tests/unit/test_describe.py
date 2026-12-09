@@ -161,3 +161,22 @@ def test_activity_sentences_are_short_and_say_why_something_stopped() -> None:
         "Went through without the policy check."
     )
     assert summary("call.refused", "BUDGET_EXHAUSTED") == ("Stopped: the budget is used up.")
+
+
+def test_a_noticed_prompt_injection_is_not_called_hidden() -> None:
+    both = describe(
+        {"event_type": "call.masked", "principal_id": "u@x.com",
+         "details": {"detected": "INJECTION:prompt_injection x1, PII:IP_ADDRESS x10"}}
+    )  # fmt: skip
+    assert "hid an IP address before passing it on" in both["headline"]
+    assert "logged, not stopped" in both["headline"]
+    assert "injection" not in both["headline"].split("also noticed")[0]
+    assert (
+        both["summary"]
+        == "IP address hidden before sending. Prompt injection noticed, not stopped."
+    )
+    alone = describe(
+        {"event_type": "call.masked", "principal_id": "u@x.com",
+         "details": {"detected": "INJECTION:prompt_injection x1"}}
+    )  # fmt: skip
+    assert " hid " not in alone["headline"] and alone["outcome"] == "Allowed"

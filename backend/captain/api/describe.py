@@ -314,6 +314,17 @@ SHORT_FOUND: dict[str, str] = {
 }  # fmt: skip
 
 
+# Found but only logged: nothing was hidden or stopped for these.
+NOTICED = {"prompt_injection", "indirect_prompt_injection"}
+
+
+def _hidden_and_noticed(detected: Any) -> tuple[list[str], list[str]]:
+    """The entities Captain hid, and those it only noticed (a prompt-injection attempt on a
+    system that logs it is passed on as it was)."""
+    ents = _entities(detected)
+    return [e for e in ents if e not in NOTICED], [e for e in ents if e in NOTICED]
+
+
 def _short_found(detected: Any) -> str | None:
     """`PII:CREDIT_CARD x1, PII:EMAIL_ADDRESS x1` -> "card number and email"."""
     words: list[str] = []
@@ -348,9 +359,13 @@ def _summary(v: dict[str, Any]) -> str | None:
             return f"{went} without the policy check."
         return f"{went}."
     if et == EventType.CALL_MASKED:
-        found = _short_found(d.get("detected"))
+        hidden, noticed = _hidden_and_noticed(d.get("detected"))
+        found = _short_found("PII:" + ",PII:".join(hidden)) if hidden else None
         what = found[0].upper() + found[1:] if found else "Personal details"
-        return f"{what} hidden before {to}."
+        extra = " Prompt injection noticed, not stopped." if noticed else ""
+        if not hidden and noticed:
+            return "Prompt injection noticed, not stopped."
+        return f"{what} hidden before {to}.{extra}"
     if et == EventType.CALL_REFUSED:
         if reason == ReasonCode.APPROVAL_REQUIRED:
             return f"{thing} is waiting for approval." if thing else "Waiting for approval."
@@ -445,12 +460,22 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
             )  # fmt: skip
         return _result("allowed", f"{who} {did}. It went through.", cat, who, None)
     if et == EventType.CALL_MASKED:
-        what = found or "some personal details"
-        return _result(
-            "hidden",
-            f"{who} {did}. Captain hid {what} before passing it on.",
-            cat, who, why,
-        )  # fmt: skip
+        hidden, noticed = _hidden_and_noticed(d.get("detected"))
+        what = found_label("PII:" + ",PII:".join(hidden)) if hidden else None
+        extra = (
+            " Captain also noticed a prompt-injection attempt; it was logged, not stopped."
+            if noticed and what
+            else ""
+        )
+        if what is None and noticed:
+            msg = (
+                f"{who} {did}. Captain noticed a prompt-injection attempt. "
+                "It was logged, not stopped."
+            )
+        else:
+            hid = what or "some personal details"
+            msg = f"{who} {did}. Captain hid {hid} before passing it on.{extra}"
+        return _result("hidden" if what else "allowed", msg, cat, who, why)
     if et == EventType.CALL_REFUSED:
         extra = f" It had {found} in it." if found else ""
         if reason == ReasonCode.APPROVAL_REQUIRED:
