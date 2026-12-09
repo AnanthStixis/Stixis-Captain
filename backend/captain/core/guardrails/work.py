@@ -18,8 +18,8 @@ A message counts as work-related when it
   company's own terms (`CAPTAIN_WORK_TERMS`: product, project and client names); or
 - is only a greeting or a short go-ahead ("hi", "continue").
 
-Nothing is carried over from earlier turns: one work question does not open the door to
-the next, unrelated one.
+A short follow-up inside a conversation that was already clearly work ("make it blue")
+is allowed; general chat is not, however the conversation began.
 
 An optional model inside the client's perimeter (personal_use_model.py) may rescue a message
 the keywords did not recognise: if it says the message is work-related, it is allowed.

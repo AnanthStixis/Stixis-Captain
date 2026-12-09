@@ -122,6 +122,7 @@ class CoreModules:
     registry: RegistryService | None = None
     prices: PriceCatalog | None = None
     evaluation: EvaluationService | None = None  # live evaluation (ADR-005); None = off
+    answer_check: bool = True  # log answers that may be made up (guardrails/reliability)
 
 
 def summarize_findings(findings: tuple[GuardrailFinding, ...]) -> str | None:
@@ -398,6 +399,8 @@ class CaptainCore:
     def _flag_answer(self, decision: Decision, messages: list[dict[str, Any]], answer: str) -> None:
         """Record, never act on, signs that an answer may be made up (guardrails/reliability).
         Only the names of the signs reach the ledger, never the content."""
+        if not self.m.answer_check:
+            return
         try:
             from captain.core.evaluation.service import conversation_text
 

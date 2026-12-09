@@ -12,6 +12,9 @@ Signs checked (each compared with what the conversation itself contained):
   2019", "RFC 9999", "ISO 27001:2022", "Section 4.2") that is not in the conversation.
 - COMPANY_FACT: the answer states a company rule as a fact ("our leave policy is 24 days")
   when the conversation held no document to take it from.
+- UNSOURCED_FIGURE: the conversation did carry a document (tool result, attachment, long
+  paste) and the answer gives a figure with a unit ("30%", "$1,200", "12 days") that is not
+  in it. A summary that changes a number is the commonest way a grounded answer goes wrong.
 
 Limits, stated honestly: a real link or citation the model remembers correctly is flagged
 too (so flags are a review list, not a verdict), and a made-up answer with none of these
@@ -27,6 +30,7 @@ from collections.abc import Sequence
 LINK = "LINK"
 CITATION = "CITATION"
 COMPANY_FACT = "COMPANY_FACT"
+UNSOURCED_FIGURE = "UNSOURCED_FIGURE"
 
 _URL = re.compile(r"https?://[^\s)\]>\"'<]+", re.I)
 _CITATION = re.compile(
@@ -41,11 +45,35 @@ _COMPANY_FACT = re.compile(
     r"(?:is|are|says?|states?|allows?|requires?|provides?)\b[^.\n]{0,80}?\d",
     re.I,
 )
+_FIGURE = re.compile(
+    r"(?:(?P<cur>[$€£₹])\s?(?P<a>\d[\d,]*(?:\.\d+)?)"
+    r"|(?<![\w.])(?P<b>\d[\d,]*(?:\.\d+)?)\s?"
+    r"(?:%|percent\b|days?\b|hours?\b|weeks?\b|months?\b|years?\b|crore\b|lakh\b"
+    r"|million\b|billion\b|USD\b|INR\b|EUR\b|users?\b|employees?\b|times\b))",
+    re.I,
+)
+_CODE_BLOCK = re.compile(r"```.*?```", re.S)
 _MAX_REPORTED = 3
 
 
 def _seen(text: str) -> str:
     return text.casefold()
+
+
+def _plain_numbers(text: str) -> str:
+    """Text with thousands separators removed, so 1,200 and 1200 compare equal."""
+    return re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
+
+
+def _unsourced_figure(conversation: str, answer: str) -> bool:
+    """A figure with a unit (a percent, an amount, days, users...) in the answer that does
+    not appear anywhere in the material the answer was meant to come from."""
+    source = _plain_numbers(conversation)
+    for m in _FIGURE.finditer(_CODE_BLOCK.sub(" ", answer)):
+        raw = _plain_numbers(m.group("a") or m.group("b") or "")
+        if raw and not re.search(rf"(?<![\d.]){re.escape(raw)}(?![\d]|\.\d)", source):
+            return True
+    return False
 
 
 def check(conversation: str, answer: str) -> list[str]:
@@ -58,6 +86,8 @@ def check(conversation: str, answer: str) -> list[str]:
         flags.append(CITATION)
     if _COMPANY_FACT.search(answer) and not _has_document(conversation):
         flags.append(COMPANY_FACT)
+    if _has_document(conversation) and _unsourced_figure(conversation, answer):
+        flags.append(UNSOURCED_FIGURE)
     return flags
 
 
@@ -74,5 +104,6 @@ def describe(flags: Sequence[str]) -> str:
         LINK: "a web link that was not in the conversation",
         CITATION: "a reference that was not in the conversation",
         COMPANY_FACT: "a company rule stated as fact without a source",
+        UNSOURCED_FIGURE: "a figure that is not in the document it was answered from",
     }
     return ", ".join(words[f] for f in flags[:_MAX_REPORTED] if f in words)

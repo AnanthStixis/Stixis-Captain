@@ -556,7 +556,7 @@ def create_admin_app(
         daily: dict[str, dict[str, int]] = defaultdict(
             lambda: {"calls": 0, "refused": 0, "spend_micros": 0}
         )
-        spend = est = tokens_in = tokens_out = 0
+        spend = est = tokens_in = tokens_out = answers_flagged = 0
         for (
             day,
             etype,
@@ -579,6 +579,8 @@ def create_admin_app(
                 if etype == "call.refused":
                     refusals[reason] += n
                     daily[day]["refused"] += n
+            elif etype == "answer.flagged":
+                answers_flagged += n
             elif etype == "usage.settled":
                 spend += cost
                 if source != "PROVIDER_REPORTED":
@@ -601,6 +603,7 @@ def create_admin_app(
             "latency_ms": {"p50": p50, "p95": p95},
             "spend_by_model": dict(by_model.most_common(10)),
             "daily": [{"day": k, **v} for k, v in sorted(daily.items())],
+            "answers_flagged": answers_flagged,
             "approvals_pending": len(queries.approvals("PENDING", 500)),
             "alerts_recent": [alert_view(x) for x in queries.alerts(5)],
             "kill_switches_active": len(built.infra.killswitch_store.active()),
