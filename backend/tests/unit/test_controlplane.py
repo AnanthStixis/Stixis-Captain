@@ -22,6 +22,7 @@ from captain.core.admin import AdminActor
 from captain.core.identity.rbac import ROLE_PERMISSIONS, Permission, PermissionDenied
 from captain.core.ledger.service import InMemoryLedgerStore
 from captain.core.secrets_store import InMemorySecretStore, LocalKeyWrapper, SecretsService
+from captain.tenant_destroy import NothingRemoved
 from tests.harness.adapters import CaptainCoreHarness
 
 INSTALL = "http://127.0.0.1:9100"
@@ -263,3 +264,202 @@ def test_plain_http_install_addresses_only_for_named_qa_hosts(
     assert cp.put("/admin/v1/companies/abc/install", json={"admin_url": url}).status_code == 200
     other = {"admin_url": "http://elsewhere:8100"}
     assert cp.put("/admin/v1/companies/abc/install", json=other).status_code == 400
+
+
+def test_delete_needs_the_typed_name_and_hides_the_company_without_destroying_it() -> None:
+    h, cp = stixis(None)
+    cp.post("/admin/v1/companies", json=NEW)
+    url = "/admin/v1/companies/abc/delete"
+    for wrong in ("", "abc", "abc pvt ltd"):
+        r = cp.post(url, json={"confirm_name": wrong})
+        assert r.status_code == 400 and r.json()["detail"]["error"] == "NAME_MISMATCH"
+    assert len(cp.get("/admin/v1/companies").json()) == 1
+
+    assert cp.post(url, json={"confirm_name": "ABC Pvt Ltd"}).json() == {"status": "deleted"}
+    assert cp.get("/admin/v1/companies").json() == []
+    assert cp.get("/admin/v1/companies/dashboard").json()["companies"] == 0
+    # Nothing can act on it any more.
+    assert cp.get("/admin/v1/companies/abc").status_code == 404
+    assert cp.put("/admin/v1/companies/abc", json={"status": "active"}).status_code == 404
+    assert cp.get("/admin/v1/companies/abc/install-files").status_code == 404
+    assert cp.post("/admin/v1/companies/abc/bootstrap").status_code == 404
+    assert cp.post(url, json={"confirm_name": "ABC Pvt Ltd"}).status_code == 404
+    # The code is never reused: a new company must not open the old one's data.
+    again = cp.post("/admin/v1/companies", json=NEW)
+    assert again.status_code == 409 and "deleted company" in again.text
+    store = h.built.infra.ledger_store
+    assert isinstance(store, InMemoryLedgerStore)
+    ledger = json.dumps([b for (_p, _t, b) in store.outbox.values()])
+    assert '"action": "deleted"' in ledger and "ops@stixis.example" in ledger
+
+
+def test_only_platform_admins_delete_companies() -> None:
+    h = CaptainCoreHarness()
+    app = FastAPI()
+    denied_handler(app)
+    secrets = SecretsService(InMemorySecretStore(), LocalKeyWrapper(bytes(range(32))))
+    store = InMemoryCompanyStore()
+    roles = {"now": frozenset({"platform-admin"})}
+    install_controlplane_routes(app, h.built, lambda: AdminActor("u", roles["now"]), store, secrets)
+    cp = TestClient(app)
+    cp.post("/admin/v1/companies", json=NEW)
+    for role in ("org-admin", "admin", "auditor"):
+        roles["now"] = frozenset({role})
+        r = cp.post("/admin/v1/companies/abc/delete", json={"confirm_name": "ABC Pvt Ltd"})
+        assert r.status_code == 403, role
+    doc = store.get("abc")
+    assert doc is not None and doc["status"] == "onboarding"
+
+
+def shared(
+    destroy: Any,
+) -> tuple[CaptainCoreHarness, InMemoryCompanyStore, dict[str, Any], TestClient]:
+    """A shared Captain's console, with storage faked."""
+    h = CaptainCoreHarness()
+    app = FastAPI()
+    denied_handler(app)
+    secrets = SecretsService(InMemorySecretStore(), LocalKeyWrapper(bytes(range(32))))
+    store = InMemoryCompanyStore()
+    roles = {"now": frozenset({"platform-admin"})}
+    install_controlplane_routes(
+        app, h.built, lambda: AdminActor("ops", roles["now"]), store, secrets,
+        provision=lambda code: f"https://{code}.stixis.test", destroy=destroy,
+    )  # fmt: skip
+    return h, store, roles, TestClient(app)
+
+
+def long_ago(store: InMemoryCompanyStore) -> None:
+    doc = store.get("abc")
+    assert doc is not None
+    store.put({**doc, "deleted_at": "2026-01-01T00:00:00+00:00"})
+
+
+def test_destroy_is_a_second_step_on_a_deleted_company() -> None:
+    done: list[str] = []
+
+    def destroy(code: str) -> dict[str, Any]:
+        done.append(code)
+        return {"archive": "abc-1.zip", "archive_sha256": "0" * 64, "evidence_records": 7}
+
+    h, store, roles, cp = shared(destroy)
+    cp.post("/admin/v1/companies", json=NEW)
+    url, name = "/admin/v1/companies/abc/destroy", {"confirm_name": "ABC Pvt Ltd"}
+
+    assert cp.post(url, json=name).json()["detail"]["error"] == "NOT_DELETED"
+    cp.post("/admin/v1/companies/abc/delete", json=name)
+    assert cp.post(url, json=name).json()["detail"]["error"] == "TOO_SOON"
+    long_ago(store)
+
+    roles["now"] = frozenset({"org-admin"})
+    assert cp.post(url, json=name).status_code == 403
+    assert cp.get("/admin/v1/companies?deleted=true").status_code == 403
+    roles["now"] = frozenset({"platform-admin"})
+    assert cp.post(url, json={"confirm_name": "abc"}).status_code == 400
+    assert done == []
+
+    r = cp.post(url, json=name)
+    assert r.status_code == 200, r.text
+    assert done == ["abc"] and r.json()["archive"] == "abc-1.zip"
+    left = store.get("abc")
+    assert left is not None and "org_admin_email" not in left and "token_secret_id" not in left
+    assert [c["code"] for c in cp.get("/admin/v1/companies?deleted=true").json()] == ["abc"]
+    assert cp.post(url, json=name).json()["detail"]["error"] == "DESTROYED"
+    assert cp.post("/admin/v1/companies", json=NEW).status_code == 409  # code stays taken
+    ledger = json.dumps([b for (_p, _t, b) in h.built.infra.ledger_store.outbox.values()])  # type: ignore[attr-defined]
+    assert "destroyed the data of" in ledger and "abc-1.zip" in ledger
+
+
+def test_a_failed_destroy_can_be_retried() -> None:
+    def broken(code: str) -> dict[str, Any]:
+        raise OSError("disk full")
+
+    _h, store, _roles, cp = shared(broken)
+    cp.post("/admin/v1/companies", json=NEW)
+    cp.post("/admin/v1/companies/abc/delete", json={"confirm_name": "ABC Pvt Ltd"})
+    long_ago(store)
+    r = cp.post("/admin/v1/companies/abc/destroy", json={"confirm_name": "ABC Pvt Ltd"})
+    assert r.status_code == 502 and "disk full" in r.text
+    after = store.get("abc")
+    assert after is not None and not after.get("destroyed_at") and after["token_secret_id"]
+
+
+def test_a_dedicated_installs_data_cannot_be_destroyed_from_here() -> None:
+    _, cp = stixis(None)
+    cp.post("/admin/v1/companies", json=NEW)
+    cp.post("/admin/v1/companies/abc/delete", json={"confirm_name": "ABC Pvt Ltd"})
+    r = cp.post("/admin/v1/companies/abc/destroy", json={"confirm_name": "ABC Pvt Ltd"})
+    assert r.status_code == 409 and r.json()["detail"]["error"] == "NOT_SHARED"
+
+
+def test_a_shared_captain_wires_destroy_from_its_tenancy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server passes only `provision`; destroy comes from the running shared Captain."""
+    done: list[str] = []
+
+    class Running:
+        def destroy(self, code: str) -> dict[str, Any]:
+            done.append(code)
+            return {"archive": "abc-1.zip", "archive_sha256": "0" * 64, "evidence_records": 0}
+
+    monkeypatch.setattr("captain.tenancy._ACTIVE", {"tenancy": Running()})
+    _h, store, _roles, cp = shared(None)
+    cp.post("/admin/v1/companies", json=NEW)
+    cp.post("/admin/v1/companies/abc/delete", json={"confirm_name": "ABC Pvt Ltd"})
+    long_ago(store)
+    r = cp.post("/admin/v1/companies/abc/destroy", json={"confirm_name": "ABC Pvt Ltd"})
+    assert r.status_code == 200, r.text
+    assert done == ["abc"]
+
+
+RESTORE = "/admin/v1/companies/abc/restore"
+NAMED = {"confirm_name": "ABC Pvt Ltd"}
+
+
+def test_a_deleted_company_can_be_restored_suspended() -> None:
+    h, store, roles, cp = shared(None)
+    cp.post("/admin/v1/companies", json=NEW)
+    assert cp.post(RESTORE).json()["detail"]["error"] == "NOT_DELETED"
+    cp.post("/admin/v1/companies/abc/delete", json=NAMED)
+
+    roles["now"] = frozenset({"org-admin"})
+    assert cp.post(RESTORE).status_code == 403
+    roles["now"] = frozenset({"platform-admin"})
+    r = cp.post(RESTORE)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "suspended" and r.json()["org_admin_email"]
+    left = store.get("abc")
+    assert left is not None and "deleted_at" not in left and left["token_secret_id"]
+    assert [c["code"] for c in cp.get("/admin/v1/companies").json()] == ["abc"]
+    assert cp.get("/admin/v1/companies?deleted=true").json() == []
+    ledger = json.dumps([b for (_p, _t, b) in h.built.infra.ledger_store.outbox.values()])  # type: ignore[attr-defined]
+    assert '"action": "restored"' in ledger
+
+
+def test_destroyed_data_cannot_be_restored() -> None:
+    def destroy(code: str) -> dict[str, Any]:
+        return {"archive": "abc-1.zip", "archive_sha256": "0" * 64, "evidence_records": 0}
+
+    _h, store, _roles, cp = shared(destroy)
+    cp.post("/admin/v1/companies", json=NEW)
+    cp.post("/admin/v1/companies/abc/delete", json=NAMED)
+    long_ago(store)
+    cp.post("/admin/v1/companies/abc/destroy", json=NAMED)
+    assert cp.post(RESTORE).json()["detail"]["error"] == "DESTROYED"
+
+
+@pytest.mark.parametrize(
+    ("failure", "restorable"),
+    [(NothingRemoved("database busy"), True), (OSError("key file locked"), False)],
+)
+def test_restore_after_a_failed_destroy_only_if_nothing_was_removed(
+    failure: Exception, restorable: bool
+) -> None:
+    def broken(code: str) -> dict[str, Any]:
+        raise failure
+
+    _h, store, _roles, cp = shared(broken)
+    cp.post("/admin/v1/companies", json=NEW)
+    cp.post("/admin/v1/companies/abc/delete", json=NAMED)
+    long_ago(store)
+    assert cp.post("/admin/v1/companies/abc/destroy", json=NAMED).status_code == 502
+    r = cp.post(RESTORE)
+    assert r.status_code == (200 if restorable else 409), r.text

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from captain.core.guardrails import reliability
 from captain.core.guardrails.personal_use import TOPIC_LABELS
 from captain.core.models import EventType, ReasonCode
 
@@ -52,8 +53,10 @@ REASONS: dict[str, str] = {
     "the text.",
     ReasonCode.PERSONAL_USE_DETECTED: "The request looked like personal use, and company "
     "AI is for work only.",
+    ReasonCode.NOT_WORK_RELATED_BLOCKED: "The request did not look like company work, and "
+    "company AI is for work only.",
     ReasonCode.NON_TECHNICAL_BLOCKED: "The request was not about coding or technology, "
-    "and only technical use is allowed.",
+    "and only technical use was allowed.",
     ReasonCode.APPROVAL_REQUIRED: "This action needs a person's approval first.",
     ReasonCode.CONTENT_TOO_LARGE: "The request was too large.",
     ReasonCode.CONTROL_UNAVAILABLE: "This system's risk level needs a safety check that is "
@@ -85,6 +88,7 @@ OUTCOMES: dict[str, tuple[str, str]] = {
     "expired": ("Expired", "gray"),
     "scored": ("Scored", "blue"),
     "low_score": ("Low score", "orange"),
+    "flagged": ("Worth a check", "orange"),
     "failed": ("Failed", "red"),
     "erased": ("Erased", "violet"),
 }
@@ -113,6 +117,7 @@ CATEGORIES: dict[str, str] = {
     EventType.ALERT_RAISED: "Alert",
     EventType.EVALUATION_SCORED: "Answer quality",
     EventType.EVALUATION_FAILED: "Answer quality",
+    EventType.ANSWER_FLAGGED: "Answer quality",
     EventType.SUBJECT_ERASED: "Privacy",
     EventType.AIKEY_CHANGED: "Settings change",
     EventType.COMPANY_CHANGED: "Companies",
@@ -257,7 +262,29 @@ def _personal_reason(detected: Any) -> str:
     return "it looked like personal use" + (f" ({topics})" if topics else "")
 
 
-NOT_TECHNICAL_REASON = "it was not about coding or technology"
+NOT_WORK_REASON = "it did not look like company work"
+LEGACY_NOT_TECHNICAL_REASON = "it was not about coding or technology"  # 0.3.0 evidence
+
+
+# Why something was stopped, in a few words, for the Activity table.
+SHORT_REFUSAL: dict[str, str] = {
+    ReasonCode.AUTH_INVALID: "the key is not valid",
+    ReasonCode.KEY_REVOKED: "the key was revoked",
+    ReasonCode.KILL_SWITCH_ACTIVE: "the kill switch is on",
+    ReasonCode.MODEL_NOT_ALLOWED: "this model is not approved",
+    ReasonCode.MODEL_NOT_REGISTERED: "this model is not registered",
+    ReasonCode.MODEL_NOT_PRICED: "this model has no price set",
+    ReasonCode.TOOL_NOT_ALLOWED: "this tool is not allowed",
+    ReasonCode.TOOL_NOT_REGISTERED: "this tool is not registered",
+    ReasonCode.TOOL_ARGUMENTS_INVALID: "the tool request was not valid",
+    ReasonCode.BUDGET_EXHAUSTED: "the budget is used up",
+    ReasonCode.BUDGET_NOT_CONFIGURED: "no budget is set",
+    ReasonCode.RATE_LIMITED: "too many requests",
+    ReasonCode.INJECTION_DETECTED: "it looked like prompt injection",
+    ReasonCode.CONTENT_TOO_LARGE: "it was too large",
+    ReasonCode.NO_ROUTE: "no AI provider is set up for this model",
+    ReasonCode.CONTROL_UNAVAILABLE: "a safety check is not available",
+}
 
 
 def _entities(detected: Any) -> list[str]:
@@ -266,7 +293,7 @@ def _entities(detected: Any) -> list[str]:
     for part in str(detected or "").split(","):
         key = part.strip().split(" ")[0]
         entity = key.split(":")[-1]
-        if entity and not key.startswith(("PERSONAL_USE:", "NON_TECHNICAL:")):
+        if entity and not key.startswith(("PERSONAL_USE:", "NOT_WORK_RELATED:", "NON_TECHNICAL:")):
             out.append(entity)
     return out
 
@@ -291,6 +318,17 @@ SHORT_FOUND: dict[str, str] = {
 }  # fmt: skip
 
 
+# Found but only logged: nothing was hidden or stopped for these.
+NOTICED = {"prompt_injection", "indirect_prompt_injection"}
+
+
+def _hidden_and_noticed(detected: Any) -> tuple[list[str], list[str]]:
+    """The entities Captain hid, and those it only noticed (a prompt-injection attempt on a
+    system that logs it is passed on as it was)."""
+    ents = _entities(detected)
+    return [e for e in ents if e not in NOTICED], [e for e in ents if e in NOTICED]
+
+
 def _short_found(detected: Any) -> str | None:
     """`PII:CREDIT_CARD x1, PII:EMAIL_ADDRESS x1` -> "card number and email"."""
     words: list[str] = []
@@ -303,38 +341,50 @@ def _short_found(detected: Any) -> str | None:
 
 def _summary(v: dict[str, Any]) -> str | None:
     """The Activity table's sentence: what happened, without the who (it has its own
-    column) or the cost (likewise). None means use the full headline."""
+    column), the cost (likewise) or, for an ordinary message, the model (shown when the
+    row is opened). None means use the full headline."""
     et = str(v.get("event_type") or "")
     d: dict[str, Any] = v.get("details") or {}
     reason = v.get("reason_code")
-    tool, model = v.get("tool"), v.get("model")
+    tool = v.get("tool")
+    # `to` completes "hidden before ...".
     if tool:
-        thing, to = f"Use of the tool {tool}", f"the tool {tool}"
+        thing, to = f"Use of the tool {tool}", f"it went to the tool {tool}"
     elif v.get("channel") == "BROWSER":
-        thing, to = "Message on an AI website", "the AI website"
-    elif model:
-        thing, to = f"Message to {model}", str(model)
+        thing, to = "Message on an AI website", "it went to the AI website"
     else:
-        thing, to = "AI use", "the AI"
+        thing, to = "", "sending"
+    went = f"{thing} went through" if thing else "Went through"
+    stopped = f"{thing} was stopped" if thing else "Stopped"
     if et == EventType.CALL_ALLOWED:
-        if d.get("fail_open"):
-            return f"{thing} went through, but one safety check could not run."
+        # Only a skipped POLICY check is worth the reader's attention here: then no rule
+        # ran. Other skipped checks are explained when the row is opened.
+        if reason == ReasonCode.CONTROL_UNAVAILABLE_FAIL_OPEN:
+            return f"{went} without the policy check."
         if d.get("content_inspection") == "skipped":
-            return f"{thing} went through. Its content was not checked."
-        return f"{thing} went through."
+            return f"{went}. Its content was not checked."
+        return f"{went}."
     if et == EventType.CALL_MASKED:
-        found = _short_found(d.get("detected"))
+        hidden, noticed = _hidden_and_noticed(d.get("detected"))
+        found = _short_found("PII:" + ",PII:".join(hidden)) if hidden else None
         what = found[0].upper() + found[1:] if found else "Personal details"
-        return f"{what} hidden before it went to {to}."
+        extra = " Prompt injection noticed, not stopped." if noticed else ""
+        if not hidden and noticed:
+            return "Prompt injection noticed, not stopped."
+        return f"{what} hidden before {to}.{extra}"
     if et == EventType.CALL_REFUSED:
         if reason == ReasonCode.APPROVAL_REQUIRED:
-            return f"{thing} is waiting for approval."
+            return f"{thing} is waiting for approval." if thing else "Waiting for approval."
         if reason == ReasonCode.PERSONAL_USE_DETECTED:
-            return f"{thing} was stopped: {_personal_reason(d.get('detected'))}."
+            return f"{stopped}: {_personal_reason(d.get('detected'))}."
+        if reason == ReasonCode.NOT_WORK_RELATED_BLOCKED:
+            return f"{stopped}: {NOT_WORK_REASON}."
         if reason == ReasonCode.NON_TECHNICAL_BLOCKED:
-            return f"{thing} was stopped: {NOT_TECHNICAL_REASON}."
+            return f"{stopped}: {LEGACY_NOT_TECHNICAL_REASON}."
+        if short := SHORT_REFUSAL.get(str(reason)):
+            return f"{stopped}: {short}."
         found = found_label(d.get("detected"))
-        return f"{thing} was stopped" + (f": it had {found} in it." if found else ".")
+        return stopped + (f": it had {found} in it." if found else ".")
     if et == EventType.TOOL_HELD:
         return f"Wants to use the tool {tool}. Waiting for approval."
     if et == EventType.TOOL_EXECUTED:
@@ -385,6 +435,17 @@ def describe(v: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def with_answer_flags(item: dict[str, Any], flags: str) -> None:
+    """Add 'worth a check' to the row of a request whose answer showed signs of invention."""
+    names = [f for f in flags.split(",") if f]
+    if not names:
+        return
+    item["summary"] = f"{str(item.get('summary') or 'Went through.').rstrip('.')}. Worth a check."
+    note = "The answer had " + reliability.describe(names) + "."
+    item["answer_check"] = note
+    item["why"] = item.get("why") or note
+
+
 def _describe(v: dict[str, Any]) -> dict[str, Any]:
     et = str(v.get("event_type") or "")
     d: dict[str, Any] = v.get("details") or {}
@@ -392,6 +453,8 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
     cat = CATEGORIES.get(et, "Other")
     reason = v.get("reason_code")
     why = REASONS.get(str(reason)) if reason else None
+    if reason == ReasonCode.OUTPUT_BLOCKED and d.get("blocked_entity") == "UNSUPPORTED_ANSWER":
+        why = "The AI's answer was not supported by the sources it was given, so it was withheld."
     found = found_label(d.get("detected"))
     system = v.get("register_id") or "an AI system"
     do, did, noun = _act(v)
@@ -412,12 +475,22 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
             )  # fmt: skip
         return _result("allowed", f"{who} {did}. It went through.", cat, who, None)
     if et == EventType.CALL_MASKED:
-        what = found or "some personal details"
-        return _result(
-            "hidden",
-            f"{who} {did}. Captain hid {what} before passing it on.",
-            cat, who, why,
-        )  # fmt: skip
+        hidden, noticed = _hidden_and_noticed(d.get("detected"))
+        what = found_label("PII:" + ",PII:".join(hidden)) if hidden else None
+        extra = (
+            " Captain also noticed a prompt-injection attempt; it was logged, not stopped."
+            if noticed and what
+            else ""
+        )
+        if what is None and noticed:
+            msg = (
+                f"{who} {did}. Captain noticed a prompt-injection attempt. "
+                "It was logged, not stopped."
+            )
+        else:
+            hid = what or "some personal details"
+            msg = f"{who} {did}. Captain hid {hid} before passing it on.{extra}"
+        return _result("hidden" if what else "allowed", msg, cat, who, why)
     if et == EventType.CALL_REFUSED:
         extra = f" It had {found} in it." if found else ""
         if reason == ReasonCode.APPROVAL_REQUIRED:
@@ -429,8 +502,13 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
         if reason == ReasonCode.PERSONAL_USE_DETECTED:
             said = _personal_reason(d.get("detected"))
             extra = f" {said[0].upper()}{said[1:]}."
-        if reason == ReasonCode.NON_TECHNICAL_BLOCKED:
-            extra = f" {NOT_TECHNICAL_REASON[0].upper()}{NOT_TECHNICAL_REASON[1:]}."
+        if reason in (ReasonCode.NOT_WORK_RELATED_BLOCKED, ReasonCode.NON_TECHNICAL_BLOCKED):
+            said = (
+                NOT_WORK_REASON
+                if reason == ReasonCode.NOT_WORK_RELATED_BLOCKED
+                else LEGACY_NOT_TECHNICAL_REASON
+            )
+            extra = f" {said[0].upper()}{said[1:]}."
         return _result(
             "blocked", f"{who} tried to {do}, but Captain stopped it.{extra}", cat, who, why
         )
@@ -473,6 +551,13 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
             f"An answer from {system} got a quality score of {d.get('overall')} out of 1"
             + (", which is below the alert level." if low else "."),
             cat, who, None,
+        )  # fmt: skip
+    if et == EventType.ANSWER_FLAGGED:
+        flags = [f for f in str(d.get("flags") or "").split(",") if f]
+        return _result(
+            "flagged",
+            f"Worth a check: an answer from {system} may be unreliable.",
+            cat, who, "It had " + reliability.describe(flags) + ".",
         )  # fmt: skip
     if et == EventType.EVALUATION_FAILED:
         return _result(
@@ -629,6 +714,11 @@ ALERTS: dict[str, tuple[str, str]] = {
         "Budget nearly used up",
         "Check who is spending on Usage by..., then raise the budget on Budgets or ask the "
         "team to slow down. At 100% calls are refused.",
+    ),
+    "budget.forecast": (
+        "Budget on course to run out",
+        "At the pace so far this budget will be used up before the period ends. Check who "
+        "is spending on Usage by..., and plan a budget change or ask the team to slow down.",
     ),
     "budget.override": (
         "Budget increased by hand",

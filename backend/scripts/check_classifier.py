@@ -3,8 +3,8 @@
     python scripts/check_classifier.py            keywords + model (from backend/.env)
     python scripts/check_classifier.py --keywords keywords only, for comparison
 
-Reads CAPTAIN_CLASSIFIER_URL / _MODEL / _KEY / _TIMEOUT_S. Only the test sentences in
-tests/data/ are sent to the model; the database and dev services are not touched.
+Reads CAPTAIN_CLASSIFIER_URL / _MODEL / _KEY / _TIMEOUT_S and CAPTAIN_WORK_TERMS. Only the
+test sentences in tests/data/ are sent to the model; the database and dev services are not touched.
 """
 
 from __future__ import annotations
@@ -28,6 +28,13 @@ from captain.envfile import current_env  # noqa: E402
 
 THRESHOLD = 0.6  # every tier's personal_use_threshold
 SETS = ("personal_use_cases", "personal_use_check", "personal_use_holdout")
+WORK_SETS = (  # the two checks together
+    "work_gate_dev",
+    "work_gate_holdout",
+    "work_gate_review",
+    "work_gate_terse_dev",
+    "work_gate_terse_holdout",
+)
 
 
 class Timed:
@@ -66,7 +73,8 @@ def main() -> int:
         except ClassifierUnavailableError as e:
             print(f"The model at {url} did not answer: {e}")
             return 1
-    service = GuardrailService(None, personal_model=model)
+    terms = tuple(t.strip() for t in (env.get("CAPTAIN_WORK_TERMS") or "").split(",") if t.strip())
+    service = GuardrailService(None, personal_model=model, work_terms=terms)
 
     for set_name in SETS:
         path = BACKEND / "tests" / "data" / f"{set_name}.jsonl"
@@ -97,6 +105,45 @@ def main() -> int:
             print("  missed:", t[:100])
         for t in wrong:
             print("  wrongly blocked:", t[:100])
+
+    for set_name in WORK_SETS:
+        path = BACKEND / "tests" / "data" / f"{set_name}.jsonl"
+        rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x]
+        blocked_work: list[str] = []
+        let_through: list[str] = []
+        for r in rows:
+            contents = [
+                ContentRef(text=h, role="user" if i % 2 == 0 else "assistant")
+                for i, h in enumerate(r.get("history", []))
+            ]
+            said = r["text"]
+            if r.get("context"):  # a tool attached a file next to the message
+                said = "<attachments>def f(x): return x</attachments>" + chr(10) + said
+            contents.append(ContentRef(text=said, role="user"))
+            report = service.inspect(
+                tuple(contents),
+                RiskTier.TIER_4,
+                check_personal_use=True,
+                purpose=r.get("purpose", ""),
+            )
+            stopped = any(
+                (f.type is FindingType.PERSONAL_USE and f.score >= THRESHOLD)
+                or f.type is FindingType.NOT_WORK_RELATED
+                for f in report.findings
+            )
+            if r["allowed"] and stopped:
+                blocked_work.append(r["text"])
+            elif stopped is False and not r["allowed"]:
+                let_through.append(r["text"])
+        n_work = sum(r["allowed"] for r in rows)
+        print(
+            f"\n{set_name}: work {len(blocked_work)}/{n_work} wrongly blocked; "
+            f"non-work {len(let_through)}/{len(rows) - n_work} wrongly allowed"
+        )
+        for t in blocked_work:
+            print("  wrongly blocked:", t[:100])
+        for t in let_through:
+            print("  wrongly allowed:", t[:100])
 
     if model and model.seconds:
         s = sorted(model.seconds)

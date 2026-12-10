@@ -69,6 +69,18 @@ def verhoeff_ok(digits: str) -> bool:
     return c == 0
 
 
+_VERSION_WORD = re.compile(r"(?<![A-Za-z])(?:version|ver|release|build|v)\.?\s*$", re.I)
+
+
+def ip_ok(text: str, start: int, end: int) -> bool:
+    """A dotted number that is an address rather than a version or a placeholder: not
+    0.0.0.0 or loopback (127.x), and not written as a version ("version 1.2.3.4")."""
+    value = text[start:end]
+    if value == "0.0.0.0" or value.startswith("127."):  # noqa: S104 - a value to skip
+        return False
+    return _VERSION_WORD.search(text[max(0, start - 12) : start]) is None
+
+
 # --------------------------------------------------------------- detectors
 
 
@@ -76,7 +88,7 @@ def verhoeff_ok(digits: str) -> bool:
 class _Rule:
     entity: str
     pattern: re.Pattern[str]
-    check: str | None = None  # "luhn" | "verhoeff"
+    check: str | None = None  # "luhn" | "verhoeff" | "ip"
 
 
 def _scan(text: str, rules: Iterable[_Rule], ftype: FindingType) -> list[Span]:
@@ -87,6 +99,8 @@ def _scan(text: str, rules: Iterable[_Rule], ftype: FindingType) -> list[Span]:
             if r.check == "luhn" and not luhn_ok(digits):
                 continue
             if r.check == "verhoeff" and not verhoeff_ok(digits):
+                continue
+            if r.check == "ip" and not ip_ok(text, *m.span()):
                 continue
             start, end = m.span("v") if "v" in r.pattern.groupindex else m.span()
             if end - start >= 2 and text[start] in "\"'" and text[end - 1] == text[start]:
@@ -124,6 +138,20 @@ class SecretDetector:
             "JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")
         ),
         _Rule("SLACK_TOKEN", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+        _Rule("GOOGLE_API_KEY", re.compile(r"\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])")),
+        _Rule(
+            "AZURE_STORAGE_KEY",
+            re.compile(r"(?:AccountKey|STORAGE_KEY)=(?P<v>[A-Za-z0-9+/]{40,}={0,2})"),
+        ),
+        # A token must contain a digit, so "Bearer authentication" is not one.
+        _Rule(
+            "BEARER_TOKEN",
+            re.compile(r"\bBearer\s+(?P<v>(?=[A-Za-z._~+/-]*\d)[A-Za-z0-9._~+/-]{20,}=*)"),
+        ),
+        # scheme://user:password@host, but not ${VAR} or <password> placeholders.
+        _Rule(
+            "URL_PASSWORD", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:/@]+:(?P<v>[^\s/@<>${}*]{3,})@")
+        ),
         _Rule("PASSWORD", _PASSWORD),
     )
 
@@ -145,7 +173,11 @@ class RegexPiiDetector:
         ),
         _Rule(
             "IP_ADDRESS",
-            re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"),
+            re.compile(
+                r"(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+                r"(?!\w|\.\d)"
+            ),
+            check="ip",
         ),
     )
 

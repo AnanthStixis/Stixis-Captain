@@ -24,6 +24,9 @@ variables by the client's secret store; they are never in code or config files.
 | CAPTAIN_SMTP_HOST / _PORT / _FROM |          | alert e-mail; _USER / _PASSWORD optional        |
 | CAPTAIN_ALERT_RECIPIENTS          |          | comma list for alerts without own recipients    |
 | CAPTAIN_SERVICENOW_URL/_USER/_PASSWORD |     | open ServiceNow incidents for alerts            |
+| CAPTAIN_TEAMS_WEBHOOK_URL / _MIN_SEVERITY |  | alerts to a Teams channel (WARNING and up)      |
+| CAPTAIN_METRICS_TOKEN           |          | serves /metrics (Prometheus) to this bearer     |
+| CAPTAIN_OTLP_URL                |          | OpenTelemetry collector for request spans       |
 | CAPTAIN_SERVICENOW_MIN_SEVERITY / _GROUP |   | INFO|WARNING|CRITICAL (default) / assignment group|
 | CAPTAIN_JUDGE_URL                 |          | in-perimeter OpenAI-compatible judge; unset = no |
 |                                   |          | live evaluation (ADR-005). Never a hosted model  |
@@ -33,6 +36,12 @@ variables by the client's secret store; they are never in code or config files.
 |                                   |          | keywords only. Never a hosted model              |
 | CAPTAIN_CLASSIFIER_MODEL / _KEY   |          | its model name (required with the URL) / key     |
 | CAPTAIN_CLASSIFIER_TIMEOUT_S      |          | seconds to wait for it, default 3                |
+| CAPTAIN_WORK_TERMS                |          | comma list of the company's own words (products, |
+|                                   |          | projects, clients): count as work (ADR-009)      |
+| CAPTAIN_ANSWER_CHECK              |          | on (default) / off / block: log answers that may |
+|                                   |          | be made up ("Worth a check"). block also holds   |
+|                                   |          | back answers the judge (CAPTAIN_JUDGE_URL) finds |
+|                                   |          | unsupported, Tier 1-2, non-streamed only         |
 | CAPTAIN_EVAL_RUBRIC               |          | rubric file (policies/evaluation/rubric.json)    |
 | CAPTAIN_EVAL_SAMPLE_RATE          |          | share of Tier 1-2 calls judged, default 0.05    |
 | CAPTAIN_SECRETS_KEY               |          | AI keys entered on screen: hex:<64 hex> (dev) or |
@@ -72,6 +81,7 @@ from captain.core.purpose.rules import RulesPurposeClassifier
 from captain.core.registry.service import RegistryService
 from captain.core.secrets_store import SecretsService, build_wrapper
 from captain.core.servicenow import ServiceNowNotifier
+from captain.core.teams import TeamsNotifier
 from captain.db.bus import PostgresBus
 from captain.db.registry_store import PgRegistryStore
 from captain.db.scrub import PgScrubber
@@ -125,6 +135,7 @@ class Settings:
     smtp: dict[str, str]
     alert_recipients: tuple[str, ...]
     servicenow: dict[str, str]
+    teams: dict[str, str]
     judge_url: str | None = None
     judge_model: str | None = None
     judge_key: str | None = None
@@ -136,6 +147,9 @@ class Settings:
     classifier_model: str | None = None
     classifier_key: str | None = None
     classifier_timeout_s: float = 3.0
+    work_terms: tuple[str, ...] = ()  # CAPTAIN_WORK_TERMS: company product/project names
+    answer_check: bool = True  # CAPTAIN_ANSWER_CHECK: off/false/0/no turns the answer check off
+    answer_block: bool = False  # CAPTAIN_ANSWER_CHECK=block: also withhold unsupported answers
 
 
 def _csv(v: str | None) -> tuple[str, ...]:
@@ -207,6 +221,11 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
             if env.get(f"CAPTAIN_SMTP_{k}")
         },  # fmt: skip
         alert_recipients=_csv(env.get("CAPTAIN_ALERT_RECIPIENTS")),
+        teams={
+            k: env[f"CAPTAIN_TEAMS_{k}"]
+            for k in ("WEBHOOK_URL", "MIN_SEVERITY")
+            if env.get(f"CAPTAIN_TEAMS_{k}")
+        },
         servicenow={
             k: env[f"CAPTAIN_SERVICENOW_{k}"]
             for k in ("URL", "USER", "PASSWORD", "MIN_SEVERITY", "GROUP")
@@ -215,6 +234,10 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         **_eval_settings(env),
         secrets_key=env.get("CAPTAIN_SECRETS_KEY") or None,
         **_classifier_settings(env),
+        work_terms=_csv(env.get("CAPTAIN_WORK_TERMS")),
+        answer_check=(env.get("CAPTAIN_ANSWER_CHECK") or "on").strip().lower()
+        not in ("off", "false", "0", "no"),
+        answer_block=(env.get("CAPTAIN_ANSWER_CHECK") or "").strip().lower() == "block",
     )
 
 
@@ -358,6 +381,10 @@ def build_from_settings(s: Settings) -> BuiltCore:
                 s.servicenow.get("GROUP"),
             )
         )
+    if "WEBHOOK_URL" in s.teams:
+        notifiers.append(
+            TeamsNotifier(s.teams["WEBHOOK_URL"], Severity(s.teams.get("MIN_SEVERITY", "WARNING")))
+        )
     issuers = {i.issuer: i for i in s.oidc_issuers}
 
     def approvers(req: GovernanceRequest) -> tuple[str, ...]:
@@ -394,6 +421,9 @@ def build_from_settings(s: Settings) -> BuiltCore:
             if s.classifier_url and s.classifier_model
             else None,
             purpose=_purpose(s),
+            work_terms=s.work_terms,
+            answer_check=s.answer_check,
+            answer_block=s.answer_block,
             notifiers=tuple(notifiers),
             alert_store=PgAlertStore(engine),
             address_store=PgAddressStore(engine),

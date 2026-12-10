@@ -59,6 +59,7 @@ export const REASON_SHORT: Record<string, string> = {
   TOOL_ARGUMENTS_INVALID: "Tool input not valid",
   PII_REDACTED: "Personal data hidden",
   PERSONAL_USE_DETECTED: "Personal use",
+  NOT_WORK_RELATED_BLOCKED: "Not work related",
   NON_TECHNICAL_BLOCKED: "Not technical",
 };
 
@@ -507,6 +508,8 @@ function Attention({ o }: { o: Overview }) {
   const items: { icon: Icon; tone: Tone; title: string; sub: string; to: string }[] = [];
   if (o.approvals_pending && (can(me, "approval:decide") || can(me, "audit:read")))
     items.push({ icon: IconChecklist, tone: "warn", title: `${o.approvals_pending} ${o.approvals_pending === 1 ? "request is" : "requests are"} waiting for approval`, sub: "Approvals", to: "/approvals" });
+  if (o.answers_flagged)
+    items.push({ icon: IconAlertTriangle, tone: "neutral", title: `${o.answers_flagged} ${o.answers_flagged === 1 ? "answer is" : "answers are"} worth a check`, sub: "The AI may have made something up. Nothing was blocked.", to: "/activity" });
   if (o.kill_switches_active)
     items.push({ icon: IconPower, tone: "crit", title: `${o.kill_switches_active} kill ${o.kill_switches_active === 1 ? "switch is" : "switches are"} on`, sub: "AI calls are stopped where it applies", to: "/killswitch" });
   if (company && company.used_pct >= 80)
@@ -573,9 +576,10 @@ function RecentActivity() {
                     <Text size="sm" c={C.heading} truncate>
                       <Text span fw={600}>
                         {e.who}
-                      </Text>{" "}
+                      </Text>
+                      {" · "}
                       <Text span c={C.body}>
-                        {lower(e.summary ?? e.headline)}
+                        {e.summary ?? e.headline}
                       </Text>
                     </Text>
                     <Text fz={12} c="dimmed" truncate>
@@ -596,9 +600,3 @@ function RecentActivity() {
     </Section>
   );
 }
-
-/** "Sent a message" reads as "… sent a message" after a name. */
-function lower(s: string): string {
-  return s && /^[A-Z][a-z]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s;
-}
-

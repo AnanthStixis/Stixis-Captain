@@ -28,6 +28,20 @@ click, and one deployment to upgrade.
   service); fine for tens of companies, revisit (shared app, schema switch per request)
   beyond that.
 - A very large or regulated company can still get a dedicated install (ADR-007 path).
+- Deleting a company (Companies page) keeps its record, schema, keys and anchors: its
+  address stops being served, its worker stops, and its code cannot be reused. Nothing is
+  destroyed, and `migrate-all` no longer migrates its schema.
+- Upgrades (`migrate-all`) migrate suspended companies too, so one set back to active is
+  never behind.
+- A deleted company can be restored (**Restore**) until its data is destroyed. Its storage
+  is migrated to the current version first and it comes back suspended. A destroy that
+  stopped part-way blocks Restore; run Destroy data again.
+- A deleted company's data can then be destroyed (**Destroy data**, name typed again, at
+  least two minutes after delete): its evidence is first archived to
+  `<data>/archive/<code>-<time>.zip` (ledger, unsealed events, anchors, public key), then
+  schema `t_<code>`, anchors and private signing key are removed. Irreversible. Earlier
+  database backups still hold the data until they expire; the archive has no automatic
+  expiry, so remove it when its retention period ends.
 
 ## Verified
 Live on PostgreSQL: two companies added through the Stixis console, each bootstrapped and

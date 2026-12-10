@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
+from captain.api.observability import instrument
 from captain.config import build_from_env
 from captain.envfile import current_env
 from captain.integrations.api_gateway.provider import EnvSecretResolver
@@ -35,4 +36,4 @@ def create_mcp_app_from_env() -> FastAPI:
     origins = frozenset(
         o.strip() for o in env.get("CAPTAIN_MCP_ALLOWED_ORIGINS", "").split(",") if o.strip()
     )
-    return create_mcp_app(built.core, upstream, origins)
+    return instrument(create_mcp_app(built.core, upstream, origins), "mcp", env)

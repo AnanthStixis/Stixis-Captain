@@ -218,6 +218,7 @@ OverviewRow = tuple[
 UsageRow = tuple[str, int, int, int, int, int, int]
 OVERVIEW_TYPES = {
     "call.allowed", "call.masked", "call.refused", "call.observed", "tool.held", "usage.settled",
+    "answer.flagged",
 }  # fmt: skip
 
 

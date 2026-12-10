@@ -36,6 +36,7 @@ from captain.envfile import DEFAULT_ENV_FILE, _overlay, current_env, tenant_env
 log = logging.getLogger("captain.tenancy")
 
 PLATFORM = "_platform"  # Stixis's own console (the control plane), in the public schema
+OFF = ("suspended", "deleted")  # company statuses that are not served
 CODE_RE = re.compile(r"^[a-z][a-z0-9]{1,11}$")  # the same rule as company codes
 
 ASGIApp = Callable[[dict[str, Any], Any, Any], Awaitable[None]]
@@ -93,7 +94,7 @@ class Tenancy:
             if hit and now - hit[0] < 10:
                 return hit[1]
         doc = self.companies.get(code)
-        ok = doc is not None and doc.get("status") != "suspended" and bool(doc.get("provisioned"))
+        ok = doc is not None and doc.get("status") not in OFF and bool(doc.get("provisioned"))
         with self._lock:
             self._known[code] = (now, ok)
         return ok
@@ -106,8 +107,20 @@ class Tenancy:
         return [PLATFORM] + sorted(
             d["code"]
             for d in self.companies.all()
-            if d.get("provisioned") and d.get("status") != "suspended"
+            if d.get("provisioned") and d.get("status") not in OFF
         )
+
+    def upgrade_codes(self) -> list[str]:
+        """Companies whose storage an upgrade must migrate. Suspended ones too: setting
+        one back to active does not migrate it. A deleted one is migrated by Restore."""
+        return sorted(
+            d["code"]
+            for d in self.companies.all()
+            if d.get("provisioned") and d.get("status") != "deleted"
+        )
+
+    def deleted_codes(self) -> set[str]:
+        return {d["code"] for d in self.companies.all() if d.get("status") == "deleted"}
 
     # ------------------------------------------------------------- settings
     def database_url(self, code: str) -> str:
@@ -154,6 +167,17 @@ class Tenancy:
             if doc and self.secrets is not None and doc.get("token_secret_id"):
                 o["CAPTAIN_PLATFORM_TOKEN"] = self.secrets.reveal(doc["token_secret_id"])
         return o
+
+    # ----------------------------------------------------------------- the end
+    def destroy(self, code: str) -> dict[str, Any]:
+        """Archive a deleted company's evidence, then remove its data for good."""
+        from captain.tenant_destroy import destroy_company
+
+        doc = self.companies.get(code)
+        if not CODE_RE.match(code) or doc is None or doc.get("status") != "deleted":
+            raise ValueError("only a deleted company's data can be destroyed")
+        self.forget(code)
+        return destroy_company(self.engine, self.data, code)
 
     # ------------------------------------------------------------ new company
     def provision(self, code: str) -> str:
@@ -321,6 +345,9 @@ def run_all_workers(build: Callable[[], Any], stop: threading.Event, every_s: fl
     t = Tenancy()
     running: dict[str, Any] = {}
     while not stop.is_set():
+        for code in t.deleted_codes() & running.keys():
+            running.pop(code).stop()
+            log.info("worker for %s stopped: company deleted", code)
         for code in t.all_codes():
             if code in running:
                 continue
@@ -352,16 +379,15 @@ def migrate_all() -> None:
     cfg.set_main_option("script_location", str(ini.parent / "migrations"))
     with tenant_env({"CAPTAIN_DATABASE_URL": t.base_url}):
         command.upgrade(cfg, "head")
-    for code in t.all_codes():
-        if code != PLATFORM:
-            url = t.provision(code)  # idempotent: creates what is missing, migrates the rest
-            doc = t.companies.get(code)
-            if doc is not None and doc.get("admin_url") != url:
-                # e.g. QA moved from http to https: sign-in links must use the new address
-                doc["admin_url"] = url
-                t.companies.put(doc)
-                print(f"company {code}: address now {url}")
-            print(f"company {code}: up to date")
+    for code in t.upgrade_codes():
+        url = t.provision(code)  # idempotent: creates what is missing, migrates the rest
+        doc = t.companies.get(code)
+        if doc is not None and doc.get("admin_url") != url:
+            # e.g. QA moved from http to https: sign-in links must use the new address
+            doc["admin_url"] = url
+            t.companies.put(doc)
+            print(f"company {code}: address now {url}")
+        print(f"company {code}: up to date")
 
 
 if __name__ == "__main__":

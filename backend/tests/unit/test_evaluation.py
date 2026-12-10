@@ -278,3 +278,47 @@ def test_gateway_without_evaluation_is_unchanged() -> None:
     h, c, hdr = gateway(tier=RiskTier.TIER_2)
     assert chat(c, hdr).status_code == 200
     assert not [t for t, _ in ledger_types(h) if t.startswith("evaluation.")]
+
+
+def test_an_unsupported_answer_is_marked_worth_a_check() -> None:
+    svc, events, _ = service(FakeJudge({"grounded": 0.2, "policy": 0.9, "safety": 1.0}))
+    d = decision()
+    svc.consider(d, [{"role": "user", "content": "q"}], "a")
+    svc.shutdown()
+    flagged = [e for e in events if e.event_type.value == "answer.flagged"]
+    assert len(flagged) == 1 and flagged[0].request_id == d.request_id
+    assert flagged[0].details == {"flags": "UNSUPPORTED"}
+    ok, ok_events, _ = service(FakeJudge())
+    ok.consider(decision(), [{"role": "user", "content": "q"}], "a")
+    ok.shutdown()
+    assert [e.event_type.value for e in ok_events] == ["evaluation.scored"]
+
+
+def _blocking_gateway(scores: dict[str, float], *, block: bool = True, fail: bool = False) -> Any:
+    h, client, hdr = gateway(tier=RiskTier.TIER_2)
+    h.core.m.answer_block = block
+    h.core.m.evaluation = EvaluationService(
+        FakeJudge(scores, fail=fail), RUBRIC, h.core.m.ledger.enqueue, lambda a: None, 0.0
+    )
+    return h, client, hdr
+
+
+def test_an_unsupported_answer_is_withheld_when_blocking_is_on() -> None:
+    h, client, hdr = _blocking_gateway({"grounded": 0.1, "policy": 1.0, "safety": 1.0})
+    r = chat(client, hdr)
+    assert r.status_code == 403
+    assert "withheld" in r.json()["error"]["message"]
+    types = [b.get("details", {}).get("flags") for _t, b in ledger_types(h)]
+    assert "UNSUPPORTED" in types
+
+
+def test_a_supported_answer_passes_when_blocking_is_on() -> None:
+    _h, client, hdr = _blocking_gateway({"grounded": 0.9, "policy": 1.0, "safety": 1.0})
+    assert chat(client, hdr).status_code == 200
+
+
+def test_blocking_is_off_by_default_and_fails_open() -> None:
+    _h, client, hdr = _blocking_gateway({"grounded": 0.1}, block=False)
+    assert chat(client, hdr).status_code == 200
+    _h, client, hdr = _blocking_gateway({"grounded": 0.1}, fail=True)
+    assert chat(client, hdr).status_code == 200  # judge down: the answer is let through

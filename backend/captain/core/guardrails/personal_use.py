@@ -71,6 +71,7 @@ class Topic:
 class PersonalUseVerdict:
     topic: str
     score: float
+    work: float | None = None  # a model's view: how work-related the message is
 
 
 # ------------------------------------------------------------------------------- topics
@@ -367,6 +368,8 @@ TOPICS: tuple[Topic, ...] = (
         "SPORTS",
         "sports scores, fantasy teams or betting",
         _c(
+            r"\b(?:we|my\s+team|our\s+team)\s+(?:lost|won|drew)\s+(?:the\s+|a\s+)?(?:match|game"
+            r"|final|series)\b",
             r"\b(?:live\s+)?(?:cricket|football|soccer|ipl|f1|formula\s+1|nba|nfl|tennis"
             r"|kabaddi|hockey|world\s+cup|t20|odi)\s+(?:score|scores|scorecard|result|results"
             r"|highlights|schedule|fixtures?|prediction|predictions|tickets?|live|match"
@@ -514,6 +517,8 @@ TOPICS: tuple[Topic, ...] = (
             r"\b(?:my|our)\s+(?:landlord|tenant|house\s*owner|housing\s+society"
             r"|society\s+maintenance|maid|plumber|electrician|neighbou?rs?)\b",
             r"\blandlord\b",
+            r"\b(?:customer\s+(?:care|service)|helpline|toll[\s-]?free)\s+(?:number|no\.?"
+            r"|contact)\s+(?:of|for)\s+(?:airtel|jio|vodafone|vi|bsnl|my\s+(?:sim|bank|card|broadband))\b",
             r"\b(?:home|house|flat|kitchen|bathroom|bedroom)\s+(?:renovation|repair|repairs"
             r"|interiors?|decor|décor|cleaning|painting|makeover)\b",
             r"\binterior\s+design\s+(?:ideas\s+)?for\s+(?:my|a)\s+(?:home|house|flat|room"
@@ -733,19 +738,43 @@ _WRAPPED = re.compile(
     r"<(" + "|".join(re.escape(t) for t in _WRAPPER_TAGS) + r")\b[^>]*>.*?</\1\s*>",
     re.S | re.I,
 )
+# Blocks a tool adds that this list does not know yet: tags written in snake_case, kebab-case
+# or camelCase (<workspace_info>, <open-files>, <recentEdits>). A plain tag a person might
+# type, such as <config>, is left alone.
+_TOOL_BLOCKS = re.compile(r"<([a-z]+(?:[_-][a-z]+)+|[a-z]+[A-Z][A-Za-z]*)\b[^>]*>.*?</\1\s*>", re.S)
 _USER_REQUEST = re.compile(r"<(userRequest|user_request|user_query)>(.*?)</\1\s*>", re.S | re.I)
+# Tools ask the model for a chat title with the person's message inside the request:
+# only the message is the person's.
+_TITLE_REQUEST = re.compile(
+    r"^\s*(?:please\s+)?(?:write|generate|create|give|come\s+up\s+with)\s+(?:me\s+)?(?:a|an)?\s*"
+    r"(?:brief|short|concise|descriptive|catchy)?\s*(?:title|name)\s+(?:for|of)\s+"
+    r"(?:the\s+following|this|my)\s+(?:request|conversation|chat|message|prompt|question)\s*"
+    r"[:\-]?\s*",
+    re.I,
+)
 
 
-def person_words(text: str) -> str:
-    """The person's own words in a user message: the <userRequest> block when a tool marks
-    it, otherwise the message without the context blocks tools add."""
+def person_message(text: str) -> tuple[str, bool]:
+    """The person's own words in a user message, and whether a tool added context around
+    them (attached files, a selection, environment notes): the <userRequest> block when a
+    tool marks it, otherwise the message without the context blocks tools add."""
     requests = _USER_REQUEST.findall(text)
-    words = requests[-1][1] if requests else _WRAPPED.sub(" ", text)
+    wrapped = bool(requests or _WRAPPED.search(text) or _TOOL_BLOCKS.search(text))
+    if requests:
+        words = requests[-1][1]
+    else:
+        words = _TOOL_BLOCKS.sub(" ", _WRAPPED.sub(" ", text))
+    words = _TITLE_REQUEST.sub("", words, count=1)
     words = words.replace("’", "'").replace("‘", "'")
     if len(words) > MAX_CHARS:
         half = MAX_CHARS // 2
         words = words[:half] + "\n" + words[-half:]
-    return words.strip()
+    return words.strip(), wrapped
+
+
+def person_words(text: str) -> str:
+    """The person's own words in a user message (see person_message)."""
+    return person_message(text)[0]
 
 
 def person_turn(contents: Sequence[ContentRef]) -> tuple[tuple[int, ...], str] | None:

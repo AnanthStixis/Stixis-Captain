@@ -42,6 +42,8 @@ from captain.core.decision_api import (
     McpCoreAPI,
 )
 from captain.core.models import (
+    BLOCKED_MESSAGE,
+    GUARDRAIL_REASONS,
     ActionType,
     ApprovalState,
     Channel,
@@ -296,7 +298,9 @@ def create_mcp_app(
                 )
         if not d.permits_execution:
             return _tool_result(
-                f"Blocked by Captain policy: {d.reason_code.value}. {d.explanation}",
+                BLOCKED_MESSAGE
+                if d.reason_code in GUARDRAIL_REASONS
+                else f"Blocked by Captain policy: {d.reason_code.value}. {d.explanation}",
                 True,
                 {REASON_META: d.reason_code.value},
             )

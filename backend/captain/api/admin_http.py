@@ -49,6 +49,7 @@ from captain.api.admin_queries import (
 from captain.api.admin_sso import LOGIN_TTL_S, CsrfError, LoginCookie, SsoError, SsoService
 from captain.api.consumption import consumption
 from captain.api.controlplane import CompanyStore, install_controlplane_routes
+from captain.api.describe import with_answer_flags
 from captain.api.limits import BodyLimitMiddleware
 from captain.api.org import InMemoryOrganizationStore, InviteService, OrganizationStore
 from captain.api.signin_mail import SignInMailer
@@ -93,6 +94,7 @@ from captain.core.reporting.monthly import (
     report_sheets,
     to_xlsx,
 )
+from captain.core.reporting.vendor_risk import FIELDS, vendor_rows
 from captain.core.secrets_store import SecretsService
 from captain.core.usage.pricing import ModelPrice
 from captain.core.usage.reports import chargeback, settled_costs, to_csv
@@ -589,7 +591,7 @@ def create_admin_app(
         daily: dict[str, dict[str, int]] = defaultdict(
             lambda: {"calls": 0, "refused": 0, "spend_micros": 0}
         )
-        spend = est = tokens_in = tokens_out = 0
+        spend = est = tokens_in = tokens_out = answers_flagged = 0
         for (
             day,
             etype,
@@ -612,6 +614,8 @@ def create_admin_app(
                 if etype == "call.refused":
                     refusals[reason] += n
                     daily[day]["refused"] += n
+            elif etype == "answer.flagged":
+                answers_flagged += n
             elif etype == "usage.settled" and cost_basis:
                 # Records without a priced usage (browser prompt counts) are not governed spend.
                 spend += cost
@@ -642,6 +646,7 @@ def create_admin_app(
             "latency_ms": {"p50": p50, "p95": p95},
             "spend_by_model": dict(by_model.most_common(10)),
             "daily": [{"day": k, **v} for k, v in sorted(daily.items())],
+            "answers_flagged": answers_flagged,
             "approvals_pending": len(queries.approvals("PENDING", 500)),
             "alerts_recent": [alert_view(x) for x in queries.alerts(5)],
             "kill_switches_active": len(built.infra.killswitch_store.active()),
@@ -832,6 +837,24 @@ def create_admin_app(
                 for r in browser_usage_detail(queries.events(since, until), by)
             ]
         return _csv(f"captain-usage-by-{by}.csv", rows, fields)
+
+    # ------------------------------------------------------------- vendor risk
+    @app.get("/admin/v1/vendor-risk")
+    def vendor_risk(a: Actor, days: int = Query(90, ge=1, le=366)) -> dict[str, Any]:
+        """Governed usage by vendor and model, for the client's vendor risk register.
+        Reads the whole period, so it is meant for a scheduled feed, not a live page."""
+        can(a, Permission.USAGE_READ)
+        since, until = _period(days)
+        rows = vendor_rows(
+            queries.events(since, until),
+            queries.registry("provider"),
+            queries.registry("model"),
+        )
+        return {"period_days": days, "items": rows}
+
+    @app.get("/admin/v1/vendor-risk.csv", response_model=None)
+    def vendor_risk_csv(a: Actor, days: int = Query(90, ge=1, le=366)) -> Response:
+        return _csv("captain-vendor-risk.csv", vendor_risk(a, days)["items"], FIELDS)
 
     @app.get("/admin/v1/events.csv", response_model=None)
     def events_csv(
@@ -1078,6 +1101,17 @@ def create_admin_app(
         )
         items = [_iso(event_view(e)) for e in rows]
         if kind == "calls":
+            ids = {i["request_id"] for i in items if i.get("request_id")}
+            _, flagged = queries.events_page(
+                since, until, {"answer.flagged"}, None, principal_id, register_id, 100_000, 0
+            )
+            by_request = {
+                f.body.get("request_id"): (f.body.get("details") or {}).get("flags", "")
+                for f in flagged
+            }
+            for i in items:
+                if i.get("request_id") in ids and by_request.get(i["request_id"]):
+                    with_answer_flags(i, by_request[i["request_id"]])
             _join_costs(items, queries.usage_for_requests(
                 since, until, sorted({i["request_id"] for i in items if i.get("request_id")}),
             ))  # fmt: skip

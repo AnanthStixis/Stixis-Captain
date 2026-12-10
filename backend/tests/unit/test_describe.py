@@ -147,3 +147,36 @@ def test_every_alert_kind_raised_by_captain_has_a_title_and_advice() -> None:
         d = describe_alert(k)
         assert d["title"] and d["what_to_do"]
     assert describe_alert("something.new")["title"] == "Something new"
+
+
+def test_activity_sentences_are_short_and_say_why_something_stopped() -> None:
+    def summary(event_type: str, reason: str, **details: object) -> str:
+        event = {"event_type": event_type, "model": "gpt-4o", "reason_code": reason}
+        return str(describe({**event, "details": details})["summary"])
+
+    # A missing guard model on a lower-risk system: nothing to puzzle the reader with.
+    assert summary("call.allowed", "ALLOWED", fail_open=True) == "Went through."
+    # But if the policy itself was skipped, no rule ran: say so.
+    assert summary("call.allowed", "CONTROL_UNAVAILABLE_FAIL_OPEN", fail_open=True) == (
+        "Went through without the policy check."
+    )
+    assert summary("call.refused", "BUDGET_EXHAUSTED") == ("Stopped: the budget is used up.")
+
+
+def test_a_noticed_prompt_injection_is_not_called_hidden() -> None:
+    both = describe(
+        {"event_type": "call.masked", "principal_id": "u@x.com",
+         "details": {"detected": "INJECTION:prompt_injection x1, PII:IP_ADDRESS x10"}}
+    )  # fmt: skip
+    assert "hid an IP address before passing it on" in both["headline"]
+    assert "logged, not stopped" in both["headline"]
+    assert "injection" not in both["headline"].split("also noticed")[0]
+    assert (
+        both["summary"]
+        == "IP address hidden before sending. Prompt injection noticed, not stopped."
+    )
+    alone = describe(
+        {"event_type": "call.masked", "principal_id": "u@x.com",
+         "details": {"detected": "INJECTION:prompt_injection x1"}}
+    )  # fmt: skip
+    assert " hid " not in alone["headline"] and alone["outcome"] == "Allowed"

@@ -239,11 +239,6 @@ export function EventsPage() {
                     <Text size="sm" c={C.body}>
                       {e.summary ?? e.headline}
                     </Text>
-                    {e.why && (
-                      <Text fz={12} c="dimmed">
-                        {e.why}
-                      </Text>
-                    )}
                     <Group gap={8}>
                       <OutcomeBadge e={e} />
                       {e.register_id && <Code>{e.register_id}</Code>}
@@ -289,11 +284,6 @@ export function EventsPage() {
                           <Text size="sm" c={C.heading}>
                             {e.summary ?? e.headline}
                           </Text>
-                          {e.why && (
-                            <Text fz={12} c="dimmed">
-                              {e.why}
-                            </Text>
-                          )}
                         </Table.Td>
                         <Table.Td>
                           <OutcomeBadge e={e} />

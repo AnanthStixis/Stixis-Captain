@@ -32,16 +32,42 @@ Before relying on a model, run `backend/scripts/check_classifier.py` against it 
 ## Consequences
 - Some work that sounds personal will be refused. The person is told why; the administrator can exempt it through the register purpose, or set the tier to `log`.
 - In a shared chat, only the latest message counts, so one refused message does not block the ones after it. A tool that merges a refused message into the next one may be refused twice.
-- Policy bundle version is 0.2.0. OPA must be restarted (development) or a new signed bundle published (production).
+- Policy bundle version is 0.4.0 (see the addendum). OPA must be restarted (development) or a new signed bundle published (production).
 - Tell staff this check exists before switching it on.
 
-## Addendum: technical use only
-The client then asked that only coding and technical chats be allowed. This is an allow-list added beside the personal-use topics:
-- `captain/core/guardrails/technical.py` reads the person's latest message and emits a `NON_TECHNICAL` finding when nothing marks it as technical. OPA blocks with `NON_TECHNICAL_BLOCKED` when the tier's `non_technical` is `block` (all four tiers). A personal-use refusal is reported first.
-- Only a message made entirely of greetings or short go-aheads passes without a technical signal. Earlier turns are not carried over.
-- No register-purpose exemption: a system used for non-technical business work needs its tier set to `log`, which affects every system of that tier.
-- Keywords only, English only, and not measured on real traffic. The classifier model is not asked.
-- Policy bundle version is 0.3.0.
+## Addendum: work-related only (policy 0.4.0)
+The client asked that only company work be allowed. This is an allow-list beside the personal-use topics:
+- `captain/core/guardrails/work.py` reads the person's latest message and emits a `NOT_WORK_RELATED` finding when nothing in it points to work. OPA blocks with `NOT_WORK_RELATED_BLOCKED` when the tier's `work_only` is `block` (all four tiers). A personal-use refusal is reported first.
+- Signs of work: code or a technical term (`technical.py`), business and company language, help with a document or message, a word from the register purpose, a company term from `CAPTAIN_WORK_TERMS`, or a model's rating (`work` in its JSON reply, 0.6 or more, rescues what keywords missed). A message of only greetings or short go-aheads passes. Earlier turns are not carried over.
+- This replaces an earlier technical-only rule (policy 0.3.0, `NON_TECHNICAL_BLOCKED`), which refused 30 of 42 and 19 of 32 ordinary business requests in the sets below. Evidence written under 0.3.0 still reads correctly.
+- Private requests dressed in business words are not caught by this gate; the personal-use topics are the defence there.
+
+Measured on sets in `backend/tests/data/`, all written by us, not taken from real traffic. "First time" is the score before any pattern was written or changed after seeing that set; later scores are optimistic.
+
+| Set | What it holds | First time: work blocked / non-work allowed | After tuning |
+|---|---|---|---|
+| `work_gate_dev` | 42 work, 40 non-work | 30 of 42 / 0 of 40 (technical-only rule) | 1 / 0 |
+| `work_gate_holdout` | 32 work, 30 non-work | 3 of 32 / 0 of 30 | 3 / 0 (not tuned on) |
+| `work_gate_review` | 43 work, 40 non-work, written after the first build | 15 of 43 / 2 of 40 | 2 / 0 |
+| `work_gate_terse_holdout` | 32 short work requests (some with an attached file or earlier work), 20 short non-work | 14 of 32 / 1 of 20 | 0 / 0 (tuned on) |
+| `work_gate_terse_dev` | 43 short work requests | 27 of 51 blocked in an early probe | 1 / - |
+
+**Read the first-time column.** On new phrasings expect the keyword layer to refuse roughly a third of genuine work, mostly short requests, and to let through very little non-work. That is why a configured model's `work` rating matters, and why the rollout below starts with `work_only: "log"`.
+
+How short requests are handled: a message about "this" or "it" passes only when a tool attached a file or output next to it; a short follow-up passes only when an earlier message in the same conversation was clearly work, no personal topic was seen, and it is not plainly chat ("give me a joke"). The first message of a conversation must show work by itself. Blocks a tool adds in snake_case, kebab-case or camelCase tags, and the person's message inside a "write a title for this request" prompt, are handled so a tool's own text is neither counted as work nor refused.
+
+Known gaps:
+- A domain question that uses none of the signals (an ingredient question to a cosmetics assistant): needs the register purpose, `CAPTAIN_WORK_TERMS` or the model.
+- A work request written only in a non-English script is refused; Hinglish with English work words passes.
+- A private request with code attached, or inside a work conversation but with no personal topic word, can pass.
+- Some pure keyword limits: technical questions with unusual vocabulary ("mutex and semaphore") are refused.
+- Policy bundle version is 0.4.0.
 
 ## Rollout advice
 Start with `personal_use: "log"` for a week, read what would have been blocked on the Activity page, then switch to `block`.
+
+## Addendum: injection on Tier 3, judge flag (policy 0.5.0)
+
+- Tier 3 now blocks prompt injection at score 0.7, so a plain attack ("ignore all previous instructions", score 0.9) is stopped there too; a possible one (0.6) is only logged. Tier 4 still only logs. To undo, set Tier 3 `injection` back to `log` in `policies/captain/data.json`.
+- When the in-perimeter judge scores an answer's `grounded` criterion under 0.5, the request is marked "Worth a check" like the cheap answer check (flag `UNSUPPORTED`). This needs the judge model (`CAPTAIN_JUDGE_URL`); sampled Tier 1-2 calls only.
+- `CAPTAIN_ANSWER_CHECK=block` (default off) also withholds a non-streamed Tier 1-2 answer when the judge scores `grounded` under 0.5: the person gets "This answer could not be checked against its sources and was withheld", and the row says why. It waits for the judge on the response path (added delay), is not applied to streamed answers, and fails open: no judge or a judge error lets the answer through.

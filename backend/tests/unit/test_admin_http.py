@@ -245,9 +245,11 @@ def test_overview_events_and_request_detail(env: Any) -> None:
     assert all(i["event_type"] != "usage.settled" for i in ev["items"])
     paid = next(i for i in ev["items"] if i.get("charge") == "charged")
     assert paid["event_type"] == "call.allowed" and paid["cost_micros"] == 120
-    assert paid["summary"].endswith("went through.") and "svc" not in paid["summary"]
+    assert paid["summary"] == "Went through." and "svc" not in paid["summary"]
     refused = next(i for i in ev["items"] if i["event_type"] == "call.refused")
-    assert refused.get("charge") is None and refused["summary"].endswith("was stopped.")
+    assert refused.get("charge") is None and refused["summary"].endswith(
+        "Stopped: this model is not approved."
+    )
     rid = paid["request_id"]
     detail = c.get(f"/admin/v1/requests/{rid}", headers=H()).json()
     assert {e["event_type"] for e in detail["events"]} == {"call.allowed", "usage.settled"}
@@ -279,6 +281,35 @@ def test_usage_without_a_recorded_provider_is_not_listed_under_a_provider(env: A
     h, c = env
     activity(h)  # settled without a provider name (older records look like this)
     assert c.get("/admin/v1/usage/breakdown?by=provider&days=7", headers=H()).json()["items"] == []
+
+
+def test_activity_row_says_worth_a_check_when_the_answer_was_flagged(env: Any) -> None:
+    from captain.core.models import Channel, CoverageClass, EventType, UsageEvent
+
+    h, c = env
+    activity(h)
+    paid = next(
+        i
+        for i in c.get("/admin/v1/events?days=7", headers=H()).json()["items"]
+        if i.get("charge") == "charged"
+    )
+    h.core.m.ledger.enqueue(
+        UsageEvent(
+            request_id=paid["request_id"],
+            trace_id="t",
+            event_type=EventType.ANSWER_FLAGGED,
+            channel=Channel.API,
+            coverage=CoverageClass.GOVERNED,
+            principal_id=paid["principal_id"],
+            register_id=paid["register_id"],
+            details={"flags": "LINK"},
+        )
+    )
+    h.core.m.ledger.write_pending()
+    ev = c.get("/admin/v1/events?days=7", headers=H()).json()
+    assert ev["total"] == 2  # still one row per message
+    row = next(i for i in ev["items"] if i["request_id"] == paid["request_id"])
+    assert row["summary"] == "Went through. Worth a check." and "web link" in row["why"]
 
 
 def test_register_downgrade_needs_approval_ref(env: Any) -> None:
@@ -779,3 +810,13 @@ def test_readiness_ticks_each_setup_step_from_the_live_configuration(env: Any) -
     assert d["model"] and not d["price"]
     c.put("/admin/v1/prices/m1", headers=H(), json={"input_usd_per_m": 1, "output_usd_per_m": 2})
     assert done()["price"]
+
+
+def test_vendor_risk_feed_groups_by_vendor_and_model(env: Any) -> None:
+    h, c = env
+    activity(h)
+    (row,) = c.get("/admin/v1/vendor-risk?days=7", headers=H()).json()["items"]
+    assert row["calls"] == 1 and row["cost_micros"] == 120 and row["average_latency_ms"] == 40
+    assert (row["input_tokens"], row["output_tokens"], row["output_blocks"]) == (5, 5, 0)
+    csv = c.get("/admin/v1/vendor-risk.csv?days=7", headers=H())
+    assert csv.text.startswith("provider,provider_kind,region,model")

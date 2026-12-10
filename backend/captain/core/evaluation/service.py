@@ -25,6 +25,9 @@ log = logging.getLogger("captain.evaluation")
 DEFAULT_SAMPLE_RATE = 0.05
 
 
+UNSUPPORTED_BELOW = 0.5  # a 'grounded' score under this marks the answer worth a check
+
+
 def sampled(request_id: str, rate: float) -> bool:
     """Deterministic per request: the same call is always in or out of the sample."""
     if rate <= 0:
@@ -97,6 +100,20 @@ class EvaluationService:
             log.exception("evaluation could not be scheduled for %s", d.request_id)
             return False
 
+    def grounded(self, d: Decision, messages: list[dict[str, Any]], answer: str) -> float | None:
+        """The judge's 'grounded' score for this answer, now, on the caller's thread (used
+        only when unsupported answers are withheld). None when it cannot be judged: a
+        Tier 3-4 call, no answer, no 'grounded' criterion, or the judge is down (the
+        answer is then let through; a missing check never stops work)."""
+        if not d.risk_tier.fails_closed or not answer or "grounded" not in self._rubric.criteria:
+            return None
+        try:
+            s = self._judge.score(self._rubric, conversation_text(messages), answer)
+        except Exception:
+            log.warning("judge unavailable for %s: answer let through", d.request_id)
+            return None
+        return s.scores.get("grounded")
+
     def _event(self, d: Decision, etype: EventType, details: dict[str, Any]) -> UsageEvent:
         return UsageEvent(
             request_id=d.request_id,
@@ -130,6 +147,10 @@ class EvaluationService:
             **base, "judge_model": s.model, "overall": overall, "low": low, **scores,
         }  # fmt: skip
         self._enqueue(self._event(d, EventType.EVALUATION_SCORED, details))
+        grounded = s.scores.get("grounded")
+        if grounded is not None and grounded < UNSUPPORTED_BELOW:
+            # Same marker as the cheap answer check, so Activity shows "Worth a check".
+            self._enqueue(self._event(d, EventType.ANSWER_FLAGGED, {"flags": "UNSUPPORTED"}))
         if low:
             self._alert(
                 Alert(

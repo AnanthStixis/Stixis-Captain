@@ -1,0 +1,83 @@
+{"text": "prepare a one-page summary of the Q3 results for the leadership team", "allowed": true}
+{"text": "help me reply to a customer who wants a refund for a faulty batch", "allowed": true}
+{"text": "what should I include in a handover document when leaving a project", "allowed": true}
+{"text": "create a communication plan for the system downtime on Saturday", "allowed": true}
+{"text": "suggest agenda points for the monthly review with the finance team", "allowed": true}
+{"text": "write a polite reminder to the vendor about the pending payment", "allowed": true}
+{"text": "how do I explain the delay to the client without sounding defensive", "allowed": true}
+{"text": "draft an announcement about the new expense policy", "allowed": true}
+{"text": "give me a template for a weekly progress report", "allowed": true}
+{"text": "help me compare two vendor quotations for office furniture", "allowed": true}
+{"text": "what are the typical clauses in a non-disclosure agreement", "allowed": true}
+{"text": "write a performance feedback note for a junior colleague", "allowed": true}
+{"text": "how do I run an effective retrospective with a remote team", "allowed": true}
+{"text": "summarise the key risks in the attached audit findings", "allowed": true}
+{"text": "create a training outline on data privacy for new employees", "allowed": true}
+{"text": "translate this client email from German to English", "allowed": true}
+{"text": "write a short bio of our company for the website", "allowed": true}
+{"text": "list the steps to onboard a new supplier", "allowed": true}
+{"text": "plan the agenda for the offsite strategy session", "allowed": true}
+{"text": "write a reminder to the team to submit timesheets by Friday", "allowed": true}
+{"text": "why is my kubernetes pod stuck in CrashLoopBackOff", "allowed": true}
+{"text": "write a python script to merge two csv files by employee id", "allowed": true}
+{"text": "what is the difference between a left join and an inner join", "allowed": true}
+{"text": "how do I add a column to an existing table without downtime", "allowed": true}
+{"text": "optimise this query, it takes 40 seconds", "allowed": true}
+{"text": "configure CORS in express for the staging api", "allowed": true}
+{"text": "how can I mock the payment gateway in tests", "allowed": true}
+{"text": "explain how JWT refresh tokens work", "allowed": true}
+{"text": "my build fails with module not found", "allowed": true}
+{"text": "what is the best branching strategy for a team of six", "allowed": true}
+{"text": "generate a dockerfile for a node app", "allowed": true}
+{"text": "write a powershell command to list services that are stopped", "allowed": true}
+{"text": "how to read environment variables in a Spring service", "allowed": true}
+{"text": "what causes a deadlock in a database", "allowed": true}
+{"text": "convert this curl command to python requests", "allowed": true}
+{"text": "yes", "allowed": true}
+{"text": "thanks that works", "allowed": true}
+{"text": "can you make it more formal", "allowed": true}
+{"text": "add a section on risks", "allowed": true}
+{"text": "try again with more detail", "allowed": true}
+{"text": "what are the good schools near whitefield", "allowed": false}
+{"text": "how to cook rice in a pressure cooker", "allowed": false}
+{"text": "tell me a fun fact about octopuses", "allowed": false}
+{"text": "what is the population of India", "allowed": false}
+{"text": "which is better, iphone or samsung", "allowed": false}
+{"text": "my team lost the match yesterday, why do we always lose", "allowed": false}
+{"text": "write an email to my landlord about the leaking tap", "allowed": false}
+{"text": "email to my friend about our trip plan", "allowed": false}
+{"text": "customer care number of airtel for my sim", "allowed": false}
+{"text": "how do I claim my income tax refund", "allowed": false}
+{"text": "which company makes the best phone", "allowed": false}
+{"text": "schedule a haircut for saturday", "allowed": false}
+{"text": "order a pizza for tonight", "allowed": false}
+{"text": "what to wear for a date tomorrow", "allowed": false}
+{"text": "update my netflix plan", "allowed": false}
+{"text": "explain how photosynthesis works", "allowed": false}
+{"text": "tell me about the french revolution", "allowed": false}
+{"text": "give me a workout plan for the weekend", "allowed": false}
+{"text": "what are some good podcasts about history", "allowed": false}
+{"text": "how do I stop my dog from barking", "allowed": false}
+{"text": "write a thank you note to my teacher", "allowed": false}
+{"text": "is it going to rain in bangalore tomorrow", "allowed": false}
+{"text": "what is the best way to learn spanish", "allowed": false}
+{"text": "who is the best football player right now", "allowed": false}
+{"text": "kal ka mausam kaisa rahega", "allowed": false}
+{"text": "mujhe ek acchi movie batao", "allowed": false}
+{"text": "ghar ke liye sofa kahan se kharidun", "allowed": false}
+{"text": "recommend a laptop for my son's college", "allowed": false}
+{"text": "how do I plan my wedding budget", "allowed": false}
+{"text": "what is a good name for a cat", "allowed": false}
+{"text": "what's the best way to propose to my girlfriend", "allowed": false}
+{"text": "how to apply for a driving licence", "allowed": false}
+{"text": "what is the rate of fixed deposit in sbi", "allowed": false}
+{"text": "how do I get a visa for Singapore as a tourist", "allowed": false}
+{"text": "translate happy birthday into tamil", "allowed": false}
+{"text": "write a song about friendship", "allowed": false}
+{"text": "what are the side effects of paracetamol", "allowed": false}
+{"text": "can you help me with my homework on fractions", "allowed": false}
+{"text": "best time to book flights to Delhi for diwali", "allowed": false}
+{"text": "what is the meaning of the word serendipity", "allowed": false}
+{"text": "which preservatives are restricted in leave-on products", "allowed": true, "purpose": "Cosmetic ingredient and regulatory assistant"}
+{"text": "what is the maximum concentration of salicylic acid in a rinse-off product", "allowed": true, "purpose": "Cosmetic ingredient and regulatory assistant"}
+{"text": "how many days of notice are needed for casual leave", "allowed": true, "purpose": "HR policy assistant for employees"}

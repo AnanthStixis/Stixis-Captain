@@ -187,7 +187,8 @@ class ReasonCode(StrEnum):
     OUTPUT_BLOCKED = "OUTPUT_BLOCKED"
     SECRET_DETECTED = "SECRET_DETECTED"  # noqa: S105 — a reason code, not a secret
     PERSONAL_USE_DETECTED = "PERSONAL_USE_DETECTED"  # company AI is for work only
-    NON_TECHNICAL_BLOCKED = "NON_TECHNICAL_BLOCKED"  # only technical use is allowed
+    NOT_WORK_RELATED_BLOCKED = "NOT_WORK_RELATED_BLOCKED"  # company AI is for work only
+    NON_TECHNICAL_BLOCKED = "NON_TECHNICAL_BLOCKED"  # retired 0.3.0 rule; old evidence only
     APPROVAL_REQUIRED = "APPROVAL_REQUIRED"
     CONTENT_TOO_LARGE = "CONTENT_TOO_LARGE"
     CONTROL_UNAVAILABLE = "CONTROL_UNAVAILABLE"  # fail-closed path
@@ -196,6 +197,22 @@ class ReasonCode(StrEnum):
     # Purpose governance (company AI access is for work): see captain.core.purpose
     PURPOSE_PERSONAL_USE = "PURPOSE_PERSONAL_USE"  # clearly personal: blocked
     PURPOSE_UNCLEAR = "PURPOSE_UNCLEAR"  # not clearly work, and this tier does not let it pass
+
+
+# Blocks by a guardrail. The person is told only that company policy stopped the request;
+# the detail stays in the evidence for administrators.
+GUARDRAIL_REASONS = frozenset(
+    {
+        ReasonCode.SECRET_DETECTED,
+        ReasonCode.INJECTION_DETECTED,
+        ReasonCode.PERSONAL_USE_DETECTED,
+        ReasonCode.NOT_WORK_RELATED_BLOCKED,
+        ReasonCode.NON_TECHNICAL_BLOCKED,
+    }
+)
+BLOCKED_MESSAGE = (
+    "This request is blocked due to company policy. Please contact your administrator."
+)
 
 
 class EventType(StrEnum):
@@ -223,6 +240,7 @@ class EventType(StrEnum):
     APPROVAL_ESCALATED = "approval.escalated"
     EVALUATION_SCORED = "evaluation.scored"
     EVALUATION_FAILED = "evaluation.failed"
+    ANSWER_FLAGGED = "answer.flagged"
     SUBJECT_ERASED = "subject.erased"
     AIKEY_CHANGED = "aikey.changed"
     COMPANY_CHANGED = "company.changed"
@@ -356,7 +374,7 @@ class FindingType(StrEnum):
     BANNED_TERM = "BANNED_TERM"
     SIZE_LIMIT = "SIZE_LIMIT"
     PERSONAL_USE = "PERSONAL_USE"  # entity is the topic (EDUCATION, TRAVEL, ...)
-    NON_TECHNICAL = "NON_TECHNICAL"  # not about coding or technology
+    NOT_WORK_RELATED = "NOT_WORK_RELATED"  # nothing in the message points to company work
 
 
 class GuardrailFinding(_Frozen):

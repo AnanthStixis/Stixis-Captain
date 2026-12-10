@@ -47,16 +47,11 @@ personal_use_found if {
 	count(personal_use_hits) > 0
 }
 
-personal_use_words := concat(", ", sort({word |
-	some f in personal_use_hits
-	word := object.get(data.captain.personal_use_topics, f.entity, "a personal topic")
-}))
-
-# Only coding and technical use is allowed where the tier says so.
-non_technical_found if {
-	tier.non_technical == "block"
+# Company AI is for the company's work only: a message with no sign of work is refused.
+not_work_found if {
+	tier.work_only == "block"
 	some f in input.findings
-	f.type == "NON_TECHNICAL"
+	f.type == "NOT_WORK_RELATED"
 }
 
 
@@ -173,19 +168,16 @@ result := out("OBSERVE_ONLY", "OBSERVED_ONLY", "Event was observed, not routed t
 } else := out("BLOCK", "INJECTION_DETECTED", sprintf("Prompt injection detected above the %s threshold.", [input.register.tier]), "injection") if {
 	injection_found
 	tier.injection == "block"
-
-} else := out("BLOCK", "PERSONAL_USE_DETECTED", sprintf("Blocked: this looks like personal use (%s). Company AI access through Captain is for work only. If this request is for your work, please contact your Captain administrator.", [personal_use_words]), "personal_use") if {
+} else := out("BLOCK", "PERSONAL_USE_DETECTED", "Request blocked due to company policies.", "personal_use") if {
 	personal_use_found
-} else := out("BLOCK", "NON_TECHNICAL_BLOCKED", "Blocked: only coding, programming and technical requests are allowed through Captain. If this request is technical, please say what code, system or tool it is about.", "non_technical") if {
-	non_technical_found
-
+} else := out("BLOCK", "NOT_WORK_RELATED_BLOCKED", "Request blocked due to company policies.", "work_only") if {
+	not_work_found
 } else := out("BLOCK", "PURPOSE_PERSONAL_USE", "This looks like personal use. Company AI access is for work only.", "purpose_personal") if {
 	purpose_enforced
 	purpose_personal
 } else := out("BLOCK", "PURPOSE_UNCLEAR", "It is not clear this is company work, so it was not sent.", "purpose_unclear") if {
 	purpose_enforced
 	purpose_unclear_blocked
-
 } else := out("REQUIRE_APPROVAL", "APPROVAL_REQUIRED", sprintf("%s actions on %s tools require human approval.", [input.register.autonomy, tool_impact]), "approval") if {
 	needs_approval
 } else := out("ALLOW_WITH_REDACTION", "PII_REDACTED", "Personal data will be masked before the request leaves Captain.", "pii_mask") if {

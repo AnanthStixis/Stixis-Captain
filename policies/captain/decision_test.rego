@@ -32,9 +32,14 @@ test_injection_blocked_tier_1_2 if {
 	decision.result.reason_code == "INJECTION_DETECTED" with input as with_findings(base_input("TIER_2", "A1"), injection)
 }
 
-test_injection_logged_not_blocked_tier_3_4 if {
-	decision.result.decision == "ALLOW" with input as with_findings(base_input("TIER_3", "A1"), injection)
+test_injection_blocked_tier_3_logged_tier_4 if {
+	decision.result.decision == "BLOCK" with input as with_findings(base_input("TIER_3", "A1"), injection)
 	decision.result.decision == "ALLOW" with input as with_findings(base_input("TIER_4", "A1"), injection)
+}
+
+test_possible_injection_below_tier_3_threshold_is_allowed if {
+	possible := [{"type": "INJECTION", "entity": "prompt_injection", "score": 0.6}]
+	decision.result.decision == "ALLOW" with input as with_findings(base_input("TIER_3", "A1"), possible)
 }
 
 test_secret_blocked_with_specific_reason if {
@@ -84,7 +89,7 @@ test_block_beats_redaction if {
 }
 
 test_result_always_names_version if {
-	decision.result.policy_version == "0.3.0" with input as base_input("TIER_4", "A0")
+	decision.result.policy_version == "0.5.0" with input as base_input("TIER_4", "A0")
 }
 
 test_registry_tool_impact_drives_tier_3_approval if {
@@ -101,8 +106,7 @@ test_personal_use_blocked_on_every_tier if {
 		r := decision.result with input as with_findings(base_input(t, "A1"), personal(0.7))
 		r.decision == "BLOCK"
 		r.reason_code == "PERSONAL_USE_DETECTED"
-		contains(r.explanation, "school, college or children's studies")
-		contains(r.explanation, "for work only")
+		contains(r.explanation, "company policies")
 	}
 }
 
@@ -113,7 +117,7 @@ test_personal_use_below_threshold_allowed if {
 test_personal_use_unknown_topic_still_blocks if {
 	fs := [{"type": "PERSONAL_USE", "entity": "SOMETHING_NEW", "score": 0.9}]
 	r := decision.result with input as with_findings(base_input("TIER_3", "A1"), fs)
-	contains(r.explanation, "a personal topic")
+	contains(r.explanation, "company policies")
 }
 
 test_personal_use_can_be_set_to_log if {
@@ -132,19 +136,19 @@ test_personal_use_beats_masking if {
 	decision.result.reason_code == "PERSONAL_USE_DETECTED" with input as with_findings(base_input("TIER_1", "A1"), fs)
 }
 
-off_topic := [{"type": "NON_TECHNICAL", "entity": "NOT_TECHNICAL", "score": 1}]
+off_topic := [{"type": "NOT_WORK_RELATED", "entity": "NOT_WORK_RELATED", "score": 1}]
 
-test_non_technical_blocked_on_every_tier if {
+test_not_work_related_blocked_on_every_tier if {
 	every t in ["TIER_1", "TIER_2", "TIER_3", "TIER_4"] {
 		r := decision.result with input as with_findings(base_input(t, "A1"), off_topic)
 		r.decision == "BLOCK"
-		r.reason_code == "NON_TECHNICAL_BLOCKED"
-		contains(r.explanation, "technical requests")
+		r.reason_code == "NOT_WORK_RELATED_BLOCKED"
+		contains(r.explanation, "company policies")
 	}
 }
 
-test_non_technical_can_be_set_to_log if {
-	logging := object.union(data.captain.tiers.TIER_3, {"non_technical": "log"})
+test_work_only_can_be_set_to_log if {
+	logging := object.union(data.captain.tiers.TIER_3, {"work_only": "log"})
 	decision.result.decision == "ALLOW" with input as with_findings(base_input("TIER_3", "A1"), off_topic)
 		with data.captain.tiers.TIER_3 as logging
 }

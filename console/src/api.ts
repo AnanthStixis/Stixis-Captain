@@ -151,6 +151,7 @@ export interface Overview {
   spend_by_model: Record<string, number>;
   daily: { day: string; calls: number; refused: number; spend_micros: number }[];
   approvals_pending: number;
+  answers_flagged?: number;
   alerts_recent: Alert[];
   kill_switches_active: number;
   definitions: Record<string, string>;

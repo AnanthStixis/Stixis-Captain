@@ -11,6 +11,20 @@ Stixis SSO and every change lands in Stixis's evidence ledger. Role `platform-ad
     GET  /admin/v1/companies/{code}/install-files  tfvars, backend file, Helm values, token
     POST /admin/v1/companies/{code}/bootstrap    push details + create the org admin invite
     POST /admin/v1/companies/{code}/refresh      fetch health and counts from the install
+    POST /admin/v1/companies/{code}/delete       remove the company (name typed to confirm)
+    GET  /admin/v1/companies?deleted=true        the deleted companies
+    POST /admin/v1/companies/{code}/restore      bring a deleted company back, suspended
+    POST /admin/v1/companies/{code}/destroy      shared Captain: destroy a deleted company's
+                                                 data for good (name typed again)
+
+Delete destroys nothing: the record is kept with status "deleted", so it is not listed, a
+shared Captain stops serving its address, and its code can never be given to another
+company (which would otherwise open the old company's data). A dedicated install is not
+touched; it keeps running until whoever runs it removes it. A delete can be undone with
+Restore, until the data is destroyed.
+
+Destroy is the separate, second step, and cannot be undone: the company's evidence is
+archived on the server, then its data is removed (captain/tenant_destroy.py).
 
 Each company keeps its own isolated install; nothing of a company's evidence comes here.
 The platform token is stored encrypted (captain.core.secrets_store, CAPTAIN_SECRETS_KEY).
@@ -24,7 +38,7 @@ import secrets as pysecrets
 import threading
 import zipfile
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, Protocol
 
 import httpx
@@ -40,8 +54,11 @@ from captain.core.identity.rbac import Permission, require
 from captain.core.models import EventType
 from captain.core.secrets_store import SecretsService
 from captain.envfile import current_env
+from captain.tenant_destroy import NothingRemoved
 
 CODE = r"^[a-z][a-z0-9]{1,11}$"  # also the OpenTofu `client` code
+DELETED = "deleted"  # set by delete only, never through an update
+SETTLE = timedelta(minutes=2)  # after delete: every service has let go of the company
 
 
 class CompanyDetails(BaseModel):
@@ -76,6 +93,11 @@ class CompanyUpdate(BaseModel):
     status: Literal["onboarding", "active", "suspended"] | None = None
     org_admin_email: str | None = Field(default=None, max_length=128)
     org_admin_name: str | None = Field(default=None, max_length=200)
+
+
+class DeleteCompany(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm_name: str = Field(max_length=200)  # the company's name, typed by the person
 
 
 class InstallBody(BaseModel):
@@ -187,10 +209,16 @@ def install_controlplane_routes(
     http: httpx.Client | None = None,
     queries: Any = None,  # AdminQueries: recent company changes on the dashboard
     provision: Callable[[str], str] | None = None,
+    destroy: Callable[[str], dict[str, Any]] | None = None,
 ) -> None:
     """`provision` is set on a shared Captain (ADR-008): adding a company creates its own
     schema and address at once; no install files, no separate deployment."""
     Actor = Annotated[AdminActor, Depends(actor_dep)]
+    if destroy is None and provision is not None:
+        from captain.tenancy import active
+
+        destroy = getattr(active().get("tenancy"), "destroy", None)
+    destroying = threading.Lock()
 
     def do_provision(a: AdminActor, doc: dict[str, Any]) -> None:
         assert provision is not None
@@ -221,9 +249,12 @@ def install_controlplane_routes(
 
     def load(code: str) -> dict[str, Any]:
         doc = store.get(code)
-        if doc is None:
+        if doc is None or doc.get("status") == DELETED:
             raise HTTPException(404, {"error": "NOT_FOUND", "message": "no such company"})
         return doc
+
+    def current() -> list[dict[str, Any]]:
+        return [d for d in store.all() if d.get("status") != DELETED]
 
     def call_install(doc: dict[str, Any], method: str, path: str, body: Any = None) -> Any:
         url = doc.get("admin_url")
@@ -264,7 +295,7 @@ def install_controlplane_routes(
         """The Stixis dashboard: built from the company list and each company's last health
         summary (counts only). No company's evidence is read."""
         require(a.roles, Permission.COMPANIES_WRITE)
-        docs = store.all()
+        docs = current()
         status = {k: 0 for k in ("onboarding", "active", "suspended")}
         health = {k: 0 for k in ("healthy", "problem", "not_installed", "not_checked")}
         pipeline = {"added": 0, "address_set": 0, "bootstrapped": 0, "healthy": 0}
@@ -317,16 +348,21 @@ def install_controlplane_routes(
         }  # fmt: skip
 
     @app.get("/admin/v1/companies")
-    def list_companies(a: Actor) -> list[dict[str, Any]]:
+    def list_companies(a: Actor, deleted: bool = False) -> list[dict[str, Any]]:
         require(a.roles, Permission.COMPANIES_WRITE)
-        return [company_view(d) for d in store.all()]
+        docs = [d for d in store.all() if d.get("status") == DELETED] if deleted else current()
+        return [company_view(d) for d in docs]
 
     @app.post("/admin/v1/companies")
     def add_company(a: Actor, body: NewCompany) -> dict[str, Any]:
         require(a.roles, Permission.COMPANIES_WRITE)
         svc = need_secrets()
-        if store.get(body.code) is not None:
-            raise HTTPException(409, {"error": "EXISTS", "message": "that code is taken"})
+        taken = store.get(body.code)
+        if taken is not None:
+            why = "that code is taken"
+            if taken.get("status") == DELETED:
+                why = "that code belonged to a deleted company and cannot be used again"
+            raise HTTPException(409, {"error": "EXISTS", "message": why})
         token = pysecrets.token_urlsafe(32)
         stored = svc.put(f"platform-{body.code}", token, a.id)
         now = datetime.now(UTC).isoformat()
@@ -377,6 +413,117 @@ def install_controlplane_routes(
         record(a, code, f"updated (status {doc['status']})")
         store.put(doc)
         return company_view(doc)
+
+    @app.post("/admin/v1/companies/{code}/delete")
+    def delete_company(a: Actor, code: str, body: DeleteCompany) -> dict[str, str]:
+        require(a.roles, Permission.COMPANIES_WRITE)
+        doc = load(code)
+        if body.confirm_name.strip() != doc["details"]["company_name"].strip():
+            raise HTTPException(400, {"error": "NAME_MISMATCH",
+                                      "message": "Type the company's name exactly."})  # fmt: skip
+        record(a, code, "deleted")
+        doc.update(status=DELETED, deleted_at=datetime.now(UTC).isoformat(), deleted_by=a.id)
+        store.put(doc)
+        return {"status": DELETED}
+
+    @app.post("/admin/v1/companies/{code}/restore")
+    def restore_company(a: Actor, code: str) -> dict[str, Any]:
+        """Undo a delete. The company comes back suspended: nothing is served until the
+        platform admin sets it to active."""
+        require(a.roles, Permission.COMPANIES_WRITE)
+
+        def refuse(error: str, message: str, status: int = 409) -> HTTPException:
+            return HTTPException(status, {"error": error, "message": message})
+
+        with destroying:  # not while its data is being destroyed
+            doc = store.get(code)
+            if doc is None:
+                raise refuse("NOT_FOUND", "no such company", 404)
+            if doc.get("status") != DELETED:
+                raise refuse("NOT_DELETED", "This company is not deleted.")
+            if doc.get("destroyed_at"):
+                raise refuse("DESTROYED", "This company's data is destroyed; it cannot be "
+                                          "restored.")  # fmt: skip
+            if doc.get("destroy_started"):
+                raise refuse("PARTLY_DESTROYED", "Destroying this company's data did not "
+                                                 "finish. Run Destroy data again.")  # fmt: skip
+            if doc.get("provisioned"):
+                if provision is None:
+                    raise refuse("NOT_SHARED", "This company's data is on a shared Captain.")
+                # Upgrades skip deleted companies, so bring its storage up to date first.
+                try:
+                    doc["admin_url"] = provision(code)
+                except Exception as e:  # noqa: BLE001 - shown to the platform admin, retryable
+                    why = f"Could not bring the company's storage up to date: {e}"
+                    raise refuse("RESTORE_FAILED", why, 502) from e
+            record(a, code, "restored")
+            doc["status"] = "suspended"
+            doc.pop("deleted_at", None)
+            doc.pop("deleted_by", None)
+            store.put(doc)
+            return company_view(doc)
+
+    @app.post("/admin/v1/companies/{code}/destroy")
+    def destroy_data(a: Actor, code: str, body: DeleteCompany) -> dict[str, Any]:
+        require(a.roles, Permission.COMPANIES_WRITE)
+
+        def refuse(error: str, message: str, status: int = 409) -> HTTPException:
+            return HTTPException(status, {"error": error, "message": message})
+
+        with destroying:
+            doc = store.get(code)
+            if doc is None:
+                raise refuse("NOT_FOUND", "no such company", 404)
+            if doc.get("status") != DELETED:
+                raise refuse("NOT_DELETED", "Delete the company first.")
+            if doc.get("destroyed_at"):
+                raise refuse("DESTROYED", "This company's data is already destroyed.")
+            if destroy is None or "provisioned" not in doc:
+                raise refuse("NOT_SHARED", "This company's data is in its own install; "
+                                           "destroy it there.")  # fmt: skip
+            if datetime.now(UTC) - datetime.fromisoformat(doc["deleted_at"]) < SETTLE:
+                raise refuse("TOO_SOON", "The company was deleted a moment ago. Wait two "
+                                         "minutes for its services to stop.")  # fmt: skip
+            name = doc["details"]["company_name"]
+            if body.confirm_name.strip() != name.strip():
+                raise refuse("NAME_MISMATCH", "Type the company's name exactly.", 400)
+            # Recorded first: if the platform ledger is unavailable, nothing is destroyed.
+            record(a, code, "started destroying the data of")
+            # Marked until we know the data is whole again: a partly destroyed company
+            # must never be restored.
+            earlier = doc.get("destroy_started")
+            doc["destroy_started"] = True
+            store.put(doc)
+            try:
+                done = destroy(code)
+            except Exception as e:  # noqa: BLE001 - shown to the platform admin, retryable
+                if isinstance(e, NothingRemoved) and not earlier:
+                    del doc["destroy_started"]
+                    store.put(doc)
+                record(a, code, "could not destroy the data of")
+                why = f"The data could not be destroyed: {e}"
+                raise refuse("DESTROY_FAILED", why, 502) from e
+            built.core.record(
+                admin_event(
+                    EventType.COMPANY_CHANGED,
+                    a.id,
+                    {"company": code, "action": "destroyed the data of", **done},
+                )
+            )
+            if secrets is not None and doc.get("token_secret_id"):
+                secrets.delete(doc["token_secret_id"])
+            # Keep only what says the company existed, so its code is never reused.
+            kept = ("code", "status", "region", "environment", "created_at", "deleted_at",
+                    "deleted_by")  # fmt: skip
+            gone = {k: doc.get(k) for k in kept} | {
+                "details": {"company_name": name},
+                "provisioned": False,
+                "destroyed_at": datetime.now(UTC).isoformat(),
+                "destroyed_by": a.id,
+                "archive": done["archive"],
+            }
+            store.put(gone)
+            return company_view(gone)
 
     @app.put("/admin/v1/companies/{code}/install")
     def set_install(a: Actor, code: str, body: InstallBody) -> dict[str, Any]:

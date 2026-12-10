@@ -24,6 +24,7 @@ from captain.core.approvals.service import ApprovalService, ApprovalStore, InMem
 from captain.core.budget.service import (
     BudgetAlert,
     BudgetCatalog,
+    BudgetForecast,
     BudgetOverride,
     BudgetService,
     InMemoryBudgetCatalog,
@@ -71,6 +72,7 @@ class Alerts:
 
     budget: list[BudgetAlert] = field(default_factory=list)
     overrides: list[BudgetOverride] = field(default_factory=list)
+    forecasts: list[BudgetForecast] = field(default_factory=list)
     register_downgrades: list[tuple[RegisterEntry, RegisterEntry]] = field(default_factory=list)
 
 
@@ -96,6 +98,9 @@ class CoreInfra:
     # Purpose governance for the browser channel. None = off. Swap in any PurposeClassifier
     # (rules today, a model later): nothing else in the Core changes.
     purpose: PurposeClassifier | None = None
+    work_terms: tuple[str, ...] = ()  # the company's own words, counted as work
+    answer_check: bool = True  # log answers that may be made up
+    answer_block: bool = False  # withhold answers the judge finds unsupported
     workload: WorkloadAuthenticator | None = None
     # Personal-data detector. None = regex + checksums only. For NER use
     # CombinedDetector(RegexPiiDetector(), PresidioDetector(AnalyzerEngine())).
@@ -178,6 +183,15 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
             {"scope": a.scope, "bucket": a.bucket, "spent": a.spent, "limit": a.limit},
         ))  # fmt: skip
 
+    def on_forecast(f: BudgetForecast) -> None:
+        alerts.forecasts.append(f)
+        svc.raise_alert(Alert(
+            "budget.forecast", Severity.WARNING,
+            f"Budget {f.scope} is on course to run out",
+            {"scope": f.scope, "bucket": f.bucket, "spent": f.spent, "limit": f.limit,
+             "projected": f.projected},
+        ))  # fmt: skip
+
     def on_override(o: BudgetOverride) -> None:
         alerts.overrides.append(o)
         svc.raise_alert(Alert(
@@ -200,6 +214,7 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
             pii=infra.pii,
             banned_terms=infra.banned_terms,
             personal_model=infra.personal_model,
+            work_terms=infra.work_terms,
         ),
         purpose=infra.purpose,
         policy=infra.policy,
@@ -209,6 +224,7 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
             on_budget,
             on_override,
             require_budget=infra.require_budget,
+            on_forecast=on_forecast,
         ),
         approvals=ApprovalService(
             infra.approval_store, infra.approvers, on_ticket, ttl=timedelta(seconds=approval_ttl_s)
@@ -225,6 +241,8 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
         else None,
         addresses=AddressWatch(infra.address_store, infra.pepper, svc.raise_alert),
         inspection_exempt_keys=infra.inspection_exempt_keys,
+        answer_check=infra.answer_check,
+        answer_block=infra.answer_block,
     )  # fmt: skip
     scrubber = infra.scrubber
     if scrubber is None and pseudo is not None:

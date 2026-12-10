@@ -11,6 +11,7 @@ decide() order:
 from __future__ import annotations
 
 import ipaddress
+import logging
 import threading
 import time
 from collections import deque
@@ -34,6 +35,7 @@ from captain.core.decision_api import (
     ModelNotPricedError,
     NoRouteError,
 )
+from captain.core.guardrails import reliability
 from captain.core.guardrails.masking import MaskMap
 from captain.core.guardrails.service import GuardrailService, apply_redaction
 from captain.core.guardrails.streaming import StreamGuard
@@ -107,6 +109,8 @@ _EVENT_FOR = {
     DecisionType.OBSERVE_ONLY: EventType.CALL_OBSERVED,
 }
 
+log = logging.getLogger("captain.engine")
+
 
 @dataclass
 class CoreModules:
@@ -127,6 +131,8 @@ class CoreModules:
     # Release gate for API/SDK-bound keys that skip content inspection. Off = every key is
     # inspected, including bound keys issued earlier. Needs architecture-owner approval.
     inspection_exempt_keys: bool = False
+    answer_check: bool = True  # log answers that may be made up (guardrails/reliability)
+    answer_block: bool = False  # withhold answers the judge finds unsupported (needs a judge)
 
 
 def summarize_findings(findings: tuple[GuardrailFinding, ...]) -> str | None:
@@ -452,8 +458,68 @@ class CaptainCore:
         """Offer a finished response (masked prompt and masked answer) to live evaluation.
         Tier 1-2 calls are sampled and scored by the in-perimeter judge in the background;
         content stays in memory only. Never raises and never delays the caller."""
-        if self.m.evaluation is not None and decision.content_inspected:
+        if not decision.content_inspected:
+            return  # content was not inspected for this key: nothing is read after the call either
+        self._flag_answer(decision, messages, answer)
+        if self.m.evaluation is not None:
             self.m.evaluation.consider(decision, messages, answer)
+
+    def withhold_unsupported(
+        self, decision: Decision, messages: list[dict[str, Any]], answer: str
+    ) -> bool:
+        """True when this answer must not reach the person: the judge model scored it as
+        not supported by the sources in the conversation (Tier 1-2, non-streamed, when
+        `answer_block` is on). Records why. Fails open: no judge, no verdict, no block."""
+        if not self.m.answer_block or self.m.evaluation is None:
+            return False
+        from captain.core.evaluation.service import UNSUPPORTED_BELOW
+
+        score = self.m.evaluation.grounded(decision, messages, answer)
+        if score is None or score >= UNSUPPORTED_BELOW:
+            return False
+        try:
+            self.m.ledger.enqueue(
+                UsageEvent(
+                    request_id=decision.request_id,
+                    trace_id=decision.trace_id,
+                    event_type=EventType.ANSWER_FLAGGED,
+                    channel=decision.channel,
+                    coverage=CoverageClass.GOVERNED,
+                    principal_id=decision.principal_id,
+                    register_id=decision.register_id,
+                    model=decision.model,
+                    details={"flags": "UNSUPPORTED"},
+                )
+            )
+        except Exception:
+            log.exception("could not record withheld answer for %s", decision.request_id)
+        return True
+
+    def _flag_answer(self, decision: Decision, messages: list[dict[str, Any]], answer: str) -> None:
+        """Record, never act on, signs that an answer may be made up (guardrails/reliability).
+        Only the names of the signs reach the ledger, never the content."""
+        if not self.m.answer_check:
+            return
+        try:
+            from captain.core.evaluation.service import conversation_text
+
+            flags = reliability.check(conversation_text(messages), answer)
+            if flags:
+                self.m.ledger.enqueue(
+                    UsageEvent(
+                        request_id=decision.request_id,
+                        trace_id=decision.trace_id,
+                        event_type=EventType.ANSWER_FLAGGED,
+                        channel=decision.channel,
+                        coverage=CoverageClass.GOVERNED,
+                        principal_id=decision.principal_id,
+                        register_id=decision.register_id,
+                        model=decision.model,
+                        details={"flags": ",".join(flags)},
+                    )
+                )
+        except Exception:
+            log.exception("answer check failed for %s", decision.request_id)
 
     # ================================================================ resolve
     def resolve(self, credential: Credential, hints: ContextHints) -> ResolvedContext:

@@ -48,7 +48,7 @@ def enforcing_policies(
     enforce). The shipped mode is "log"; enforcement is exercised here without changing what
     ships. `applies_to` overrides which channels and kinds of caller the check covers.
 
-    The copy also switches off the shared personal-use and non-technical checks. They decide
+    The copy also switches off the shared personal-use and work-only checks. They decide
     the same traffic first and would hide the purpose rules, so this isolates the feature under
     test. The shipped data.json is not touched."""
     shutil.copytree(REPO / "policies", dest, dirs_exist_ok=True)
@@ -58,7 +58,7 @@ def enforcing_policies(
         if tier != "TIER_4" and "purpose" in t:
             t["purpose"]["mode"] = mode
             t["personal_use"] = "log"
-            t["non_technical"] = "log"
+            t["work_only"] = "log"
             if applies_to is not None:
                 t["purpose"]["applies_to"] = applies_to
     f.write_text(json.dumps(data), encoding="utf-8")

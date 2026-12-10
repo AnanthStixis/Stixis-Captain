@@ -208,3 +208,21 @@ def test_passthrough_modes_do_not_alter() -> None:
     sg = StreamGuard("passthrough_async_check", MaskMap())
     assert run(sg, ["a@x.com", " ok"]) == "a@x.com ok"
     assert sg.collected() == "a@x.com ok"
+
+
+def test_ip_rule_finds_addresses_and_skips_versions_and_placeholders() -> None:
+    from captain.core.guardrails.detectors import RegexPiiDetector
+
+    d = RegexPiiDetector()
+
+    def ips(text: str) -> list[str]:
+        return [text[s.start : s.end] for s in d.detect(text) if s.entity == "IP_ADDRESS"]
+
+    assert ips("api at http://10.12.3.45:8080/v1 and 192.168.1.20") == [
+        "10.12.3.45",
+        "192.168.1.20",
+    ]
+    assert ips("server 203.0.113.7.") == ["203.0.113.7"]
+    assert ips("version 1.2.3.4 and v2.0.1.9 and release 3.4.5.6") == []
+    assert ips("bind 0.0.0.0 or 127.0.0.1") == []
+    assert ips("build 1.2.3.4.5 and 1.2.3.45678") == []

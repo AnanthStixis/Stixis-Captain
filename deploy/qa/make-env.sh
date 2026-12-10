@@ -42,6 +42,9 @@ CAPTAIN_PLATFORM_ADMIN_KEY=$(hex 32)
 CAPTAIN_TENANT_RPM=600
 CAPTAIN_TENANT_DB_POOL_SIZE=3
 
+# The company's own words (products, projects, clients): a message naming one counts as work.
+CAPTAIN_WORK_TERMS=Stixis Captain,Glixify,Stixis
+
 # Optional: email sign-in links for companies without SSO.
 # CAPTAIN_SMTP_HOST=
 # CAPTAIN_SMTP_PORT=587
