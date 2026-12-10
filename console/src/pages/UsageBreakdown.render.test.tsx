@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import type { BrowserBreakdownRow, BrowserDetail, BrowserDetailRow, UsageBreakdown, VendorUsage } from "../api";
+import type { BrowserBreakdownRow, BrowserDetail, BrowserDetailRow, UsageBreakdown } from "../api";
 import { money, moneyShort } from "../format";
 import { UsageBreakdownPage } from "./UsageBreakdown";
 
@@ -30,20 +30,12 @@ beforeAll(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-const noVendor: VendorUsage = {
-  module: "vendor", source: "Claude Enterprise Analytics API", period_days: 30, period: "day",
-  group: "employee", week_starts_on: "monday", timezone: "UTC", data_refreshed_at: null,
-  truncated: false, items: [],
-};
-
-function show(body: UsageBreakdown, browser: BrowserDetail = detail([]), vendor: VendorUsage = noVendor) {
+function show(body: UsageBreakdown, browser: BrowserDetail = detail([])) {
   // One answer per endpoint. "Who am I" has no permissions, so the budget panel stays hidden.
   const reply = (url: string) =>
     url.includes("module=browser_detail")
       ? browser
-      : url.includes("module=vendor")
-        ? vendor
-        : url.includes("/usage/breakdown")
+      : url.includes("/usage/breakdown")
         ? body
         : url.includes("/users")
           ? []
@@ -84,24 +76,6 @@ describe("Usage by...", () => {
     expect(row.getByText("3")).toBeTruthy(); // browser prompts
     expect(screen.queryByText("Browser tokens in / out (est.)")).toBeNull(); // no estimated figures
     expect(screen.queryByText("Browser cost (est.)")).toBeNull();
-  });
-
-  it("shows vendor-reported tokens and cost per employee, and Not Available instead of 0", async () => {
-    const row = (key: string, total_tokens: number | null, cost_micros: number | null) => ({
-      period_start: "2026-11-02", key, total_tokens, cost_micros,
-      tokens_partial: false, cost_partial: false, rows: 1,
-    });
-    show(data([]), detail([]), {
-      ...noVendor,
-      items: [row("emp-v1", null, 12_000_000), row("emp-v2", 6000, null)],
-    });
-    expect(await screen.findByText("Vendor-reported tokens and cost")).toBeTruthy();
-    const first = within(rowOf("emp-v1"));
-    expect(first.getByText("Not Available")).toBeTruthy(); // tokens not reported: not 0
-    expect(first.queryByText("0")).toBeNull();
-    const second = within(rowOf("emp-v2"));
-    expect(second.getByText("6,000")).toBeTruthy();
-    expect(second.getByText("Not Available")).toBeTruthy(); // cost not reported: not 0
   });
 
   it("keeps a request with no attribution in its own row", async () => {

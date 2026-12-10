@@ -3,13 +3,12 @@ import { IconBan, IconChevronDown, IconChevronRight, IconDownload } from "@table
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
 
-import { api, type BrowserDetail, type UsageBreakdown, type UserView, type VendorUsage } from "../api";
+import { api, type BrowserDetail, type UsageBreakdown, type UserView } from "../api";
 import { PageHeader, QueryState, StatCard } from "../components/common";
 import { ConsumptionPanel } from "../components/Consumption";
 import { EmptyState, LineTabs, Meter, Section, StatusBadge } from "../components/ui";
 import { money, moneyShort, pctText } from "../format";
 import { C } from "../theme";
-import { vendorFigure } from "./vendorFigure";
 
 /** Tabs: who the spend belongs to. People and Apps both come from the key's owner
  * (an app's key belongs to "app:<name>"); Teams from the team chosen on the key. */
@@ -55,18 +54,6 @@ export function UsageBreakdownPage() {
   const dash = "—"; // unavailable is shown as a dash, never as 0
   const browserLabel = (k: string | null) =>
     k == null ? (tab === "models" ? "Not reported" : "Not attributed") : label(k);
-
-  // Vendor-reported tokens and cost (Claude Enterprise): actual figures, kept apart from the gateway rows.
-  const vendorGroup = tab === "people" ? "employee" : tab === "models" ? "model" : null;
-  const [vperiod, setVperiod] = useState("day");
-  const vendor = useQuery({
-    queryKey: ["usage-vendor", vendorGroup, vperiod, days],
-    queryFn: () =>
-      api.get<VendorUsage>(`/usage/breakdown?by=${by}&days=${days}&module=vendor&period=${vperiod}&group=${vendorGroup}`),
-    enabled: vendorGroup !== null,
-  });
-  const vendorLabel = (k: string | null) =>
-    k == null ? "Not attributed" : k.startsWith("vendor-unmapped:") ? "Not mapped to a person" : label(k);
 
   // One table: each person/team/model row carries its browser activity next to its gateway usage.
   // Gateway columns, the Spend and Tokens cards and the budget stay gateway-only; the browser adds a prompt count.
@@ -267,59 +254,6 @@ export function UsageBreakdownPage() {
             )}
           </QueryState>
         </Section>
-        {vendorGroup && vendor.data && vendor.data.items.length > 0 && (
-          <Section
-            flush
-            title="Vendor-reported tokens and cost"
-            description={`${vendor.data.source}: actual figures reported by the AI vendor, never estimated. "Not Available" means the vendor did not report it. Weeks start on Monday (UTC).`}
-          >
-            <Group px={20} pb={10}>
-              <Select
-                aria-label="Report period"
-                value={vperiod}
-                onChange={(v) => setVperiod(v ?? "day")}
-                allowDeselect={false}
-                data={[
-                  { value: "day", label: "Daily" },
-                  { value: "week", label: "Weekly (Monday start)" },
-                  { value: "month", label: "Monthly" },
-                ]}
-                w={220}
-              />
-            </Group>
-            <ScrollArea>
-              <Table miw={720} highlightOnHover>
-                <Table.Thead>
-                  <Table.Tr>
-                    <Table.Th>Period starting</Table.Th>
-                    <Table.Th>{dim.singular}</Table.Th>
-                    <Table.Th ta="right">Tokens</Table.Th>
-                    <Table.Th ta="right">Cost</Table.Th>
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  {vendor.data.items.map((x) => (
-                    <Table.Tr key={`${x.period_start}|${x.key ?? NONE}`}>
-                      <Table.Td>{x.period_start}</Table.Td>
-                      <Table.Td fw={500} c={C.heading}>
-                        {vendorLabel(x.key)}
-                      </Table.Td>
-                      <Table.Td ta="right">
-                        {vendorFigure(x.total_tokens, (n) => n.toLocaleString(), x.tokens_partial)}
-                      </Table.Td>
-                      <Table.Td ta="right">{vendorFigure(x.cost_micros, money, x.cost_partial)}</Table.Td>
-                    </Table.Tr>
-                  ))}
-                </Table.Tbody>
-              </Table>
-            </ScrollArea>
-            <Text size="sm" c="dimmed" px={20} py={10}>
-              Figures come from the vendor&apos;s usage reports (last refreshed {vendor.data.data_refreshed_at ?? "never"}).
-              A later correction by the vendor replaces the earlier figure and is never added to it.
-              {vendor.data.truncated && " Showing the first 500 rows."}
-            </Text>
-          </Section>
-        )}
       </Stack>
     </>  );
 }

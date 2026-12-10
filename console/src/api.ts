@@ -225,29 +225,6 @@ export interface BrowserUsage {
   employees: BrowserUsageEmployee[];
 }
 
-/** Vendor-reported tokens and cost (Claude Enterprise). Actual figures from the vendor:
- * null means the vendor did not report it, shown as "Not Available", never 0. */
-export interface VendorUsage {
-  module: "vendor";
-  source: string;
-  period_days: number;
-  period: "day" | "week" | "month";
-  group: "employee" | "model";
-  week_starts_on: "monday";
-  timezone: "UTC";
-  data_refreshed_at: string | null;
-  truncated: boolean;
-  items: {
-    period_start: string;
-    key: string | null;
-    total_tokens: number | null;
-    cost_micros: number | null;
-    tokens_partial: boolean;
-    cost_partial: boolean;
-    rows: number;
-  }[];
-}
-
 /** A spending limit and how much of it is used this period (money held for calls still
  * running counts as used). Over 100 means an alert-only limit was passed. */
 export interface LimitUse {
