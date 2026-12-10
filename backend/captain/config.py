@@ -38,6 +38,9 @@ variables by the client's secret store; they are never in code or config files.
 | CAPTAIN_SECRETS_KEY               |          | AI keys entered on screen: hex:<64 hex> (dev) or |
 |                                   |          | azurekv:<Key Vault RSA key URL>; unset = off     |
 | CAPTAIN_EVAL_RATES                |          | JSON {"<register_id>": rate} per-entry overrides|
+| CAPTAIN_ALLOW_INSPECTION_EXEMPT_KEYS |       | "1" lets API/SDK-bound keys skip content        |
+|                                   |          | inspection. Default off; needs owner approval.  |
+|                                   |          | Read at process start: restart to change it     |
 """
 
 from __future__ import annotations
@@ -109,6 +112,7 @@ class Settings:
     worm: str  # dir:<path> | s3:<bucket>[/<prefix>] | azure:<account_url>|<container>
     worm_retention_days: int
     require_budget: bool
+    inspection_exempt_keys: bool
     guard_urls: tuple[str, ...]
     guard_fallback: str | None
     presidio: bool
@@ -184,6 +188,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         ),
         worm_retention_days=int(env.get("CAPTAIN_WORM_RETENTION_DAYS", "400")),
         require_budget=env.get("CAPTAIN_REQUIRE_BUDGET", "1") != "0",
+        inspection_exempt_keys=env.get("CAPTAIN_ALLOW_INSPECTION_EXEMPT_KEYS") == "1",
         guard_urls=_csv(env.get("CAPTAIN_GUARD_URLS")),
         guard_fallback=env.get("CAPTAIN_GUARD_FALLBACK") or None,
         presidio=env.get("CAPTAIN_PRESIDIO") == "1",
@@ -375,6 +380,7 @@ def build_from_settings(s: Settings) -> BuiltCore:
             address_store=PgAddressStore(engine),
             registry=RegistryService(PgRegistryStore(engine)),
             require_budget=s.require_budget,
+            inspection_exempt_keys=s.inspection_exempt_keys,
             prices=load_price_catalog(engine),
             alert_recipients=lambda a: s.alert_recipients,
             judge=HttpJudgeClient(s.judge_url, s.judge_model or "", s.judge_key)

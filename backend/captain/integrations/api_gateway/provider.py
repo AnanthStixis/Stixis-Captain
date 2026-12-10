@@ -95,6 +95,10 @@ class ProviderClient(Protocol):
 
 
 class OpenAICompatibleClient:
+    # The response contract this client speaks, whatever model sits behind the endpoint. It
+    # selects the usage parser; the provider's name never does.
+    usage_contract = "openai"
+
     def __init__(
         self,
         secrets: SecretResolver,

@@ -116,6 +116,9 @@ class CoreInfra:
     address_store: AddressStore = field(default_factory=InMemoryAddressStore)
     notifiers: tuple[Notifier, ...] = (LogNotifier(),)
     alert_recipients: RecipientResolver = lambda a: ()
+    # Release gate: API/SDK-bound keys may skip content inspection. Default off; turning it
+    # on needs architecture-owner approval. Read per call, by issuance and by runtime.
+    inspection_exempt_keys: bool = False
 
 
 @dataclass
@@ -216,6 +219,7 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
         if infra.judge is not None and infra.rubric is not None
         else None,
         addresses=AddressWatch(infra.address_store, infra.pepper, svc.raise_alert),
+        inspection_exempt_keys=infra.inspection_exempt_keys,
     )  # fmt: skip
     scrubber = infra.scrubber
     if scrubber is None and pseudo is not None:

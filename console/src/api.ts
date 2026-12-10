@@ -119,6 +119,7 @@ export interface Me {
   id: string;
   roles: string[];
   permissions: string[];
+  inspection_exempt_keys?: boolean;
 }
 
 export interface SessionInfo extends Me {
@@ -142,7 +143,8 @@ export interface Overview {
   risk_levels: Record<string, number>;
   spend_micros: number;
   estimated_spend_micros: number;
-  tokens: { input: number; output: number };
+  /** `estimated`: the part of the totals Captain counted itself, not the provider. */
+  tokens: { input: number; output: number; estimated?: number };
   latency_ms: { p50: number | null; p95: number | null };
   spend_by_model: Record<string, number>;
   daily: { day: string; calls: number; refused: number; spend_micros: number }[];
@@ -164,6 +166,8 @@ export interface UsageBreakdown {
     tokens_out: number;
     cost_micros: number;
     estimated_cost_micros: number;
+    /** Tokens in the row that Captain counted itself, not the provider. */
+    estimated_tokens?: number;
     share_pct: number;
   }[];
 }
@@ -267,6 +271,17 @@ export interface EventItem {
   usage_source: string | null;
   input_tokens: number | null;
   output_tokens: number | null;
+  /** How reliable the cost is: CALCULATED, ESTIMATED (see cost_caveats) or UNAVAILABLE. */
+  cost_basis?: string | null;
+  cost_caveats?: string[];
+  /** Null when the provider did not report it. That is not zero. */
+  cached_input_tokens?: number | null;
+  cache_write_tokens?: number | null;
+  reasoning_tokens?: number | null;
+  /** Per count: REPORTED, DERIVED, ESTIMATED, UNAVAILABLE or NOT_APPLICABLE. */
+  token_basis?: Record<string, string> | null;
+  /** Set when the call used tokens but did not finish normally (for example CLIENT_DISCONNECTED). */
+  usage_outcome?: string | null;
   latency_ms: number | null;
   details: Record<string, unknown> | null;
   entry_hash: string;
@@ -293,6 +308,10 @@ export interface KeyView {
   environment: string;
   status: string;
   label: string;
+  channel: "API" | "SDK" | null; // what the key was registered for
+  // What happens to its content now: "normal" (no registration), "not_checked" (exempt
+  // right now) or "checked" (registered, but the release gate or register entry restores checks)
+  content_checks: "normal" | "not_checked" | "checked";
   created_at: string;
   expires_at: string | null;
   revoked_at: string | null;

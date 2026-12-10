@@ -67,6 +67,8 @@ virtual_keys = Table(
     Column("last_used_at", TS),
     Column("allowed_cidrs", ARRAY(String(64)), nullable=False, server_default="{}"),
     Column("label", String(256), nullable=False, server_default=""),
+    # Integration the key was registered for: "API" or "SDK", or NULL (the normal case).
+    Column("channel", String(16)),
 )  # fmt: skip
 
 kill_switches = Table(

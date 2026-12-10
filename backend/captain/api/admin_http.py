@@ -54,7 +54,7 @@ from captain.core.admin import AdminActor, AdminService
 from captain.core.budget.model import BudgetDefinition, Period, RateLimitDefinition
 from captain.core.context.service import Application, ControlDowngradeError, Project
 from captain.core.decision_api import AuthenticationError, CoreError
-from captain.core.engine import admin_event
+from captain.core.engine import admin_event, exemption_allowed
 from captain.core.factory import BuiltCore
 from captain.core.identity.killswitch import KillScope
 from captain.core.identity.model import PrincipalRecord
@@ -141,6 +141,10 @@ class IssueKeyBody(_Body):
     environment: Environment
     ttl_days: int | None = Field(default=None, gt=0, le=365)
     label: str = Field(default="", max_length=200)
+    # "API" or "SDK" registers the key for that integration so content inspection can be
+    # skipped (only when the release gate is on). Empty = a normal, inspected key.
+    channel: Channel | None = None
+    approval_ref: str = Field(default="", max_length=200)
 
 
 class PriceBody(_Body):
@@ -416,7 +420,24 @@ def create_admin_app(
             allow_credentials=False,
         )
     core = built.core
-    admin = AdminService(core, built.register, built.infra.budget_catalog)  # type: ignore[arg-type]
+    admin = AdminService(
+        core, built.register, built.infra.budget_catalog,  # type: ignore[arg-type]
+        built.alert_service.raise_alert,
+    )  # fmt: skip
+    def key_json(k: Any) -> dict[str, Any]:
+        """A key as the console shows it. `channel` is what the key was registered for;
+        `content_checks` is what happens to its content now (the release gate and the
+        register entry decide), so the two are never confused."""
+        v = key_view(k)
+        if k.channel is None:
+            v["content_checks"] = "normal"
+        else:
+            entry = built.register.get(k.register_id)
+            off = entry is not None and exemption_allowed(core.m.inspection_exempt_keys, entry)
+            v["content_checks"] = "not_checked" if off else "checked"
+        out: dict[str, Any] = _iso(v)
+        return out
+
     # Erasure (ADR-005): the ledger stores pseudonyms; every view shows people again (or
     # "erased subject"), except the evidence export, which ships the signed bodies as stored.
     raw_queries = queries
@@ -540,6 +561,8 @@ def create_admin_app(
             "id": a.id,
             "roles": sorted(a.roles),
             "permissions": sorted(p.value for p in permissions_for(a.roles)),
+            # Whether keys registered for an API or SDK may skip content checks (default no).
+            "inspection_exempt_keys": core.m.inspection_exempt_keys,
         }
 
     # ------------------------------------------------------------- overview
@@ -564,7 +587,7 @@ def create_admin_app(
             cov,
             risk_level,
             model,
-            source,
+            cost_basis,
             n,
             cost,
             tin,
@@ -580,7 +603,7 @@ def create_admin_app(
                     daily[day]["refused"] += n
             elif etype == "usage.settled":
                 spend += cost
-                if source != "PROVIDER_REPORTED":
+                if cost_basis != "CALCULATED":
                     est += cost
                 tokens_in += tin
                 tokens_out += tout
@@ -596,7 +619,12 @@ def create_admin_app(
             "risk_levels": {k: v for k, v in risk.items() if k},
             "spend_micros": spend,
             "estimated_spend_micros": est,
-            "tokens": {"input": tokens_in, "output": tokens_out},
+            "tokens": {
+                "input": tokens_in,
+                "output": tokens_out,
+                # Part of the totals above that Captain counted, not the provider.
+                "estimated": sum(queries.estimated_tokens_by("model", since, until).values()),
+            },
             "latency_ms": {"p50": p50, "p95": p95},
             "spend_by_model": dict(by_model.most_common(10)),
             "daily": [{"day": k, **v} for k, v in sorted(daily.items())],
@@ -607,7 +635,8 @@ def create_admin_app(
                 "governed": "Routed through Captain; policy enforced before the call.",
                 "observed": "Reported after the fact by telemetry; no pre-enforcement.",
                 "estimated_spend": (
-                    "Cost computed from text length when the provider did not report usage."
+                    "Cost that is not exact: counted from text length when the provider "
+                    "did not report usage, or missing a cache count or price it depends on."
                 ),
             },
         }
@@ -634,6 +663,11 @@ def create_admin_app(
                 "estimated_cost_micros": est_cost,
                 "refused": refused,
             }
+        for key, n in queries.estimated_tokens_by(by, since, until).items():
+            if key in rows:
+                rows[key]["estimated_tokens"] = n
+        for r in rows.values():
+            r.setdefault("estimated_tokens", 0)
         total = sum(r["cost_micros"] for r in rows.values())
         items = [
             {"key": k, **r, "share_pct": round(100 * r["cost_micros"] / total, 1) if total else 0.0}
@@ -718,7 +752,7 @@ def create_admin_app(
     ) -> Response:
         data = usage_breakdown(a, by, days)
         fields = ["key", "calls", "refused", "tokens_in", "tokens_out", "cost_micros",
-                  "estimated_cost_micros", "share_pct"]  # fmt: skip
+                  "estimated_cost_micros", "share_pct", "estimated_tokens"]  # fmt: skip
         return _csv(f"captain-usage-by-{by}.csv", data["items"], fields)
 
     @app.get("/admin/v1/events.csv", response_model=None)
@@ -734,8 +768,9 @@ def create_admin_app(
         fields = ["recorded_at", "who", "headline", "outcome", "why", "category",
                   "event_type", "channel", "coverage", "principal_id",
                   "register_id", "decision", "reason_code", "policy_version", "model", "tool",
-                  "risk_level", "cost_micros", "input_tokens", "output_tokens", "request_id",
-                  "trace_id"]  # fmt: skip
+                  "risk_level", "inspection", "cost_micros", "input_tokens", "output_tokens",
+                  "request_id", "trace_id", "usage_source", "cost_basis", "cached_input_tokens",
+                  "cache_write_tokens", "reasoning_tokens", "usage_outcome"]  # fmt: skip
         return _csv("captain-events.csv", data["items"], fields)
 
     # --------------------------------------------------------------- coverage
@@ -991,7 +1026,7 @@ def create_admin_app(
     @app.get("/admin/v1/keys")
     def keys(a: Actor, principal_id: str | None = None) -> list[dict[str, Any]]:
         can(a, Permission.KEYS_READ)
-        return [_iso(key_view(k)) for k in queries.keys(principal_id)]
+        return [key_json(k) for k in queries.keys(principal_id)]
 
     def ensure_key_context(a: AdminActor, pid: str, body: IssueKeyBody) -> tuple[str, str]:
         """A key belongs to a project and an application tied to its AI use. The console
@@ -1055,9 +1090,11 @@ def create_admin_app(
             body.environment,
             timedelta(days=body.ttl_days) if body.ttl_days else None,
             body.label,
+            body.channel,
+            body.approval_ref,
         )
         return {
-            "key": _iso(key_view(issued.record)),
+            "key": key_json(issued.record),
             "raw_key": issued.raw_key,
             "notice": "Copy this key now. It is shown only once and cannot be recovered.",
         }
@@ -1118,7 +1155,7 @@ def create_admin_app(
     def rotate_key(a: Actor, key_id: str) -> dict[str, Any]:
         new = admin.rotate_key(a, key_id)
         return {
-            "key": _iso(key_view(new.record)),
+            "key": key_json(new.record),
             "raw_key": new.raw_key,
             "notice": "Copy this key now. It is shown only once and cannot be recovered.",
         }

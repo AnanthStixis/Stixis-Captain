@@ -140,6 +140,7 @@ class SettleBody(_Body):
 
 class ReleaseBody(_Body):
     reservation_id: UUID
+    reason: str | None = Field(default=None, max_length=64)  # why nothing was consumed
 
 
 class ApprovalBody(_Body):
@@ -243,7 +244,7 @@ def create_app(
 
     @app.post("/core/v1/release")
     def release(body: ReleaseBody, ctx: Caller) -> Settlement:
-        return core.release(st.reservation(body.reservation_id, ctx.principal.id))
+        return core.release(st.reservation(body.reservation_id, ctx.principal.id), body.reason)
 
     @app.post("/core/v1/approvals")
     def request_approval(body: ApprovalBody, ctx: Caller) -> ApprovalTicket:

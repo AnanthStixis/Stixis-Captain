@@ -35,12 +35,20 @@ from captain.core.identity.killswitch import KillScope, KillSwitchEntry
 from captain.core.identity.model import KeyRecord, KeyStatus, PrincipalRecord
 from captain.core.identity.oidc import WorkloadBinding
 from captain.core.ledger.chain import Anchor, LedgerEntry
-from captain.core.models import ApprovalState, ApprovalTicket, Environment, RegisterEntry
+from captain.core.models import ApprovalState, ApprovalTicket, Channel, Environment, RegisterEntry
 from captain.core.secrets_store import StoredSecret
 from captain.core.usage.pricing import ModelPrice, PriceCatalog
 from captain.db import schema as s
 
 # =================================================================== identity
+
+
+def _channel_or_none(value: Any) -> Channel | None:
+    """A stored key channel; an unknown value reads as none (normal inspection)."""
+    try:
+        return Channel(value) if value else None
+    except ValueError:
+        return None
 
 
 class PgIdentityStore:
@@ -66,6 +74,7 @@ class PgIdentityStore:
             last_used_at=r.last_used_at,
             allowed_cidrs=tuple(r.allowed_cidrs or ()),
             label=r.label,
+            channel=_channel_or_none(r.channel),
         )
 
     def get_key(self, key_id: str) -> KeyRecord | None:
@@ -91,6 +100,7 @@ class PgIdentityStore:
             "last_used_at": record.last_used_at,
             "allowed_cidrs": list(record.allowed_cidrs),
             "label": record.label,
+            "channel": record.channel.value if record.channel else None,
         }
         stmt = pg_insert(s.virtual_keys).values(**row)
         stmt = stmt.on_conflict_do_update(

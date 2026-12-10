@@ -634,12 +634,13 @@ def test_usage_for_requests_finds_only_those_requests_costs(pg: Engine) -> None:
 def test_overview_and_usage_aggregates_equal_the_in_python_versions(pg: Engine) -> None:
     from captain.api.admin_queries import (
         PgAdminQueries,
+        estimated_tokens_from_entries,
         latencies_from_entries,
         overview_from_entries,
         percentile,
         usage_from_entries,
     )
-    from captain.core.models import ActualUsage, TokenUsage, UsageSource
+    from captain.core.models import ActualUsage, CostBasis, TokenBasis, TokenUsage, UsageSource
 
     svc, _ = _ledger(pg)
     people = ["u1", "u2", "u3"]
@@ -656,9 +657,15 @@ def test_overview_and_usage_aggregates_equal_the_in_python_versions(pg: Engine) 
                 register_id="AI-1",
                 model=model,
                 usage=ActualUsage(
-                    usage=TokenUsage(input_tokens=10 + i, output_tokens=5 + i),
+                    usage=TokenUsage(
+                        input_tokens=10 + i,
+                        output_tokens=5 + i,
+                        basis={"output_tokens": TokenBasis.ESTIMATED} if i % 6 == 0 else {},
+                    ),
                     source=UsageSource.PROVIDER_REPORTED if i % 5 else UsageSource.ESTIMATED,
                     cost=100 + i,
+                    # i % 4 == 0: a record from before cost_basis existed (judged by source)
+                    cost_basis=(None, CostBasis.CALCULATED, *[CostBasis.ESTIMATED] * 2)[i % 4],
                     price_version="v1",
                     latency_ms=(20 + 7 * i) if i % 4 else None,
                     time_to_first_token_ms=(10 + i) if i % 3 == 0 else None,
@@ -705,6 +712,10 @@ def test_overview_and_usage_aggregates_equal_the_in_python_versions(pg: Engine) 
     for by in ("principal", "project", "app", "cost_centre", "team", "model"):
         got = sorted(q.usage_by(by, None, None), key=repr)
         assert got == sorted(usage_from_entries(entries, by), key=repr), by
+        assert q.estimated_tokens_by(by, None, None) == estimated_tokens_from_entries(
+            entries, by
+        ), by
+    assert sum(estimated_tokens_from_entries(entries, "model").values()) > 0
 
 
 def test_admin_queries_keep_the_anchor_so_an_evidence_package_reports_it(pg: Engine) -> None:

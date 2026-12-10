@@ -118,7 +118,15 @@ export function UsageBreakdownPage() {
                               )}
                             </Table.Td>
                           )}
-                          <Table.Td ta="right" c={C.secondary}>{`${i.tokens_in.toLocaleString()} / ${i.tokens_out.toLocaleString()}`}</Table.Td>
+                          <Table.Td ta="right" c={C.secondary}>
+                            {`${i.tokens_in.toLocaleString()} / ${i.tokens_out.toLocaleString()}`}
+                            {(i.estimated_tokens ?? 0) > 0 && (
+                              <Text span fz={12} c="dimmed">
+                                {" "}
+                                part est.
+                              </Text>
+                            )}
+                          </Table.Td>
                           <Table.Td ta="right">
                             <Text span size="sm" fw={600} c={C.heading}>
                               {money(i.cost_micros)}

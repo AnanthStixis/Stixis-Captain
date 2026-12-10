@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from captain.core.models import CostEstimate, TokenUsage
+from captain.core.models import CostBasis, CostEstimate, TokenBasis, TokenUsage
 
 PER_MILLION = 1_000_000
 
@@ -105,16 +105,89 @@ class PriceCatalog:
         raise PriceNotFoundError(f"{model}@{version}")
 
 
-def cost_of(usage: TokenUsage, price: ModelPrice, cache_write_tokens: int = 0) -> int:
-    cached = usage.cached_input_tokens if price.cached_input_per_m is not None else 0
-    uncached = max(usage.input_tokens - cached, 0)
-    total = (
-        uncached * price.input_per_m
-        + cached * (price.cached_input_per_m or 0)
-        + cache_write_tokens * (price.cache_write_per_m or price.input_per_m)
-        + usage.output_tokens * price.output_per_m  # reasoning tokens are billed as output
+@dataclass(frozen=True, slots=True)
+class CostResult:
+    amount: int
+    basis: CostBasis
+    caveats: tuple[str, ...]
+
+
+def cost_breakdown(usage: TokenUsage, price: ModelPrice, notes: tuple[str, ...] = ()) -> CostResult:
+    """Price one call and say how far the number can be trusted.
+
+    `input_tokens` already contains cache reads and writes, so each token is priced exactly
+    once: normal input, cached input and cache-write input are disjoint buckets that add up to
+    the input count. A bucket with no price of its own is billed as normal input. Reasoning
+    tokens are inside `output_tokens` and are billed as output.
+
+    The cost is CALCULATED only when nothing it depends on is missing. It is ESTIMATED, with a
+    caveat naming why, when a token count was estimated, when a cache count the price table
+    cares about is unavailable, when cache tokens exist but the table has no price for them, or
+    when the counts contradict each other. Token counts being exact never makes it exact by
+    itself: the price table is Captain's, not the provider's invoice."""
+    inp = usage.input_tokens
+    cached = min(usage.cached_input_tokens, inp)
+    write = min(usage.cache_write_tokens, inp - cached)
+    normal = inp - cached - write
+    cached_rate = (
+        price.cached_input_per_m if price.cached_input_per_m is not None else price.input_per_m
     )
-    return _ceil_div(total, PER_MILLION)
+    write_rate = (
+        price.cache_write_per_m if price.cache_write_per_m is not None else price.input_per_m
+    )
+    total = (
+        normal * price.input_per_m
+        + cached * cached_rate
+        + write * write_rate
+        + usage.output_tokens * price.output_per_m
+    )
+
+    caveats: list[str] = list(notes)
+    for f, label in (("input_tokens", "input"), ("output_tokens", "output")):
+        if usage.basis_of(f) is TokenBasis.ESTIMATED:
+            caveats.append(f"tokens_estimated:{label}")
+    if (
+        price.cached_input_per_m is not None
+        and price.cached_input_per_m != price.input_per_m
+        and usage.is_unavailable("cached_input_tokens")
+    ):
+        caveats.append("cached_tokens_unavailable")
+    if (
+        price.cache_write_per_m is not None
+        and price.cache_write_per_m != price.input_per_m
+        and usage.is_unavailable("cache_write_tokens")
+    ):
+        caveats.append("cache_write_tokens_unavailable")
+    if usage.cached_input_tokens > 0 and price.cached_input_per_m is None:
+        caveats.append("cached_price_missing")
+    if usage.cache_write_tokens > 0 and price.cache_write_per_m is None:
+        caveats.append("cache_write_price_missing")
+    counted = (TokenBasis.REPORTED, TokenBasis.DERIVED)
+    if (
+        usage.provider_total_tokens is not None
+        and usage.provider_total_tokens > usage.total_tokens
+        and usage.basis_of("input_tokens") in counted
+        and usage.basis_of("output_tokens") in counted
+    ):
+        # The provider billed more tokens than it itemised (Gemini's compatibility layer
+        # excludes thinking tokens from completion_tokens). They are not priced here.
+        caveats.append("provider_total_exceeds_input_plus_output")
+    caveats = list(dict.fromkeys(caveats))
+    return CostResult(
+        amount=_ceil_div(total, PER_MILLION),
+        basis=CostBasis.ESTIMATED if caveats else CostBasis.CALCULATED,
+        caveats=tuple(caveats),
+    )
+
+
+def cost_of(usage: TokenUsage, price: ModelPrice) -> int:
+    return cost_breakdown(usage, price).amount
+
+
+def estimate_output_tokens(text_chars: int) -> int:
+    """Estimate of tokens produced from the characters actually produced: no framing
+    overhead, and 0 characters is 0 tokens (an embedding or an empty reply invents none)."""
+    return math.ceil(text_chars / 3)
 
 
 def estimate_input_tokens(text_chars: int) -> int:
