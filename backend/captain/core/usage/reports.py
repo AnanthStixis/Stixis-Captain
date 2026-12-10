@@ -17,13 +17,50 @@ from __future__ import annotations
 import csv
 import io
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
 from captain.core.ledger.chain import LedgerEntry
 
 SETTLED = "usage.settled"
+
+
+def effective_cost_basis(usage: Mapping[str, Any] | None) -> str | None:
+    """CALCULATED / ESTIMATED / UNAVAILABLE for a settled record's cost; None when the event
+    carries no usage. Records written before cost accuracy existed have no `cost_basis`, so
+    their record-level source decides, exactly as every report did before."""
+    if not usage:
+        return None
+    basis = usage.get("cost_basis")
+    if basis:
+        return str(basis)
+    return "CALCULATED" if usage.get("source") == "PROVIDER_REPORTED" else "ESTIMATED"
+
+
+def cost_is_estimated(usage: Mapping[str, Any] | None) -> bool:
+    """The one rule behind every "estimated cost" figure in the dashboards and reports."""
+    return effective_cost_basis(usage) not in (None, "CALCULATED")
+
+
+def tokens_estimated(usage: Mapping[str, Any] | None) -> tuple[int, int]:
+    """(input, output) tokens of a settled record that Captain estimated rather than the
+    provider reporting. Field-level provenance decides; a record written before it existed
+    counts as estimated only if its record-level source says ESTIMATED."""
+    if not usage:
+        return 0, 0
+    tok = usage.get("usage") or {}
+    basis = tok.get("basis") or {}
+    legacy = usage.get("source") == "ESTIMATED"
+
+    def one(field: str) -> int:
+        b = basis.get(field)
+        n = tok.get(field)
+        est = (b == "ESTIMATED") if b is not None else legacy
+        return n if est and isinstance(n, int) else 0
+
+    return one("input_tokens"), one("output_tokens")
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,8 +69,9 @@ class SettledCost:
     model: str
     provider: str
     cost: int
-    source: str  # PROVIDER_REPORTED | ESTIMATED | …
+    source: str  # PROVIDER_REPORTED | PARTIAL | ESTIMATED | …
     scopes: dict[str, str]  # kind -> id, e.g. {"cost_centre": "CC1", "team": "t1"}
+    estimated: bool | None = None  # cost accuracy; None = decide from `source` (older records)
 
 
 def settled_costs(entries: Iterable[LedgerEntry]) -> list[SettledCost]:
@@ -52,6 +90,7 @@ def settled_costs(entries: Iterable[LedgerEntry]) -> list[SettledCost]:
                 provider=str(usage.get("provider") or "unknown"),
                 cost=int(usage.get("cost") or 0),
                 source=str(usage.get("source") or "UNAVAILABLE"),
+                estimated=cost_is_estimated(usage),
                 scopes=scopes,
             )
         )
@@ -76,7 +115,8 @@ def chargeback(costs: Iterable[SettledCost], start: date, end: date) -> list[dic
         t = totals[key]
         t[0] += c.cost
         t[1] += 1
-        t[2] += c.cost if c.source != "PROVIDER_REPORTED" else 0
+        est = c.estimated if c.estimated is not None else c.source != "PROVIDER_REPORTED"
+        t[2] += c.cost if est else 0
     return [
         {"cost_centre": k[0], "team": k[1], "project": k[2], "model": k[3],
          "cost_micros": v[0], "calls": v[1], "estimated_cost_micros": v[2]}

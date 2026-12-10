@@ -16,18 +16,24 @@ This is the Core-side surface the Phase 2 admin API / dashboard calls.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Protocol
 from uuid import UUID
 
+from captain.core.alerts import Alert, Severity
 from captain.core.budget.model import BudgetDefinition, RateLimitDefinition
-from captain.core.context.service import LocalRegisterProvider, is_control_downgrade
-from captain.core.engine import CaptainCore, admin_event
+from captain.core.context.service import (
+    ControlDowngradeError,
+    LocalRegisterProvider,
+    is_control_downgrade,
+)
+from captain.core.engine import CaptainCore, admin_event, exemption_allowed
 from captain.core.identity.killswitch import KillScope
 from captain.core.identity.rbac import Permission, require
 from captain.core.identity.service import IssuedKey
-from captain.core.models import ApprovalTicket, Environment, EventType, RegisterEntry
+from captain.core.models import ApprovalTicket, Channel, Environment, EventType, RegisterEntry
 from captain.core.registry.service import McpServer, ModelEntry, Provider, Route, ToolEntry
 
 RegistryItem = Provider | ModelEntry | Route | McpServer | ToolEntry
@@ -45,11 +51,16 @@ class WritableBudgetCatalog(Protocol):
 
 class AdminService:
     def __init__(
-        self, core: CaptainCore, register: LocalRegisterProvider, budgets: WritableBudgetCatalog
+        self,
+        core: CaptainCore,
+        register: LocalRegisterProvider,
+        budgets: WritableBudgetCatalog,
+        raise_alert: Callable[[Alert], object] | None = None,
     ) -> None:
         self._core = core
         self._register = register
         self._budgets = budgets
+        self._raise_alert = raise_alert
 
     @property
     def _ledger(self):  # type: ignore[no-untyped-def]
@@ -66,11 +77,16 @@ class AdminService:
         environment: Environment,
         ttl: timedelta | None,
         label: str = "",
+        channel: Channel | None = None,
+        approval_ref: str = "",
     ) -> IssuedKey:
         require(actor.roles, Permission.KEYS_WRITE)
+        if channel is not None:
+            self._check_bound_key(register_id, channel, approval_ref)
         issued = self._core.m.identity.issue_key(
-            principal_id, register_id, project_id, application_id, environment, ttl, label
-        )
+            principal_id, register_id, project_id, application_id, environment, ttl, label,
+            channel=channel,
+        )  # fmt: skip
         try:
             self._ledger.enqueue(
                 admin_event(
@@ -86,6 +102,11 @@ class AdminService:
                         "expires_at": issued.record.expires_at.isoformat()
                         if issued.record.expires_at
                         else None,
+                        **(
+                            {"channel": channel.value, "approval_ref": approval_ref.strip()}
+                            if channel
+                            else {}
+                        ),
                     },
                     register_id,
                 )
@@ -94,7 +115,34 @@ class AdminService:
             # No key may exist without evidence of who issued it.
             self._core.m.identity.revoke_key(issued.record.key_id, "issue not recorded")
             raise
+        if channel is not None and self._raise_alert is not None:
+            self._raise_alert(Alert(
+                "key.inspection_exempt", Severity.CRITICAL,
+                f"Key {issued.record.key_id} issued without content inspection",
+                {"key_id": issued.record.key_id, "channel": channel.value,
+                 "actor": actor.id, "approval_ref": approval_ref.strip()},
+                register_id=register_id,
+            ))  # fmt: skip
         return issued
+
+    def _check_bound_key(self, register_id: str, channel: Channel, approval_ref: str) -> None:
+        """A key registered for the API or SDK may skip content inspection, which weakens
+        a control: so it needs the release gate, an approval reference (recorded, not
+        verified: the same weakness as register downgrades) and an allowed register entry."""
+        if channel not in (Channel.API, Channel.SDK):
+            raise ValueError("a key can be registered for the API or SDK only")
+        if not self._core.m.inspection_exempt_keys:
+            raise ValueError("keys without content inspection are not enabled")
+        if not approval_ref.strip():
+            raise ControlDowngradeError(
+                "a key without content inspection needs an approval reference"
+            )
+        entry = self._register.get(register_id)
+        if entry is None or not exemption_allowed(True, entry):
+            raise ValueError(
+                "this register entry (Tier 1-2 or EU AI Act high-risk) cannot have keys "
+                "without content inspection"
+            )
 
     def revoke_key(self, actor: AdminActor, key_id: str, reason: str) -> None:
         require(actor.roles, Permission.KEYS_WRITE)

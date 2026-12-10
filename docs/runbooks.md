@@ -65,3 +65,13 @@ In the same step, every editable record that names the person is changed to the 
 Not covered: events written before the 2026-11-26 upgrade hold ids in the clear and cannot be pseudonymised, because the ledger is append-only and signed; and copies outside Captain (e-mails already sent for alerts, ServiceNow incidents, your IdP).
 
 Client IPs are hashed with a key per day; the worker deletes day keys after 30 days, after which those hashes can no longer be linked to anything.
+
+## 10. Keys without content checks: turn the feature on or off
+These are keys registered for an application (API or SDK) whose prompts and replies are not inspected. The feature is **off by default** and needs architecture-owner approval.
+
+- **Switch:** the environment variable `CAPTAIN_ALLOW_INSPECTION_EXEMPT_KEYS` (`1` = on, anything else or unset = off). It is read **once, when a process starts**. There is no live reload: change it, then restart every gateway and admin API process.
+- **Turn it off (to restore checks):** unset the variable and restart the **gateways first**, then the admin API. A gateway that has not been restarted keeps skipping content checks for registered keys. Afterwards, registered keys are checked again like any other; the keys and their registration are kept, so turning it back on restores the exemption.
+- **Turn it on:** set it on the admin API (to allow creating such keys) and on the gateways (so they skip checks), then restart. If only the admin API has it, keys can be created but are still checked.
+- **Also checked on every call, no restart needed:** a key is checked again whenever its AI system is raised to Tier 1-2 or marked EU AI Act high-risk.
+- **Database rollback:** downgrading migration `0015` drops the registration column and **permanently removes every key's registration**. The keys keep working as normal, checked keys. Taking a backup first does not make the downgrade reversible by itself: restore the backup to get the registrations back.
+- **Evidence:** calls that were not checked are marked in the ledger, counted in the monthly report, and listed as a coverage gap in compliance evidence exports.

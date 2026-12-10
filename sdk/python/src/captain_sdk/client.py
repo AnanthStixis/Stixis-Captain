@@ -211,6 +211,105 @@ def with_retrieved(
     return [{"role": "user", "content": note}, *messages]
 
 
+# --------------------------------------------------------------------------------------
+# Rules shared by the sync client below and the async client (async_client.py). They hold
+# no network code, so there is exactly one copy of each rule and the two cannot drift.
+# --------------------------------------------------------------------------------------
+
+
+def _check_base_url(base_url: str) -> str:
+    base = base_url.rstrip("/")
+    local = base.startswith(("http://127.0.0.1", "http://localhost", "http://testserver"))
+    if not base.startswith("https://") and not local:
+        # The key is a bearer secret: never send it over plain http to another machine.
+        raise ValueError("base_url must use https (plain http is allowed only for this machine)")
+    return base
+
+
+def _auth_headers(key: str, extra: dict[str, str] | None = None) -> dict[str, str]:
+    return {"Authorization": f"Bearer {key}", "Accept": "application/json", **(extra or {})}
+
+
+def _parse_json(r: httpx.Response) -> dict[str, Any]:
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    if r.status_code >= 400:
+        raise from_response(r.status_code, body, r.headers.get("x-captain-request-id"))
+    if not isinstance(body, dict):
+        raise UnavailableError("Captain sent an unexpected response", r.status_code)
+    return body
+
+
+def _chat_body(
+    model: str,
+    messages: list[dict[str, Any]],
+    *,
+    stream: bool,
+    max_tokens: int | None,
+    retrieved: list[str] | None,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": with_retrieved(messages, retrieved),
+        "stream": stream,
+        **({"stream_options": {"include_usage": True}} if stream else {}),
+        **params,
+    }
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
+    return body
+
+
+def _chat_result(data: dict[str, Any], r: httpx.Response, model: str) -> ChatResult:
+    choice = (data.get("choices") or [{}])[0]
+    return ChatResult(
+        text=str((choice.get("message") or {}).get("content") or ""),
+        model=str(data.get("model", model)),
+        finish_reason=choice.get("finish_reason"),
+        usage=_usage(data.get("usage")),
+        governance=_governance(r.headers),
+        raw=data,
+    )
+
+
+def _embedding_result(data: dict[str, Any], r: httpx.Response, model: str) -> EmbeddingResult:
+    return EmbeddingResult(
+        vectors=[list(map(float, d["embedding"])) for d in data.get("data", [])],
+        model=str(data.get("model", model)),
+        usage=_usage(data.get("usage")),
+        governance=_governance(r.headers),
+    )
+
+
+def _status_from(d: dict[str, Any]) -> GovernanceStatus:
+    return GovernanceStatus(
+        principal=d["principal"], register_id=d["register_id"], system=d["system"],
+        risk_tier=d["risk_tier"], autonomy=d["autonomy"], project=d["project"],
+        application=d["application"], environment=d["environment"],
+        allowed_models=tuple(d.get("allowed_models", [])),
+    )  # fmt: skip
+
+
+def _budget_usage(d: dict[str, Any]) -> Usage:
+    t = d.get("tightest") or {}
+    return Usage(
+        principal=d["principal"],
+        budgets=tuple(Budget(**b) for b in d.get("budgets", [])),
+        tightest_kind=t.get("kind"),
+        tightest_remaining=t.get("remaining"),
+    )
+
+
+def _embed_body(model: str, input: Any, dimensions: int | None) -> dict[str, Any]:  # noqa: A002
+    body: dict[str, Any] = {"model": model, "input": input}
+    if dimensions:
+        body["dimensions"] = dimensions
+    return body
+
+
 class CaptainClient:
     def __init__(
         self,
@@ -223,23 +322,13 @@ class CaptainClient:
     ) -> None:
         if not api_key:
             raise ValueError("api_key is required")
-        base = base_url.rstrip("/")
-        local = base.startswith(("http://127.0.0.1", "http://localhost", "http://testserver"))
-        if not base.startswith("https://") and not local:
-            # The key is a bearer secret: never send it over plain http to another machine.
-            raise ValueError(
-                "base_url must use https (plain http is allowed only for this machine)"
-            )
+        base = _check_base_url(base_url)
         self._base, self._key, self._retries = base, api_key, max(connect_retries, 0)
         self._http = http_client or httpx.Client(timeout=timeout, follow_redirects=False)
 
     # ---------------------------------------------------------------- plumbing
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
-        return {
-            "Authorization": f"Bearer {self._key}",
-            "Accept": "application/json",
-            **(extra or {}),
-        }
+        return _auth_headers(self._key, extra)
 
     def _send(self, method: str, path: str, **kw: Any) -> httpx.Response:
         last: Exception | None = None
@@ -254,15 +343,7 @@ class CaptainClient:
         raise UnavailableError(f"Captain could not be reached: {type(last).__name__}")
 
     def _json(self, r: httpx.Response) -> dict[str, Any]:
-        try:
-            body = r.json()
-        except ValueError:
-            body = None
-        if r.status_code >= 400:
-            raise from_response(r.status_code, body, r.headers.get("x-captain-request-id"))
-        if not isinstance(body, dict):
-            raise UnavailableError("Captain sent an unexpected response", r.status_code)
-        return body
+        return _parse_json(r)
 
     # --------------------------------------------------------------------- API
     def chat(
@@ -276,30 +357,17 @@ class CaptainClient:
         **params: Any,
     ) -> ChatResult:
         """One governed model call. Raises a CaptainError subclass if Captain refuses it."""
-        body: dict[str, Any] = {
-            "model": model,
-            "messages": with_retrieved(messages, retrieved),
-            "stream": False,
-            **params,
-        }
-        if max_tokens is not None:
-            body["max_tokens"] = max_tokens
+        body = _chat_body(
+            model, messages, stream=False, max_tokens=max_tokens, retrieved=retrieved,
+            params=params,
+        )  # fmt: skip
         r = self._send(
             "POST",
             "/v1/chat/completions",
             json=body,
             headers=self._headers({"Idempotency-Key": idempotency_key or uuid.uuid4().hex}),
         )
-        data = self._json(r)
-        choice = (data.get("choices") or [{}])[0]
-        return ChatResult(
-            text=str((choice.get("message") or {}).get("content") or ""),
-            model=str(data.get("model", model)),
-            finish_reason=choice.get("finish_reason"),
-            usage=_usage(data.get("usage")),
-            governance=_governance(r.headers),
-            raw=data,
-        )
+        return _chat_result(self._json(r), r, model)
 
     def stream(
         self,
@@ -312,15 +380,10 @@ class CaptainClient:
         **params: Any,
     ) -> ChatStream:
         """A governed streamed call. Refusals are raised before the first chunk."""
-        body: dict[str, Any] = {
-            "model": model,
-            "messages": with_retrieved(messages, retrieved),
-            "stream": True,
-            "stream_options": {"include_usage": True},
-            **params,
-        }
-        if max_tokens is not None:
-            body["max_tokens"] = max_tokens
+        body = _chat_body(
+            model, messages, stream=True, max_tokens=max_tokens, retrieved=retrieved,
+            params=params,
+        )  # fmt: skip
         ctx = self._http.stream(
             "POST",
             self._base + "/v1/chat/completions",
@@ -350,22 +413,13 @@ class CaptainClient:
     ) -> EmbeddingResult:
         """Embeddings, governed like a chat call (the text is inspected and may be masked
         before it reaches the provider). Texts only: token-id inputs are refused."""
-        body: dict[str, Any] = {"model": model, "input": input}
-        if dimensions:
-            body["dimensions"] = dimensions
         r = self._send(
             "POST",
             "/v1/embeddings",
-            json=body,
+            json=_embed_body(model, input, dimensions),
             headers=self._headers({"Idempotency-Key": idempotency_key or uuid.uuid4().hex}),
         )
-        data = self._json(r)
-        return EmbeddingResult(
-            vectors=[list(map(float, d["embedding"])) for d in data.get("data", [])],
-            model=str(data.get("model", model)),
-            usage=_usage(data.get("usage")),
-            governance=_governance(r.headers),
-        )
+        return _embedding_result(self._json(r), r, model)
 
     def models(self) -> list[str]:
         """The model names this key may use."""
@@ -374,22 +428,11 @@ class CaptainClient:
 
     def status(self) -> GovernanceStatus:
         d = self._json(self._send("GET", "/v1/governance/status", headers=self._headers()))
-        return GovernanceStatus(
-            principal=d["principal"], register_id=d["register_id"], system=d["system"],
-            risk_tier=d["risk_tier"], autonomy=d["autonomy"], project=d["project"],
-            application=d["application"], environment=d["environment"],
-            allowed_models=tuple(d.get("allowed_models", [])),
-        )  # fmt: skip
+        return _status_from(d)
 
     def usage(self) -> Usage:
         d = self._json(self._send("GET", "/v1/usage", headers=self._headers()))
-        t = d.get("tightest") or {}
-        return Usage(
-            principal=d["principal"],
-            budgets=tuple(Budget(**b) for b in d.get("budgets", [])),
-            tightest_kind=t.get("kind"),
-            tightest_remaining=t.get("remaining"),
-        )
+        return _budget_usage(d)
 
     def close(self) -> None:
         self._http.close()

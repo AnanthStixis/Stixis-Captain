@@ -30,6 +30,7 @@ from captain.core.ledger.chain import LedgerEntry
 from captain.core.models import ApprovalTicket, RegisterEntry
 from captain.core.registry.service import InMemoryRegistryStore
 from captain.core.subjects import Pseudonymiser
+from captain.core.usage.reports import cost_is_estimated, effective_cost_basis, tokens_estimated
 
 # What a governed request cost (or that its held budget was returned). On Activity these
 # are shown on the request's own row instead of as rows of their own.
@@ -46,6 +47,7 @@ def key_view(k: KeyRecord) -> dict[str, Any]:
         "environment": k.environment.value,
         "status": k.status.value,
         "label": k.label,
+        "channel": k.channel.value if k.channel else None,
         "created_at": k.created_at,
         "expires_at": k.expires_at,
         "revoked_at": k.revoked_at,
@@ -90,9 +92,20 @@ def event_view(e: LedgerEntry) -> dict[str, Any]:
     return {**v, **describe(v)}
 
 
+def _count_or_none(tok: dict[str, Any], field: str) -> Any:
+    """A detail count for display, or None when it is unavailable or not applicable. A record
+    written before field-level provenance existed shows 0 as unknown, not as a reported zero."""
+    basis = (tok.get("basis") or {}).get(field)
+    if basis in ("UNAVAILABLE", "NOT_APPLICABLE"):
+        return None
+    n = tok.get(field)
+    return None if basis is None and not n else n
+
+
 def _raw_view(e: LedgerEntry) -> dict[str, Any]:
     b = e.body
     usage = b.get("usage") or {}
+    tok = usage.get("usage") or {}
     return {
         "partition": e.partition,
         "seq": e.seq,
@@ -112,11 +125,20 @@ def _raw_view(e: LedgerEntry) -> dict[str, Any]:
         "tool": b.get("tool"),
         "risk_level": (b.get("details") or {}).get("risk_level"),
         "risk_score": (b.get("details") or {}).get("risk_score"),
+        "inspection": (b.get("details") or {}).get("content_inspection"),
         "cost_micros": usage.get("cost"),
+        "provider": usage.get("provider"),
         "usage_source": usage.get("source"),
         "input_tokens": (usage.get("usage") or {}).get("input_tokens"),
         "output_tokens": (usage.get("usage") or {}).get("output_tokens"),
         "latency_ms": usage.get("latency_ms"),
+        "cost_basis": effective_cost_basis(usage),
+        "cost_caveats": list(usage.get("cost_caveats") or []),
+        "cached_input_tokens": _count_or_none(tok, "cached_input_tokens"),
+        "cache_write_tokens": _count_or_none(tok, "cache_write_tokens"),
+        "reasoning_tokens": _count_or_none(tok, "reasoning_tokens"),
+        "token_basis": tok.get("basis"),
+        "usage_outcome": usage.get("error_code"),
         "details": b.get("details"),
         "entry_hash": e.entry_hash,
         "anchor_id": e.anchor_id,
@@ -185,8 +207,9 @@ def partitions_from_entries(entries: list[LedgerEntry]) -> list[PartitionRow]:
     return [(p, t, n, last) for (p, t), (n, last) in stats.items()]
 
 
-# (day UTC, event_type, decision, reason_code, coverage, risk_level, model, usage_source,
-#  events, cost, input_tokens, output_tokens)
+# (day UTC, event_type, decision, reason_code, coverage, risk_level, model, cost_basis,
+#  events, cost, input_tokens, output_tokens). `cost_basis` is how reliable the cost is
+#  (CALCULATED | ESTIMATED | UNAVAILABLE), decided by `effective_cost_basis`.
 OverviewRow = tuple[
     str, str, str | None, str | None, str | None, str | None, str | None, str | None,
     int, int, int, int,
@@ -213,6 +236,18 @@ def percentile(sorted_values: list[int], p: float) -> float | None:
     return sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * (pos - lo)
 
 
+NOT_INSPECTED = "NOT_INSPECTED"
+
+
+def _risk_label(details: dict[str, Any]) -> Any:
+    """The risk level of a call; a call whose content was not inspected has none, and is
+    counted under its own label so it is never mistaken for a low-risk call."""
+    level = details.get("risk_level")
+    if level is None and details.get("content_inspection") == "skipped":
+        return NOT_INSPECTED
+    return level
+
+
 def overview_from_entries(entries: list[LedgerEntry]) -> list[OverviewRow]:
     acc: dict[tuple[Any, ...], list[int]] = {}
     for e in entries:
@@ -227,9 +262,9 @@ def overview_from_entries(entries: list[LedgerEntry]) -> list[OverviewRow]:
             b.get("decision"),
             b.get("reason_code"),
             b.get("coverage"),
-            (b.get("details") or {}).get("risk_level"),
+            _risk_label(b.get("details") or {}),
             b.get("model"),
-            u.get("source"),
+            effective_cost_basis(u),
         )
         a = acc.setdefault(key, [0, 0, 0, 0])
         a[0] += 1
@@ -261,10 +296,7 @@ def usage_from_entries(entries: list[LedgerEntry], by: str) -> list[UsageRow]:
             continue
         if e.event_type != "usage.settled":
             continue
-        scopes = str((b.get("details") or {}).get("scopes") or "")
-        keys = [x.split(":", 1)[1] for x in scopes.split(",") if x.startswith(f"{by}:")]
-        if by == "model" and not keys and b.get("model"):
-            keys = [str(b["model"])]
+        keys = _keys_of(b, by)
         if not keys:
             continue
         u = b.get("usage") or {}
@@ -274,7 +306,7 @@ def usage_from_entries(entries: list[LedgerEntry], by: str) -> list[UsageRow]:
         r[1] += _i(tok.get("input_tokens"))
         r[2] += _i(tok.get("output_tokens"))
         r[3] += _i(u.get("cost"))
-        if u.get("source") != "PROVIDER_REPORTED":
+        if cost_is_estimated(u):
             r[4] += _i(u.get("cost"))
     return [(k, *v) for k, v in rows.items()]  # type: ignore[misc]
 
@@ -533,6 +565,33 @@ def browser_usage_from_entries(
     return sorted(people, key=lambda p: (-p["prompts"], p["principal_id"]))
 
 
+def _keys_of(b: dict[str, Any], by: str) -> list[str]:
+    scopes = str((b.get("details") or {}).get("scopes") or "")
+    keys = [x.split(":", 1)[1] for x in scopes.split(",") if x.startswith(f"{by}:")]
+    if by == "model" and not keys and b.get("model"):
+        keys = [str(b["model"])]
+    if by == "provider":  # not a budget scope: it is recorded on the usage record itself
+        provider = (b.get("usage") or {}).get("provider")
+        keys = [str(provider)] if provider else []
+    return keys
+
+
+def estimated_tokens_from_entries(entries: list[LedgerEntry], by: str) -> dict[str, int]:
+    """Input plus output tokens per key that Captain estimated instead of the provider
+    reporting them (the in-memory twin of AdminQueries.estimated_tokens_by)."""
+    out: dict[str, int] = {}
+    for e in entries:
+        if e.event_type != "usage.settled":
+            continue
+        keys = _keys_of(e.body, by)
+        if not keys:
+            continue
+        est_in, est_out = tokens_estimated(e.body.get("usage"))
+        if est_in + est_out:
+            out[keys[0]] = out.get(keys[0], 0) + est_in + est_out
+    return out
+
+
 class AdminQueries(Protocol):
     def principals(self) -> list[PrincipalRecord]: ...
     def keys(self, principal_id: str | None = None) -> list[KeyRecord]: ...
@@ -572,6 +631,9 @@ class AdminQueries(Protocol):
     def usage_by(
         self, by: str, since: datetime | None, until: datetime | None
     ) -> list[UsageRow]: ...
+    def estimated_tokens_by(
+        self, by: str, since: datetime | None, until: datetime | None
+    ) -> dict[str, int]: ...
 
 
 def team_names(queries: AdminQueries) -> list[str]:
@@ -834,7 +896,7 @@ class PgAdminQueries:
             return [(str(p), str(t), int(n), last) for p, t, n, last in c.execute(q)]
 
     def overview_rows(self, since: datetime | None, until: datetime | None) -> list[OverviewRow]:
-        from sqlalchemy import BigInteger, Date, cast, literal_column
+        from sqlalchemy import BigInteger, Date, case, cast, literal_column
 
         from captain.db import schema as s
 
@@ -851,9 +913,18 @@ class PgAdminQueries:
             b["decision"].astext,
             b["reason_code"].astext,
             b["coverage"].astext,
-            b["details"]["risk_level"].astext,
+            func.coalesce(
+                b["details"]["risk_level"].astext,
+                case((b["details"]["content_inspection"].astext == "skipped", NOT_INSPECTED)),
+            ),
             b["model"].astext,
-            b["usage"]["source"].astext,
+            func.coalesce(
+                b["usage"]["cost_basis"].astext,
+                case(
+                    (b["usage"]["source"].astext == "PROVIDER_REPORTED", "CALCULATED"),
+                    (b["usage"]["source"].astext.is_not(None), "ESTIMATED"),
+                ),
+            ),
         ]
         q = (
             select(
@@ -902,26 +973,29 @@ class PgAdminQueries:
         from captain.db import schema as s
 
         L = s.evidence_ledger  # noqa: N806
-        if by not in {"principal", "project", "app", "cost_centre", "team", "model"}:
+        if by not in {"principal", "project", "app", "cost_centre", "team", "model", "provider"}:
             raise ValueError(f"unknown dimension: {by}")
         prefix = f"{by}:"
         sql = text(
             """
             select k, count(*), sum(tin), sum(tout), sum(cost),
-                   sum(case when src is distinct from 'PROVIDER_REPORTED' then cost else 0 end), 0
+                   sum(case when basis is distinct from 'CALCULATED' then cost else 0 end), 0
             from (
               select coalesce(
                        (select substr(x, :n)
                           from unnest(string_to_array(body->'details'->>'scopes', ','))
                                with ordinality t(x, o)
                          where x like :pat order by o limit 1),
-                       case when :by = 'model' then body->>'model' end) as k,
+                       case when :by = 'model' then body->>'model'
+                            when :by = 'provider' then body->'usage'->>'provider' end) as k,
                      coalesce(nullif(body->'usage'->>'cost',''),'0')::bigint as cost,
                      coalesce(nullif(body->'usage'->'usage'->>'input_tokens',''),'0')::bigint
                        as tin,
                      coalesce(nullif(body->'usage'->'usage'->>'output_tokens',''),'0')::bigint
                        as tout,
-                     body->'usage'->>'source' as src
+                     coalesce(body->'usage'->>'cost_basis',
+                       case when body->'usage'->>'source' = 'PROVIDER_REPORTED'
+                            then 'CALCULATED' else 'ESTIMATED' end) as basis
               from evidence_ledger
               where event_type = 'usage.settled'
                 and (cast(:since as timestamptz) is null or recorded_at >= :since)
@@ -954,6 +1028,51 @@ class PgAdminQueries:
                 for name, n in c.execute(q):
                     out.setdefault(str(name), [0, 0, 0, 0, 0, 0])[5] += int(n)
         return [(k, *v) for k, v in out.items()]  # type: ignore[misc]
+
+    def estimated_tokens_by(
+        self, by: str, since: datetime | None, until: datetime | None
+    ) -> dict[str, int]:
+        from sqlalchemy import text
+
+        if by not in {"principal", "project", "app", "cost_centre", "team", "model", "provider"}:
+            raise ValueError(f"unknown dimension: {by}")
+        prefix = f"{by}:"
+        # A count is estimated when its own provenance says so; a record written before
+        # provenance existed counts only if its record-level source is ESTIMATED.
+        sql = text(
+            """
+            select k, sum(case when ib = 'ESTIMATED' or (ib is null and src = 'ESTIMATED')
+                               then tin else 0 end)
+                    + sum(case when ob = 'ESTIMATED' or (ob is null and src = 'ESTIMATED')
+                               then tout else 0 end)
+            from (
+              select coalesce(
+                       (select substr(x, :n)
+                          from unnest(string_to_array(body->'details'->>'scopes', ','))
+                               with ordinality t(x, o)
+                         where x like :pat order by o limit 1),
+                       case when :by = 'model' then body->>'model'
+                            when :by = 'provider' then body->'usage'->>'provider' end) as k,
+                     coalesce(nullif(body->'usage'->'usage'->>'input_tokens',''),'0')::bigint
+                       as tin,
+                     coalesce(nullif(body->'usage'->'usage'->>'output_tokens',''),'0')::bigint
+                       as tout,
+                     body->'usage'->>'source' as src,
+                     body->'usage'->'usage'->'basis'->>'input_tokens' as ib,
+                     body->'usage'->'usage'->'basis'->>'output_tokens' as ob
+              from evidence_ledger
+              where event_type = 'usage.settled'
+                and (cast(:since as timestamptz) is null or recorded_at >= :since)
+                and (cast(:until as timestamptz) is null or recorded_at < :until)
+            ) s where k is not null group by k
+            """
+        )
+        with self._e.connect() as c:
+            rows = c.execute(
+                sql, {"n": len(prefix) + 1, "pat": prefix + "%", "by": by,
+                      "since": since, "until": until},
+            )  # fmt: skip
+            return {str(r[0]): int(r[1] or 0) for r in rows if int(r[1] or 0)}
 
 
 class InMemoryAdminQueries:
@@ -1056,6 +1175,11 @@ class InMemoryAdminQueries:
     def usage_by(self, by: str, since: datetime | None, until: datetime | None) -> list[UsageRow]:
         return usage_from_entries(self.events(since, until), by)
 
+    def estimated_tokens_by(
+        self, by: str, since: datetime | None, until: datetime | None
+    ) -> dict[str, int]:
+        return estimated_tokens_from_entries(self.events(since, until), by)
+
 
 class ResolvingQueries:
     """Erasure (ADR-005): the ledger holds pseudonyms for people. Every dashboard read goes
@@ -1113,3 +1237,15 @@ class ResolvingQueries:
             for i, v in enumerate(nums):
                 acc[i] += v
         return [(k, *v) for k, v in merged.items()]  # type: ignore[misc]
+
+    def estimated_tokens_by(
+        self, by: str, since: datetime | None, until: datetime | None
+    ) -> dict[str, int]:
+        rows = self.raw.estimated_tokens_by(by, since, until)
+        if by != "principal":
+            return rows
+        merged: dict[str, int] = {}
+        for key, n in rows.items():
+            name = str(self._pz.display(key))
+            merged[name] = merged.get(name, 0) + n
+        return merged

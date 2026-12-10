@@ -185,4 +185,5 @@ class ContextService:
             application_id=app.id,
             environment=key.environment,
             key_id=key.key_id,
+            key_channel=key.channel,
         )

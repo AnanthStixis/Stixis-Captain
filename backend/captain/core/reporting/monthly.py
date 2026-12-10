@@ -16,6 +16,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 
 from captain.core.ledger.chain import LedgerEntry
+from captain.core.usage.reports import cost_is_estimated
 
 INCIDENT_REASONS = {
     "INJECTION_DETECTED",
@@ -48,7 +49,7 @@ def monthly_report(
         cost = int(u.get("cost") or 0)
         calls_settled += 1
         spend_total += cost
-        if u.get("source") != "PROVIDER_REPORTED":
+        if cost_is_estimated(u):
             spend_est += cost
         spend_by_model[str(e.body.get("model") or "unknown")] += cost
         scopes = dict(
@@ -61,6 +62,14 @@ def monthly_report(
         (e.body.get("details") or {}).get("risk_level")
         for e in es
         if e.event_type.startswith("call.")
+    )
+    # Calls whose content was not inspected (API/SDK-bound keys): counted on their own,
+    # never as a risk level.
+    skipped = sum(
+        1
+        for e in es
+        if e.event_type.startswith("call.")
+        and (e.body.get("details") or {}).get("content_inspection") == "skipped"
     )
     per_system: dict[str, Counter[str]] = defaultdict(Counter)
     for e in es:
@@ -87,6 +96,14 @@ def monthly_report(
             1 for e in es if (e.body.get("details") or {}).get("fail_open") is True
         ),
         "risk_levels": {k: v for k, v in risk.items() if k},
+        "content_inspection_skipped": skipped,
+        "content_inspection_note": (
+            "These calls came from keys registered for an application (API or SDK); their "
+            "content was not inspected, so no secret or personal-data check, masking or risk "
+            "level exists for them."
+            if skipped
+            else None
+        ),
         "approvals": {
             "held": sum(1 for e in es if e.event_type == "tool.held"),
             "decided": sum(1 for e in es if e.event_type == "approval.decided"),

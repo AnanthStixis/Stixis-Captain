@@ -77,7 +77,7 @@ def H(tok: str = DEV) -> dict[str, str]:  # noqa: N802
     return {"Authorization": f"Bearer {tok}"}
 
 
-def activity(h: CaptainCoreHarness) -> None:
+def activity(h: CaptainCoreHarness, provider: str | None = None) -> None:
     ctx = h.resolve(Credential(kind="virtual_key", secret="svc"), ContextHints())
     d = h.core.decide(model_call(ctx))
     from captain.core.models import ActualUsage, TokenUsage, UsageSource
@@ -93,6 +93,7 @@ def activity(h: CaptainCoreHarness) -> None:
             cost=120,
             price_version="p",
             latency_ms=40,
+            provider=provider,
         ),
     )
     h.core.decide(model_call(ctx, model="forbidden"))
@@ -250,6 +251,34 @@ def test_overview_events_and_request_detail(env: Any) -> None:
     rid = paid["request_id"]
     detail = c.get(f"/admin/v1/requests/{rid}", headers=H()).json()
     assert {e["event_type"] for e in detail["events"]} == {"call.allowed", "usage.settled"}
+
+
+def test_provider_is_shown_in_activity_request_detail_usage_breakdown_and_csv(env: Any) -> None:
+    h, c = env
+    activity(h, provider="openai-main")  # one settled call served by this provider, one refusal
+    ev = c.get("/admin/v1/events?days=7", headers=H()).json()
+    paid = next(i for i in ev["items"] if i.get("charge") == "charged")
+    assert paid["provider"] == "openai-main"  # on the Activity row of the charged request
+    refused = next(i for i in ev["items"] if i["event_type"] == "call.refused")
+    assert not refused.get("provider")  # a refusal never reached a provider
+    detail = c.get(f"/admin/v1/requests/{paid['request_id']}", headers=H()).json()
+    settled = next(e for e in detail["events"] if e["event_type"] == "usage.settled")
+    assert settled["provider"] == "openai-main"
+    by = c.get("/admin/v1/usage/breakdown?by=provider&days=7", headers=H()).json()
+    (row,) = by["items"]  # the refusal is counted per person only, so there is one row
+    assert (row["key"], row["calls"], row["tokens_in"], row["tokens_out"], row["cost_micros"]) == (
+        "openai-main", 1, 5, 5, 120,
+    )  # fmt: skip
+    assert by["total_cost_micros"] == 120
+    csv = c.get("/admin/v1/events.csv?days=7", headers=H()).text.splitlines()
+    assert "provider" in csv[0].split(",") and any("openai-main" in line for line in csv[1:])
+    assert c.get("/admin/v1/usage/breakdown.csv?by=provider&days=7", headers=H()).status_code == 200
+
+
+def test_usage_without_a_recorded_provider_is_not_listed_under_a_provider(env: Any) -> None:
+    h, c = env
+    activity(h)  # settled without a provider name (older records look like this)
+    assert c.get("/admin/v1/usage/breakdown?by=provider&days=7", headers=H()).json()["items"] == []
 
 
 def test_register_downgrade_needs_approval_ref(env: Any) -> None:

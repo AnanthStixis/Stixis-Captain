@@ -15,10 +15,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 MicroUnits = Annotated[int, Field(ge=0, description="Money in micro-units (1 USD = 1_000_000)")]
 
@@ -115,10 +115,43 @@ class Environment(StrEnum):
 
 
 class UsageSource(StrEnum):
-    PROVIDER_REPORTED = "PROVIDER_REPORTED"
-    ESTIMATED = "ESTIMATED"
+    """Record-level origin of the token counts. Field-level detail is in TokenUsage.basis."""
+
+    PROVIDER_REPORTED = "PROVIDER_REPORTED"  # input and output both came from the provider
+    PARTIAL = "PARTIAL"  # some counts reported by the provider, the rest estimated by Captain
+    ESTIMATED = "ESTIMATED"  # nothing usable reported; Captain counted
     OBSERVED = "OBSERVED"  # imported from vendor telemetry
     UNAVAILABLE = "UNAVAILABLE"
+
+
+class UsageOutcome(StrEnum):
+    """`ActualUsage.error_code` for a call that consumed tokens but did not complete normally.
+    A guardrail stop uses ReasonCode.OUTPUT_BLOCKED; a call that never reached the provider
+    is released, not settled."""
+
+    CLIENT_DISCONNECTED = "CLIENT_DISCONNECTED"
+    PROVIDER_STREAM_ERROR = "PROVIDER_STREAM_ERROR"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+
+
+class TokenBasis(StrEnum):
+    """Where one token count came from. A count with no entry in TokenUsage.basis is from a
+    record written before field-level provenance existed (its record-level source applies)."""
+
+    REPORTED = "REPORTED"  # the provider reported exactly this value
+    DERIVED = "DERIVED"  # Captain summed or adjusted provider-reported values per the contract
+    ESTIMATED = "ESTIMATED"  # Captain counted from text length; not a provider figure
+    UNAVAILABLE = "UNAVAILABLE"  # not reported and not estimated; the stored 0 is NOT a zero
+    NOT_APPLICABLE = "NOT_APPLICABLE"  # the concept does not exist (an embedding has no output)
+
+
+class CostBasis(StrEnum):
+    """How trustworthy the cost is. Cost is always Captain's calculation from the price table
+    (never a provider invoice), so exact token counts do not by themselves make it exact."""
+
+    CALCULATED = "CALCULATED"  # every priced bucket was reported and has an applicable price
+    ESTIMATED = "ESTIMATED"  # tokens estimated, or cache counts/prices missing; see caveats
+    UNAVAILABLE = "UNAVAILABLE"  # no cost could be calculated; the stored 0 is NOT a zero
 
 
 class ApprovalState(StrEnum):
@@ -259,6 +292,8 @@ class ResolvedContext(_Frozen):
     application_id: str
     environment: Environment
     key_id: str | None = None
+    # What the key was registered for (API or SDK), or None. Never taken from a request.
+    key_channel: Channel | None = None
 
 
 # --------------------------------------------------------------------------- decide
@@ -395,6 +430,9 @@ class Decision(_Frozen):
     budget_scopes: tuple[str, ...] = ()  # e.g. ("org:o1", "team:t1", "key:k1"); set by Core
     purpose: PurposeEvidence | None = None  # set only when the purpose check ran
     decided_at: datetime = Field(default_factory=_now)
+    # False when Core did not inspect the content (an approved API/SDK-bound key). Then there
+    # is no risk assessment either: risk_level and risk_score stay None.
+    content_inspected: bool = True
 
     @property
     def permits_execution(self) -> bool:
@@ -433,14 +471,46 @@ class Reservation(_Frozen):
 
 
 class TokenUsage(_Frozen):
+    """Token counts for one call.
+
+    `input_tokens` is ALL prompt tokens: normal input plus cache reads plus cache writes.
+    `cached_input_tokens` and `cache_write_tokens` are subsets of it, and `reasoning_tokens`
+    is a subset of `output_tokens`, so no token is ever counted twice in totals or pricing.
+    `basis` records, per field, whether a value was reported, derived, estimated, unavailable
+    or not applicable; an unavailable field holds 0 only as a placeholder.
+    """
+
     input_tokens: int = Field(ge=0, default=0)
     output_tokens: int = Field(ge=0, default=0)
     cached_input_tokens: int = Field(ge=0, default=0)
     reasoning_tokens: int = Field(ge=0, default=0)
+    cache_write_tokens: int = Field(ge=0, default=0)
+    provider_total_tokens: int | None = Field(ge=0, default=None)  # as the provider stated it
+    basis: dict[str, TokenBasis] = Field(default_factory=dict)
 
     @property
     def total_tokens(self) -> int:
         return self.input_tokens + self.output_tokens
+
+    def basis_of(self, field: str) -> TokenBasis | None:
+        """None for a record written before field-level provenance existed."""
+        return self.basis.get(field)
+
+    def is_unavailable(self, field: str) -> bool:
+        return self.basis.get(field) is TokenBasis.UNAVAILABLE
+
+    @model_serializer(mode="wrap")
+    def _omit_new_defaults(self, handler: Any) -> dict[str, Any]:
+        """Records that carry nothing new serialise exactly as they did before provenance
+        existed, so telemetry and externally settled usage keep their ledger bytes."""
+        d: dict[str, Any] = handler(self)
+        if not d.get("cache_write_tokens"):
+            d.pop("cache_write_tokens", None)
+        if d.get("provider_total_tokens") is None:
+            d.pop("provider_total_tokens", None)
+        if not d.get("basis"):
+            d.pop("basis", None)
+        return d
 
 
 class ActualUsage(_Frozen):
@@ -453,6 +523,19 @@ class ActualUsage(_Frozen):
     provider: str | None = None
     succeeded: bool = True
     error_code: str | None = None
+    # How reliable `cost` is, separately from how reliable the token counts are. None means a
+    # record written before this existed: consumers fall back to `source`.
+    cost_basis: CostBasis | None = None
+    cost_caveats: tuple[str, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def _omit_new_defaults(self, handler: Any) -> dict[str, Any]:
+        d: dict[str, Any] = handler(self)
+        if d.get("cost_basis") is None:
+            d.pop("cost_basis", None)
+        if not d.get("cost_caveats"):
+            d.pop("cost_caveats", None)
+        return d
 
 
 class Settlement(_Frozen):
@@ -584,3 +667,5 @@ class PricedUsage(_Frozen):
     cost: MicroUnits
     price_version: str
     source: UsageSource
+    cost_basis: CostBasis = CostBasis.CALCULATED
+    cost_caveats: tuple[str, ...] = ()

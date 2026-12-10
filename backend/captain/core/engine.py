@@ -66,30 +66,30 @@ from captain.core.models import (
     PurposeEvidence,
     PurposeLabel,
     ReasonCode,
+    RegisterEntry,
     Reservation,
     ResolvedContext,
     ScopeUsage,
     Settlement,
-    TokenUsage,
     ToolDescriptor,
     ToolOutputVerdict,
     ToolTarget,
     UsageEvent,
-    UsageSource,
 )
 from captain.core.policy.opa import PolicyEngine, PolicyUnavailableError, build_input
 from captain.core.purpose.base import PurposeClassifier, PurposeInput
 from captain.core.registry.service import RegistryService
 from captain.core.risk import RiskAssessment, ToolFacts, assess
-from captain.core.usage.normalize import normalize
+from captain.core.usage.normalize import resolve_usage
 
 if TYPE_CHECKING:
+    from captain.core.addresses import AddressWatch
     from captain.core.evaluation.service import EvaluationService
 from captain.core.usage.pricing import (
     ModelPrice,
     PriceCatalog,
     PriceNotFoundError,
-    cost_of,
+    cost_breakdown,
     estimate_cost,
     estimate_input_tokens,
 )
@@ -123,6 +123,10 @@ class CoreModules:
     prices: PriceCatalog | None = None
     evaluation: EvaluationService | None = None  # live evaluation (ADR-005); None = off
     purpose: PurposeClassifier | None = None  # purpose governance (browser channel); None = off
+    addresses: AddressWatch | None = None  # new-network alert for keys; None = off
+    # Release gate for API/SDK-bound keys that skip content inspection. Off = every key is
+    # inspected, including bound keys issued earlier. Needs architecture-owner approval.
+    inspection_exempt_keys: bool = False
 
 
 def summarize_findings(findings: tuple[GuardrailFinding, ...]) -> str | None:
@@ -217,6 +221,13 @@ _TIER_STREAM_DEFAULT = {
 }
 
 
+def exemption_allowed(gate_on: bool, entry: RegisterEntry) -> bool:
+    """May a key registered for the API or SDK skip content inspection on this entry?
+    Provisional: never for Tier 1-2 or an EU AI Act high-risk entry, until the
+    architecture owner decides otherwise."""
+    return gate_on and not entry.risk_tier.fails_closed and not entry.eu_ai_act_high_risk
+
+
 class CaptainCore:
     def __init__(self, m: CoreModules, clock: Callable[[], datetime] = lambda: datetime.now(UTC)):
         self.m = m
@@ -226,6 +237,32 @@ class CaptainCore:
         self._sec_lock = threading.Lock()
         self._sec_recent: deque[float] = deque()
         self._sec_suppressed = 0
+
+    # ======================================================= content inspection
+    @staticmethod
+    def _channel_of(request: GovernanceRequest) -> Channel:
+        """The channel a call is recorded under. A model call on a key registered for the
+        API or SDK is recorded under that registered channel, whether or not its content
+        is inspected, so events, settlement and reports always agree."""
+        ctx = request.context
+        bound = ctx.key_channel in (Channel.API, Channel.SDK)
+        if request.action is ActionType.MODEL_CALL and bound and ctx.key_channel is not None:
+            return ctx.key_channel
+        return request.channel
+
+    def _inspects_content(self, request: GovernanceRequest) -> bool:
+        """False only for a model call on a key registered for the API or SDK, while the
+        release gate is on and the register entry is still allowed to use it. Decided on
+        every call, so turning the gate off or raising a register entry to Tier 1-2 or
+        high-risk restores inspection at once, for keys issued earlier too."""
+        ctx = request.context
+        if request.action is not ActionType.MODEL_CALL:
+            return True
+        if ctx.key_channel not in (Channel.API, Channel.SDK):
+            return True
+        return not exemption_allowed(
+            self.m.inspection_exempt_keys, ctx.register_entry
+        )
 
     # ============================================================ responses
     def restore(self, decision: Decision, text: str, principal_id: str) -> str:
@@ -286,25 +323,29 @@ class CaptainCore:
         raw_usage: dict[str, object] | None,
         fallback_input_chars: int,
         fallback_output_chars: int,
+        output_expected: bool = True,
     ) -> PricedUsage:
-        """Cost the actual call. Provider-reported usage when present; otherwise an
-        explicit ESTIMATE from text length — never presented as exact."""
+        """Cost the actual call. `usage_format` is the upstream response contract (not the
+        provider's name). Provider-reported counts are kept as reported; a missing input or
+        output count is estimated from text length and labelled so, field by field; an
+        embedding (`output_expected=False`) gets no output tokens. The cost carries its own
+        accuracy, separate from the token counts'."""
         price = self._price(target.alias)
-        norm = normalize(usage_format, raw_usage)
-        if norm is not None:
-            usage, cache_writes = norm
-            source = UsageSource.PROVIDER_REPORTED
-        else:
-            usage = TokenUsage(
-                input_tokens=estimate_input_tokens(fallback_input_chars),
-                output_tokens=estimate_input_tokens(fallback_output_chars),
-            )
-            cache_writes, source = 0, UsageSource.ESTIMATED
+        r = resolve_usage(
+            usage_format,
+            raw_usage,
+            fallback_input_chars,
+            fallback_output_chars,
+            output_expected=output_expected,
+        )
+        c = cost_breakdown(r.usage, price, r.notes)
         return PricedUsage(
-            usage=usage,
-            cost=cost_of(usage, price, cache_writes),
+            usage=r.usage,
+            cost=c.amount,
             price_version=price.version,
-            source=source,
+            source=r.source,
+            cost_basis=c.basis,
+            cost_caveats=c.caveats,
         )
 
     def output_guard(self, decision: Decision) -> StreamGuard:
@@ -398,6 +439,8 @@ class CaptainCore:
     def stream_guard(self, decision: Decision) -> StreamGuard:
         """Output checker for a streamed response, in the mode the policy chose for the
         tier (CTO F3). New PII produced by the model is masked with the same map."""
+        if not decision.content_inspected:
+            return StreamGuard("passthrough", MaskMap(), pii=self.m.guardrails.pii_detector)
         mode = decision.limits.streaming_mode or _TIER_STREAM_DEFAULT[decision.risk_tier.value]
         mapping = self._masks.get(decision.request_id, decision.principal_id) or MaskMap()
         return StreamGuard(mode, mapping, pii=self.m.guardrails.pii_detector)
@@ -409,7 +452,7 @@ class CaptainCore:
         """Offer a finished response (masked prompt and masked answer) to live evaluation.
         Tier 1-2 calls are sampled and scored by the in-perimeter judge in the background;
         content stays in memory only. Never raises and never delays the caller."""
-        if self.m.evaluation is not None:
+        if self.m.evaluation is not None and decision.content_inspected:
             self.m.evaluation.consider(decision, messages, answer)
 
     # ================================================================ resolve
@@ -418,6 +461,8 @@ class CaptainCore:
         try:
             if credential.kind == "virtual_key":
                 key = self.m.identity.authenticate(credential.secret, hints.client_ip)
+                if self.m.addresses is not None:
+                  self.m.addresses.observe(key, hints.client_ip)  # never raises
             elif credential.kind == "workload_oidc" and self.m.workload is not None:
                 key = self.m.workload.authenticate(credential.secret)
             else:
@@ -529,20 +574,23 @@ class CaptainCore:
     def _evaluate(self, request: GovernanceRequest) -> Decision:
         ctx = request.context
         tier = ctx.register_entry.risk_tier
-        hit = self.m.killswitch.match(
-            {
-                KillScope.ORG: ctx.principal.org_id,
-                KillScope.PRINCIPAL: ctx.principal.id,
-                KillScope.KEY: ctx.key_id,
-                KillScope.APPLICATION: ctx.application_id,
-                KillScope.PROJECT: ctx.project_id,
-                KillScope.REGISTER_ENTRY: ctx.register_entry.id,
-                KillScope.MODEL: request.model,
-                KillScope.TOOL: request.tool,
-                KillScope.MCP_SERVER: self._tool_server(request.tool),
-                KillScope.CHANNEL: request.channel.value,
-            }
-        )
+        scopes = {
+            KillScope.ORG: ctx.principal.org_id,
+            KillScope.PRINCIPAL: ctx.principal.id,
+            KillScope.KEY: ctx.key_id,
+            KillScope.APPLICATION: ctx.application_id,
+            KillScope.PROJECT: ctx.project_id,
+            KillScope.REGISTER_ENTRY: ctx.register_entry.id,
+            KillScope.MODEL: request.model,
+            KillScope.TOOL: request.tool,
+            KillScope.MCP_SERVER: self._tool_server(request.tool),
+            KillScope.CHANNEL: request.channel.value,
+        }
+        hit = self.m.killswitch.match(scopes)
+        recorded = self._channel_of(request)
+        if not hit and recorded is not request.channel:
+            # A stop on the key's registered channel (e.g. SDK) must reach its calls too.
+            hit = self.m.killswitch.match({**scopes, KillScope.CHANNEL: recorded.value})
         if hit:
             return self._core_decision(
                 request,
@@ -559,12 +607,16 @@ class CaptainCore:
             tool_facts = blocked
 
         fail_open = False
-        report = self.m.guardrails.inspect(
-            request.contents,
-            tier,
-            check_personal_use=request.action is not ActionType.TOOL_CALL,
-            purpose=ctx.register_entry.purpose,
-        )
+        inspect_content = self._inspects_content(request)
+        if inspect_content:
+            report = self.m.guardrails.inspect(
+                request.contents,
+                tier,
+                check_personal_use=request.action is not ActionType.TOOL_CALL,
+                purpose=ctx.register_entry.purpose,
+            )
+        else:
+            report = self.m.guardrails.check_size(request.contents)
         if report.oversize:
             return self._core_decision(
                 request,
@@ -583,7 +635,8 @@ class CaptainCore:
             fail_open = True
 
         findings = tuple(report.findings)
-        risk = assess(request, findings, tool_facts)
+        # No inspection, no risk assessment: it would score content nobody looked at.
+        risk = assess(request, findings, tool_facts) if inspect_content else None
         purpose = self._assess_purpose(request)
         try:
             r = self.m.policy.evaluate(build_input(request, findings, tool_facts, risk, purpose))
@@ -625,7 +678,7 @@ class CaptainCore:
             explanation=r.explanation,
             principal_id=ctx.principal.id,
             register_id=ctx.register_entry.id,
-            channel=request.channel,
+            channel=self._channel_of(request),
             model=request.model,
             policy_bundle=r.policy_bundle,
             policy_version=r.policy_version,
@@ -639,9 +692,10 @@ class CaptainCore:
             redacted_contents=redacted,
             fail_open_applied=fail_open,
             findings=findings,
-            risk_level=risk.level,
-            risk_score=risk.score,
-            risk_factors=risk.factors,
+            risk_level=risk.level if risk else None,
+            risk_score=risk.score if risk else None,
+            risk_factors=risk.factors if risk else (),
+            content_inspected=inspect_content,
             budget_scopes=budget_scopes(ctx, request.model, request.tool),
         )
         return decision
@@ -735,11 +789,14 @@ class CaptainCore:
         risk: RiskAssessment | None = None,
     ) -> Decision:
         ctx = request.context
-        risk = risk or assess(request, tuple(findings), None)
+        inspected = self._inspects_content(request)
+        if risk is None and inspected:
+            risk = assess(request, tuple(findings), None)
         return Decision(
-            risk_level=risk.level,
-            risk_score=risk.score,
-            risk_factors=risk.factors,
+            risk_level=risk.level if risk else None,
+            risk_score=risk.score if risk else None,
+            risk_factors=risk.factors if risk else (),
+            content_inspected=inspected,
             request_id=request.request_id,
             trace_id=request.trace_id,
             decision=decision,
@@ -747,7 +804,7 @@ class CaptainCore:
             explanation=why,
             principal_id=ctx.principal.id,
             register_id=ctx.register_entry.id,
-            channel=request.channel,
+            channel=self._channel_of(request),
             model=request.model,
             policy_bundle=CORE_BUNDLE,
             policy_version=CORE_VERSION,
@@ -763,7 +820,7 @@ class CaptainCore:
             request_id=request.request_id,
             trace_id=request.trace_id,
             event_type=_EVENT_FOR[d.decision],
-            channel=request.channel,
+            channel=d.channel,
             coverage=request.coverage,
             principal_id=d.principal_id,
             register_id=d.register_id,
@@ -781,6 +838,9 @@ class CaptainCore:
                 "application_id": request.context.application_id,
                 **_purpose_details(d),
                 **self._purpose_not_assessed(request, d),
+                # Only present when content was not inspected, so an absent risk level is
+                # never mistaken for a clean result.
+                **({"content_inspection": "skipped"} if not d.content_inspected else {}),
             },
         )
 
@@ -848,7 +908,12 @@ class CaptainCore:
         )
 
     def _finish(
-        self, res: Reservation, charged: int, event: EventType, usage: ActualUsage | None
+        self,
+        res: Reservation,
+        charged: int,
+        event: EventType,
+        usage: ActualUsage | None,
+        reason: str | None = None,
     ) -> Settlement:
         if res.budget_keys:
             try:
@@ -866,7 +931,11 @@ class CaptainCore:
                 register_id=res.register_id or None,
                 model=res.model,
                 usage=usage,
-                details={"scopes": ",".join(res.scopes), "fail_open": res.fail_open_applied},
+                details={
+                    "scopes": ",".join(res.scopes),
+                    "fail_open": res.fail_open_applied,
+                    **({"release_reason": reason} if reason else {}),
+                },
             )
         )
         return Settlement(
@@ -879,8 +948,8 @@ class CaptainCore:
     def settle(self, reservation: Reservation, actual: ActualUsage) -> Settlement:
         return self._finish(reservation, actual.cost, EventType.USAGE_SETTLED, actual)
 
-    def release(self, reservation: Reservation) -> Settlement:
-        return self._finish(reservation, 0, EventType.USAGE_RELEASED, None)
+    def release(self, reservation: Reservation, reason: str | None = None) -> Settlement:
+        return self._finish(reservation, 0, EventType.USAGE_RELEASED, None, reason)
 
     def record_browser_submission(
         self,

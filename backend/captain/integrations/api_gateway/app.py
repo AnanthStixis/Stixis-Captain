@@ -56,10 +56,13 @@ from captain.core.models import (
     DecisionType,
     EventType,
     GovernanceRequest,
+    PricedUsage,
     ProviderTarget,
     ReasonCode,
     Reservation,
     ResolvedContext,
+    TokenUsage,
+    UsageOutcome,
 )
 from captain.integrations.api_gateway.provider import ProviderClient, ProviderError
 from captain.integrations.telemetry.base import ActorMap, import_records
@@ -548,10 +551,13 @@ def create_gateway_app(
             )
             return _with_headers(StreamingResponse(gen, media_type="text/event-stream"), pr.d)
         try:
-            data, text = _complete_data(
+            data, text, tokens = _complete_data(
                 core, provider, pr.d, pr.res, pr.targets, pr.payload, pr.in_chars, t0
             )
-            msg = M.to_message(data, tr.model, "msg_" + pr.d.request_id.hex[:24], text, pr.in_chars)
+            msg = M.to_message(
+                data, tr.model, "msg_" + pr.d.request_id.hex[:24], text, pr.in_chars,
+                usage=M.wire_usage(tokens),
+            )  # fmt: skip
         except GatewayError as e:
             return anthropic_error(e.status, e.message, pr.d)
         except M.MessagesError as e:
@@ -620,6 +626,7 @@ def create_gateway_app(
         raw: Any, authorization: str | None, x_api_key: str | None, ip: str | None
     ) -> JSONResponse | StreamingResponse:
         from captain.integrations.api_gateway import responses as RS
+        from captain.integrations.api_gateway.messages import wire_usage
 
         t0 = time.monotonic()
         try:
@@ -660,12 +667,15 @@ def create_gateway_app(
             )
             return _with_headers(StreamingResponse(gen, media_type="text/event-stream"), pr.d)
         try:
-            data, text = _complete_data(
+            data, text, tokens = _complete_data(
                 core, provider, pr.d, pr.res, pr.targets, pr.payload, pr.in_chars, t0
             )
         except GatewayError as e:
             return responses_error(e.status, e.message, e.code, pr.d)
-        out = RS.to_response(data, tr.model, rid, text, pr.in_chars, echo_tools, echo_choice)
+        out = RS.to_response(
+            data, tr.model, rid, text, pr.in_chars, echo_tools, echo_choice,
+            usage=wire_usage(tokens),
+        )  # fmt: skip
         return _with_headers(JSONResponse(out), pr.d)
 
     @app.post("/v1/chat/completions", response_model=None)
@@ -768,10 +778,13 @@ def create_gateway_app(
                 if e.retryable:
                     continue
                 break
-            _settle(core, pr.res, target, data.get("usage"), pr.in_chars, 0, t0)
+            _settle(  # an embedding has input tokens only; none are invented for output
+                core, provider, pr.res, target, data.get("usage"), pr.in_chars, 0, t0,
+                output_expected=False,
+            )  # fmt: skip
             data["model"] = model
             return data, pr.d
-        core.release(pr.res)
+        core.release(pr.res, ReasonCode.PROVIDER_ERROR.value)
         raise GatewayError(
             502,
             ReasonCode.PROVIDER_ERROR.value,
@@ -842,6 +855,7 @@ def create_gateway_app(
         raw: Any, model_action: str, alt: str | None, authorization: str | None, ip: str | None
     ) -> JSONResponse | StreamingResponse:
         from captain.integrations.api_gateway import gemini as G
+        from captain.integrations.api_gateway.messages import wire_usage
 
         t0 = time.monotonic()
         model, _, action = model_action.rpartition(":")
@@ -899,10 +913,10 @@ def create_gateway_app(
             )  # fmt: skip
             return _with_headers(StreamingResponse(gen, media_type="text/event-stream"), pr.d)
         try:
-            data, text = _complete_data(
+            data, text, tokens = _complete_data(
                 core, provider, pr.d, pr.res, pr.targets, pr.payload, pr.in_chars, t0
             )
-            body = G.to_response(data, tr.model, rid, text, pr.in_chars)
+            body = G.to_response(data, tr.model, rid, text, pr.in_chars, usage=wire_usage(tokens))
         except GatewayError as e:
             return gemini_error(e.status, e.message, pr.d)
         except G.GeminiError as e:
@@ -1058,17 +1072,44 @@ def _with_headers(resp: R, d: Decision) -> R:
     return resp
 
 
-def _settle(
+def _contract(provider: Any) -> str:
+    """The response contract a provider client speaks, which picks the usage parser. It is a
+    property of the client, not of the provider's name: an Anthropic or Gemini model behind an
+    OpenAI-compatible endpoint answers in the OpenAI shape."""
+    return str(getattr(provider, "usage_contract", "openai"))
+
+
+def _reply_chars(message: dict[str, Any]) -> int:
+    """Characters the model actually produced in one reply: text plus tool-call arguments."""
+    n = len(str(message.get("content") or ""))
+    for call in message.get("tool_calls") or []:
+        n += len(str((call.get("function") or {}).get("arguments") or ""))
+    return n
+
+
+def _price(
     core: GatewayCoreAPI,
-    res: Reservation,
+    provider: Any,
     target: ProviderTarget,
     usage: dict[str, Any] | None,
     in_chars: int,
     out_chars: int,
+    output_expected: bool = True,
+) -> PricedUsage:
+    return core.price_usage(
+        target, _contract(provider), usage, in_chars, out_chars, output_expected
+    )
+
+
+def _settle_priced(
+    core: GatewayCoreAPI,
+    res: Reservation,
+    target: ProviderTarget,
+    p: PricedUsage,
     t0: float,
     ttft_ms: int | None = None,
+    error_code: str | None = None,
 ) -> None:
-    p = core.price_usage(target, "openai", usage, in_chars, out_chars)
     core.settle(
         res,
         ActualUsage(
@@ -1079,8 +1120,32 @@ def _settle(
             latency_ms=int((time.monotonic() - t0) * 1000),
             time_to_first_token_ms=ttft_ms,
             provider=target.provider_id,
+            succeeded=error_code is None,
+            error_code=error_code,
+            cost_basis=p.cost_basis,
+            cost_caveats=p.cost_caveats,
         ),
     )
+
+
+def _settle(
+    core: GatewayCoreAPI,
+    provider: Any,
+    res: Reservation,
+    target: ProviderTarget,
+    usage: dict[str, Any] | None,
+    in_chars: int,
+    out_chars: int,
+    t0: float,
+    ttft_ms: int | None = None,
+    error_code: str | None = None,
+    output_expected: bool = True,
+) -> PricedUsage:
+    """The one settlement every governed call ends in, bound or not, inspected or not:
+    price the provider's usage (estimating only what it did not report), then settle."""
+    p = _price(core, provider, target, usage, in_chars, out_chars, output_expected)
+    _settle_priced(core, res, target, p, t0, ttft_ms, error_code)
+    return p
 
 
 def _record_output_block(core: GatewayCoreAPI, d: Decision, entity: str) -> None:
@@ -1112,9 +1177,10 @@ def _complete_data(
     payload: dict[str, Any],
     in_chars: int,
     t0: float,
-) -> tuple[dict[str, Any], str]:
+) -> tuple[dict[str, Any], str, TokenUsage]:
     """Non-streaming provider call with fallbacks, output guard and settlement. Returns
-    (provider reply, guarded text). Raises GatewayError when the call is refused or fails."""
+    (provider reply, guarded text, the token usage that was settled). Raises GatewayError when
+    the call is refused or fails."""
     last: ProviderError | None = None
     for target in targets:
         try:
@@ -1135,23 +1201,25 @@ def _complete_data(
             break
         msg = (data.get("choices") or [{}])[0].get("message") or {}
         text = str(msg.get("content") or "")
+        out_chars = _reply_chars(msg)
         guard = core.output_guard(d)
         try:
             checked = "".join(guard.feed(text)) + "".join(guard.finish())
         except OutputBlockedError as e:
-            _settle(
-                core, res, target, data.get("usage"), in_chars, len(text), t0
-            )  # provider already charged
+            _settle(  # the provider already charged for the reply
+                core, provider, res, target, data.get("usage"), in_chars, out_chars, t0,
+                error_code=ReasonCode.OUTPUT_BLOCKED.value,
+            )  # fmt: skip
             _record_output_block(core, d, e.entity)
             raise GatewayError(
                 403,
                 ReasonCode.OUTPUT_BLOCKED.value,
                 "The model response was blocked by output guardrails.",
             ) from e
-        _settle(core, res, target, data.get("usage"), in_chars, len(text), t0)
+        priced = _settle(core, provider, res, target, data.get("usage"), in_chars, out_chars, t0)
         core.evaluate(d, payload["messages"], checked)
-        return data, checked
-    core.release(res)
+        return data, checked, priced.usage
+    core.release(res, ReasonCode.PROVIDER_ERROR.value)
     raise GatewayError(
         502,
         ReasonCode.PROVIDER_ERROR.value,
@@ -1171,11 +1239,13 @@ def _complete(
     t0: float,
 ) -> JSONResponse:
     try:
-        data, checked = _complete_data(core, provider, d, res, targets, payload, in_chars, t0)
+        data, checked, _ = _complete_data(core, provider, d, res, targets, payload, in_chars, t0)
     except GatewayError as e:
         return _error(e.status, e.code, e.message)
     data["model"] = alias  # the caller sees the Captain alias, not the provider id
-    data["choices"][0]["message"]["content"] = checked
+    message = data["choices"][0]["message"]
+    if message.get("content") is not None:  # a tool-call reply keeps its null content
+        message["content"] = checked
     return JSONResponse(data)
 
 
@@ -1198,6 +1268,7 @@ def _stream_translated(
     said: list[str] = []  # guarded (masked) output, kept in memory for live evaluation only
     usage: dict[str, Any] | None = None
     out_chars, ttft, settled = 0, None, False
+    outcome = UsageOutcome.CLIENT_DISCONNECTED.value
     target = targets[0]
     try:
         chunks: Iterator[dict[str, Any]] | None = None
@@ -1220,7 +1291,7 @@ def _stream_translated(
                     break
                 chunks = None
         if chunks is None:
-            core.release(res)
+            core.release(res, ReasonCode.PROVIDER_ERROR.value)
             settled = True
             yield tr.error("All provider routes failed.")
             return
@@ -1257,22 +1328,38 @@ def _stream_translated(
                 ttft = int((time.monotonic() - t0) * 1000)
             said.append(piece)
             yield from tr.text(piece)
-        yield from tr.end(M.usage_of(usage, in_chars, out_chars))
-        _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        priced = _price(core, provider, target, usage, in_chars, out_chars)
+        yield from tr.end(M.wire_usage(priced.usage))  # the same numbers the ledger records
+        _settle_priced(core, res, target, priced, t0, ttft)
         settled = True
         core.evaluate(d, payload["messages"], "".join(said))
     except OutputBlockedError as e:
-        _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        _settle(
+            core, provider, res, target, usage, in_chars, out_chars, t0, ttft,
+            error_code=ReasonCode.OUTPUT_BLOCKED.value,
+        )  # fmt: skip
         settled = True
         _record_output_block(core, d, e.entity)
         yield tr.error("Response stopped by output guardrails.")
     except ProviderError:
-        _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        _settle(  # the provider produced part of the answer before failing
+            core, provider, res, target, usage, in_chars, out_chars, t0, ttft,
+            error_code=UsageOutcome.PROVIDER_STREAM_ERROR.value,
+        )  # fmt: skip
         settled = True
         yield tr.error("Provider stream failed.")
+    except GeneratorExit:
+        outcome = UsageOutcome.CLIENT_DISCONNECTED.value
+        raise
+    except Exception:
+        outcome = UsageOutcome.INTERNAL_ERROR.value
+        raise
     finally:
-        if not settled:  # client disconnected: charge what was produced (estimated)
-            _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        if not settled:  # disconnected or failed mid-stream: charge what was produced
+            _settle(
+                core, provider, res, target, usage, in_chars, out_chars, t0, ttft,
+                error_code=outcome,
+            )  # fmt: skip
 
 
 def _sse_error(code: ReasonCode, message: str) -> str:
@@ -1313,6 +1400,7 @@ def _stream(
     said: list[str] = []  # guarded (masked) output, kept in memory for live evaluation only
     usage: dict[str, Any] | None = None
     out_chars, ttft, settled = 0, None, False
+    outcome = UsageOutcome.CLIENT_DISCONNECTED.value
     target = targets[0]
     try:
         chunks: Iterator[dict[str, Any]] | None = None
@@ -1335,7 +1423,7 @@ def _stream(
                     break
                 chunks = None
         if chunks is None:
-            core.release(res)
+            core.release(res, ReasonCode.PROVIDER_ERROR.value)
             settled = True
             yield _sse_error(ReasonCode.PROVIDER_ERROR, "All provider routes failed.")
             yield "data: [DONE]\n\n"
@@ -1382,7 +1470,7 @@ def _stream(
             said.append(piece)
             yield _chunk(alias, piece)
         yield _chunk(alias, finish=finish_reason)
-        _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        _settle(core, provider, res, target, usage, in_chars, out_chars, t0, ttft)
         settled = True
         core.evaluate(d, payload["messages"], "".join(said))
         if want_usage and usage:
@@ -1390,18 +1478,31 @@ def _stream(
             yield "data: " + json.dumps(tail) + "\n\n"
         yield "data: [DONE]\n\n"
     except OutputBlockedError as e:
-        _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        _settle(
+            core, provider, res, target, usage, in_chars, out_chars, t0, ttft,
+            error_code=ReasonCode.OUTPUT_BLOCKED.value,
+        )  # fmt: skip
         settled = True
         _record_output_block(core, d, e.entity)
         yield _sse_error(ReasonCode.OUTPUT_BLOCKED, "Response stopped by output guardrails.")
         yield "data: [DONE]\n\n"
     except ProviderError:
-        _settle(
-            core, res, target, usage, in_chars, out_chars, t0, ttft
-        )  # partial output was produced
+        _settle(  # the provider produced part of the answer before failing
+            core, provider, res, target, usage, in_chars, out_chars, t0, ttft,
+            error_code=UsageOutcome.PROVIDER_STREAM_ERROR.value,
+        )  # fmt: skip
         settled = True
         yield _sse_error(ReasonCode.PROVIDER_ERROR, "Provider stream failed.")
         yield "data: [DONE]\n\n"
+    except GeneratorExit:
+        outcome = UsageOutcome.CLIENT_DISCONNECTED.value
+        raise
+    except Exception:
+        outcome = UsageOutcome.INTERNAL_ERROR.value
+        raise
     finally:
-        if not settled:  # client disconnected: charge what was produced (estimated)
-            _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        if not settled:  # disconnected or failed mid-stream: charge what was produced
+            _settle(
+                core, provider, res, target, usage, in_chars, out_chars, t0, ttft,
+                error_code=outcome,
+            )  # fmt: skip

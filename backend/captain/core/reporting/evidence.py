@@ -50,6 +50,13 @@ def _matches(control: dict[str, Any], e: LedgerEntry) -> bool:
     return e.event_type == "call.refused" and e.body.get("reason_code") in reasons
 
 
+def _not_inspected(e: LedgerEntry) -> bool:
+    return (
+        e.event_type.startswith("call.")
+        and (e.body.get("details") or {}).get("content_inspection") == "skipped"
+    )
+
+
 def _entry_json(e: LedgerEntry) -> dict[str, Any]:
     return {
         "partition": e.partition,
@@ -77,8 +84,12 @@ def export_evidence(
         (e for e in entries if start <= e.recorded_at < end), key=lambda e: (e.partition, e.seq)
     )
     rows = []
+    gaps = []
     for c in controls:
         hits = [e for e in picked if _matches(c, e)]
+        exempt = sum(1 for e in hits if _not_inspected(e))
+        if exempt:
+            gaps.append({"control_id": c["id"], "calls_without_content_inspection": exempt})
         rows.append(
             {
                 "control_id": c["id"],
@@ -86,6 +97,10 @@ def export_evidence(
                 "evidence_events": len(hits),
                 "first_event": hits[0].event_id if hits else "",
                 "last_event": hits[-1].event_id if hits else "",
+                # Added last so existing columns keep their positions. Calls among these
+                # events whose content was not inspected: this control's content checks
+                # (secrets, personal data, masking) did not run for them.
+                "calls_without_content_inspection": exempt,
             }
         )
     buf = io.StringIO()
@@ -111,6 +126,18 @@ def export_evidence(
         "period": {"start": start.isoformat(), "end": end.isoformat()},
         "generated_at": datetime.now(UTC).isoformat(),
         "events": len(picked),
+        # Calls whose content was not inspected (API/SDK-bound keys). The auditor sees
+        # them as a count, not as clean results.
+        "content_inspection_skipped": sum(1 for e in picked if _not_inspected(e)),
+        "coverage_gaps": gaps,
+        "coverage_gap_statement": (
+            "Some calls in this period came from keys registered for an application (API or "
+            "SDK) and their content was not inspected: no secret or personal-data detection, "
+            "masking, output checks or risk assessment ran for them. Usage, budget, access and "
+            "kill-switch controls did apply. See coverage_gaps for the affected controls."
+            if any(_not_inspected(e) for e in picked)
+            else None
+        ),
         "partitions": dict(sorted(parts.items())),
         "anchor_ids": sorted({e.anchor_id for e in picked if e.anchor_id}),
         "unanchored_events": sum(1 for e in picked if not e.anchor_id),

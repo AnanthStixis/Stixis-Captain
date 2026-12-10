@@ -23,7 +23,7 @@ from captain.core.models import (
     RiskTier,
     TokenUsage,
 )
-from captain.core.usage.normalize import from_anthropic, from_openai, normalize
+from captain.core.usage.normalize import parse, parse_anthropic, parse_openai
 from captain.core.usage.pricing import (
     ModelPrice,
     PriceCatalog,
@@ -168,7 +168,7 @@ def test_price_versions() -> None:
 
 
 def test_normalize_openai() -> None:
-    u = from_openai(
+    p = parse_openai(
         {
             "prompt_tokens": 100,
             "completion_tokens": 50,
@@ -176,19 +176,19 @@ def test_normalize_openai() -> None:
             "completion_tokens_details": {"reasoning_tokens": 20},
         }
     )
-    assert (u.input_tokens, u.output_tokens, u.cached_input_tokens, u.reasoning_tokens) == (
-        100, 50, 40, 20,
-    )  # fmt: skip
+    assert (p.input, p.output, p.cached, p.reasoning) == (100, 50, 40, 20)
 
 
-def test_normalize_anthropic_includes_cache_reads_in_input() -> None:
-    u, writes = from_anthropic(
+def test_normalize_anthropic_input_includes_cache_reads_and_writes() -> None:
+    p = parse_anthropic(
         {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 90,
          "cache_creation_input_tokens": 30}
     )  # fmt: skip
-    assert (u.input_tokens, u.cached_input_tokens, writes) == (100, 90, 30)
+    # Native input_tokens excludes cache traffic; the canonical input is the sum, and the
+    # cache counts are subsets of it.
+    assert (p.input, p.cached, p.cache_write, p.output) == (130, 90, 30, 5)
 
 
 def test_unknown_provider_is_not_guessed() -> None:
-    assert normalize("mystery", {"tokens": 5}) is None
-    assert normalize("openai", None) is None
+    assert parse("mystery", {"tokens": 5}) is None
+    assert parse("openai", None) is None

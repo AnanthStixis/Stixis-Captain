@@ -264,7 +264,8 @@ def test_detail_report_csv_and_existing_responses_stay_compatible() -> None:
     default_csv = admin.get(plain, headers=head).text  # existing CSV: byte-identical by default
     assert default_csv == csv_before
     assert default_csv.splitlines()[0] == (
-        "key,calls,refused,tokens_in,tokens_out,cost_micros,estimated_cost_micros,share_pct"
+        "key,calls,refused,tokens_in,tokens_out,cost_micros,estimated_cost_micros,share_pct,"
+        "estimated_tokens"
     )
 
     d = admin.get(page + "&module=browser_detail", headers=head).json()
@@ -277,7 +278,7 @@ def test_detail_report_csv_and_existing_responses_stay_compatible() -> None:
 
     text = admin.get(plain + "&include=browser", headers=head).text  # opt-in: page and export agree
     got = list(csv.DictReader(io.StringIO(text)))
-    assert list(got[0])[:8] == default_csv.splitlines()[0].split(",")
+    assert list(got[0])[:9] == default_csv.splitlines()[0].split(",")
     exported = {(r["key"], r["platform"]): r for r in got if r["section"] == "browser"}
     assert set(exported) == set(rows)
     for r in exported.values():

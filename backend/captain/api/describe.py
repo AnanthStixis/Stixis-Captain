@@ -319,6 +319,8 @@ def _summary(v: dict[str, Any]) -> str | None:
     if et == EventType.CALL_ALLOWED:
         if d.get("fail_open"):
             return f"{thing} went through, but one safety check could not run."
+        if d.get("content_inspection") == "skipped":
+            return f"{thing} went through. Its content was not checked."
         return f"{thing} went through."
     if et == EventType.CALL_MASKED:
         found = _short_found(d.get("detected"))
@@ -401,6 +403,13 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
                 f"{who} {did}. It went through, but one safety check could not run.",
                 cat, who, REASONS[ReasonCode.CONTROL_UNAVAILABLE_FAIL_OPEN],
             )  # fmt: skip
+        if d.get("content_inspection") == "skipped":
+            return _result(
+                "allowed",
+                f"{who} {did}. It went through. Its content was not checked, because this "
+                "key is registered for an application or SDK.",
+                cat, who, None,
+            )  # fmt: skip
         return _result("allowed", f"{who} {did}. It went through.", cat, who, None)
     if et == EventType.CALL_MASKED:
         what = found or "some personal details"
@@ -429,7 +438,8 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
         return _observed(v, d, who, cat)
     if et == EventType.USAGE_SETTLED:
         cost = money(v.get("cost_micros"))
-        est = " (estimated)" if v.get("usage_source") not in (None, "PROVIDER_REPORTED") else ""
+        basis = v.get("cost_basis")
+        est = " (estimated)" if basis not in (None, "CALCULATED") else ""
         return _result("charged", f"{_possessive(who)} {noun} cost {cost}{est}.", cat, who, None)
     if et == EventType.USAGE_RELEASED:
         return _result(
@@ -531,6 +541,11 @@ def _settings(et: str, v: dict[str, Any], d: dict[str, Any], who: str, cat: str)
     reason = d.get("reason")
     if et == EventType.KEY_ISSUED:
         text = f"{who} created a Captain key for {d.get('principal_id')}."
+        if d.get("channel"):
+            text += (
+                f" It is registered for the {d['channel']} and its content is not checked"
+                f" (approval: {d.get('approval_ref') or 'none'})."
+            )
     elif et == EventType.KEY_REVOKED:
         text = f"{who} revoked the Captain key {d.get('key_id')}."
     elif et == EventType.KEY_ROTATED:
@@ -633,9 +648,21 @@ ALERTS: dict[str, tuple[str, str]] = {
         "The quality judge scored an answer below the alert level. Review the AI system's "
         "recent use on Agents & systems.",
     ),
+    "key.new_address": (
+        "A key was used from a new network",
+        "A Captain key that normally works from one network just appeared on another. Ask the "
+        "key's owner if this is expected (working from home, a new office). If not, revoke the "
+        "key on Captain keys and issue a new one.",
+    ),
     "ledger.lag": (
         "Evidence recording is delayed",
         "The background worker is falling behind. Ask your platform team to check it.",
+    ),
+    "key.inspection_exempt": (
+        "Key issued without content checks",
+        "A key was registered for an application or SDK, so its prompts and replies are not "
+        "checked. Confirm the approval reference and that the key is only used by that "
+        "application.",
     ),
     "import.failed": (
         "Usage import failed",

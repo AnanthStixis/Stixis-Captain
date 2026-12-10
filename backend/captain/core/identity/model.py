@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 
-from captain.core.models import Environment
+from captain.core.models import Channel, Environment
 
 
 class KeyStatus(StrEnum):
@@ -33,6 +33,9 @@ class KeyRecord:
     last_used_at: datetime | None = None
     allowed_cidrs: tuple[str, ...] = ()
     label: str = ""
+    # The integration this key was registered for (API or SDK), or None. It records what the
+    # administrator declared, not which client really calls; see core/context/service.py.
+    channel: Channel | None = None
 
     def is_usable(self, now: datetime) -> bool:
         if self.status is not KeyStatus.ACTIVE:

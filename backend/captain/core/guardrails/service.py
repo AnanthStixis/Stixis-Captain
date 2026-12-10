@@ -78,6 +78,30 @@ class GuardrailService:
     def pii_detector(self) -> Detector:
         return self._pii
 
+    def _flag_oversize(self, text: str, index: int, report: GuardrailReport) -> bool:
+        """The per-part size limit; the one place it is decided, for both paths."""
+        if len(text) <= self._max:
+            return False
+        report.oversize = True
+        report.findings.append(
+            GuardrailFinding(
+                type=FindingType.SIZE_LIMIT,
+                entity="CONTENT_TOO_LARGE",
+                detector="size",
+                content_index=index,
+            )  # fmt: skip
+        )
+        return True
+
+    def check_size(self, contents: Sequence[ContentRef]) -> GuardrailReport:
+        """Only the size limit; no detector, no guard model, no personal-use check. Used
+        for calls whose content is not inspected (an approved API/SDK-bound key)."""
+        report = GuardrailReport()
+        for i, c in enumerate(contents):
+            if c.text is not None:
+                self._flag_oversize(c.text, i, report)
+        return report
+
     def inspect(
         self,
         contents: Sequence[ContentRef],
@@ -92,16 +116,7 @@ class GuardrailService:
         for i, c in enumerate(contents):
             if c.text is None:  # hash-only content cannot be inspected; policy sees no findings
                 continue
-            if len(c.text) > self._max:
-                report.oversize = True
-                report.findings.append(
-                    GuardrailFinding(
-                        type=FindingType.SIZE_LIMIT,
-                        entity="CONTENT_TOO_LARGE",
-                        detector="size",
-                        content_index=i,
-                    )  # fmt: skip
-                )
+            if self._flag_oversize(c.text, i, report):
                 continue
             for d in (self._secrets, self._pii, self._banned):
                 report.findings += to_findings(d.detect(c.text), d.name, i)

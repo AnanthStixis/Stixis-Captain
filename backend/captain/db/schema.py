@@ -67,6 +67,8 @@ virtual_keys = Table(
     Column("last_used_at", TS),
     Column("allowed_cidrs", ARRAY(String(64)), nullable=False, server_default="{}"),
     Column("label", String(256), nullable=False, server_default=""),
+    # Integration the key was registered for: "API" or "SDK", or NULL (the normal case).
+    Column("channel", String(16)),
 )  # fmt: skip
 
 kill_switches = Table(
@@ -253,6 +255,15 @@ budget_alert_marks = Table(
     Column("at", TS, nullable=False),
 )  # fmt: skip
 
+# ------------------------------------- networks a key was used from (rev 0014)
+key_addresses = Table(
+    "key_addresses", metadata,
+    Column("key_id", String(64), primary_key=True),
+    Column("network_hash", String(32), primary_key=True),  # keyed hash, never the address
+    Column("first_seen", TS, nullable=False),
+    Column("last_seen", TS, nullable=False, index=True),
+)  # fmt: skip
+
 # ------------------------------------------------- model/tool registry (rev 0004)
 registry_items = Table(
     "registry_items", metadata,
@@ -326,4 +337,5 @@ TABLES_SINCE = {
     "0010": ("organization",),
     "0011": ("provider_secrets",),
     "0012": ("cp_companies",),
+    "0014": ("key_addresses",),
 }
