@@ -1,11 +1,11 @@
 # Captain browser extension (Chrome / Edge, Manifest V3)
 
-Checks a message with Captain **before it is submitted** to a watched AI website (ChatGPT, Claude, Gemini by default). Captain answers ALLOW, ALLOW with the personal data masked, or BLOCK, and the decision is recorded on the `BROWSER` channel (never the message text).
+Checks a message with Captain **before it is submitted** to a watched AI website (ChatGPT, Claude, Gemini, Microsoft 365 Copilot and consumer Copilot by default). Captain answers ALLOW, ALLOW with the personal data masked, or BLOCK, and the decision is recorded on the `BROWSER` channel (never the message text).
 
 ## What it can and cannot do (read this first)
 
 - It governs messages submitted **in a browser profile where it is installed and active**, on the sites you list. It does **not** see another browser, an unmanaged profile, a direct API call, a desktop app, a mobile app, file uploads or anything typed outside a text box. Treat it as a control at one supported point, not as full coverage. The Coverage page counts it as governed only for what it actually checked.
-- **Not verified against any live AI website.** Sites change their pages often. The detector is generic (Enter in an editable box, or a form submit) and releases an approved message by re-sending Enter. That was verified on a test page (allowed, masked and blocked cases) but **not** on ChatGPT, Claude or Gemini. Expect to adjust per site before relying on it. `sites.json` lists every site as `verified: false`.
+- **Live verification status:** only **Claude** (`claude.ai`) has been verified on the live site: sending with Enter and with the Send button, masking, personal-use blocking and follow-ups. **ChatGPT, Gemini, Microsoft 365 Copilot and Microsoft Copilot are pending live verification.** Sites change their pages often. The detector is generic (Enter in an editable box, or a form submit) and releases an approved message by re-sending Enter. Expect to adjust per site before relying on an unverified one. `sites.json` marks each site `verified: true` or `false`.
 - It cannot stop a determined user (disable the extension, use another browser). Pair it with managed-browser policy and network controls.
 
 ## Build for one deployment
@@ -14,6 +14,8 @@ Checks a message with Captain **before it is submitted** to a watched AI website
 node build.mjs --captain https://captain.example.com            # all sites in sites.json
 node build.mjs --captain https://captain.example.com --sites claude.ai,chatgpt.com
 ```
+
+`sites.json` can limit a site to some paths (`"paths": ["/chat"]`). Microsoft 365's chat shares its host (`m365.cloud.microsoft`) with the rest of Microsoft 365, so it is limited to `/chat`: the extension ignores every other page there. The path is checked when a message is submitted (these sites are single-page apps and do not reload when you move between pages). `build.mjs` writes the limits to `scope.js`.
 
 The manifest only lists the sites you watch and the one Captain address it may contact. `dist/` is the extension; load it unpacked to try it (`chrome://extensions`, Developer mode).
 
@@ -34,6 +36,10 @@ The manifest only lists the sites you watch and the one Captain address it may c
 | Captain unreachable | `failMode`: closed = blocked with a note; open = sent |
 | Unreadable answer, bad key, text over 100,000 characters | Blocked with a note |
 
+## Follow-up messages
+
+The background worker keeps, per tab and conversation, the last three prompts the extension released (the masked text if it was masked) in `chrome.storage.session` (memory only), and sends them with the next check together with the receipt Captain issued for each. Captain ignores any entry that does not match its receipt. See `docs/guides/browser.md`. `src/page.js` decides when a conversation has changed (another address, a reload).
+
 ## Tests
 
-`npm test` covers the logic (site matching, answer handling, request building, manifest limits). The page behaviour (intercept, mask, block) was checked by hand on a local test page against the live gateway; there is no automated browser test yet.
+`npm test` covers the logic (site matching, path scope, conversation tracking, follow-up history, answer handling, request building, manifest limits). The page behaviour (intercept, mask, block) was checked by hand on a local test page against the live gateway; there is no automated browser test yet.

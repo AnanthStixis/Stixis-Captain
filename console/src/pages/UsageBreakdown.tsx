@@ -188,7 +188,7 @@ export function UsageBreakdownPage() {
                                   </Table.Td>
                                 )}
                                 <Table.Td ta="right" c={C.secondary}>
-                                  {i ? `${i.tokens_in.toLocaleString()} / ${i.tokens_out.toLocaleString()}` : dash}
+                                  {i ? `${i.tokens_in.toLocaleString()} / ${i.tokens_out.toLocaleString()}` : b ? "N/A" : dash}
                                   {i && (i.estimated_tokens ?? 0) > 0 && (
                                     <Text span fz={12} c="dimmed">
                                       {" "}
@@ -198,7 +198,7 @@ export function UsageBreakdownPage() {
                                 </Table.Td>
                                 <Table.Td ta="right">
                                   <Text span size="sm" fw={600} c={C.heading}>
-                                    {i ? money(i.cost_micros) : dash}
+                                    {i ? money(i.cost_micros) : b ? "N/A" : dash}
                                   </Text>
                                   {i && i.estimated_cost_micros > 0 && (
                                     <Text span fz={12} c="dimmed">
@@ -244,8 +244,8 @@ export function UsageBreakdownPage() {
                   {hasBrowser && (
                     <Text size="sm" c="dimmed" px={20} py={10}>
                       Browser prompts are counted by the Captain browser extension and are added to the AI calls card
-                      only. Browser use has no token or cost figures here: only the AI vendor&apos;s own usage reports
-                      have them. Spend, Tokens, Cost and Share of spend are gateway figures. Expand a row for the platform.
+                      only. Browser use has no token or cost figures (shown as N/A where an employee used only the browser): a
+                      browser does not expose them and Captain never estimates them. Spend, Tokens, Cost and Share of spend are gateway figures. Expand a row for the platform.
                       {browser.data?.truncated && " Showing the first 500 browser rows; the CSV has all of them."}
                     </Text>
                   )}

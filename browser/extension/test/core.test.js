@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { manifestFor } from "../build.mjs";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+import { manifestFor, scopeFor } from "../build.mjs";
 import {
-  MAX_TEXT, buildRequest, buildUsageRequest, hostOf, interpret, onUnreachable, sameText, siteMatches, tooLong,
+  HISTORY_MAX, HISTORY_TTL_MS, MAX_TEXT, buildRequest, buildUsageRequest, commitEntry, historyItems, hostOf,
+  interpret, keyId, onUnreachable, openHistory, sameText, siteMatches, tooLong,
 } from "../src/core.js";
+
+// page.js is a plain script (the content script cannot import); load it the way a page would.
+const page = {};
+vm.runInNewContext(readFileSync(new URL("../src/page.js", import.meta.url), "utf8"), { globalThis: page });
+const Page = page.CaptainPage;
 
 const SITES = { "chatgpt.com": {}, "claude.ai": {} };
 
@@ -65,6 +74,7 @@ test("the manifest is limited to the watched sites and the one Captain address",
     "https://chatgpt.com/*", "https://*.chatgpt.com/*", "https://claude.ai/*", "https://*.claude.ai/*",
   ]);
   assert.deepEqual(m.permissions, ["storage"]);
+  assert.deepEqual(m.content_scripts[0].js, ["scope.js", "page.js", "content.js"]);
   assert.throws(() => manifestFor("http://captain.example.com", ["a.com"]), /https/);
   assert.throws(() => manifestFor("https://captain.example.com", []), /site/);
   assert.throws(() => manifestFor("https://captain.example.com", ["a.com/../x"]), /bad site/);
@@ -101,4 +111,106 @@ test("the usage request carries only the receipt, to the usage address, over htt
   assert.equal(r.init.headers.Authorization, "Bearer k1");
   assert.throws(() => buildUsageRequest("http://captain.example.com", "k", "r"), /https/);
   assert.throws(() => buildUsageRequest("https://captain.example.com", "", "r"), /key/);
+});
+
+const SITES_JSON = JSON.parse(readFileSync(new URL("../sites.json", import.meta.url), "utf8")).sites;
+
+test("all five supported platforms are listed; only Microsoft 365 is limited to its chat path", () => {
+  for (const h of ["chatgpt.com", "claude.ai", "gemini.google.com", "m365.cloud.microsoft", "copilot.microsoft.com"]) {
+    assert.ok(SITES_JSON[h], h);
+  }
+  assert.deepEqual(scopeFor(SITES_JSON, Object.keys(SITES_JSON)), { "m365.cloud.microsoft": ["/chat"] });
+  // building for a chosen subset keeps the scope of the sites that stay
+  assert.deepEqual(scopeFor(SITES_JSON, ["claude.ai"]), {});
+  assert.throws(() => scopeFor({ "a.com": { paths: [] } }, ["a.com"]), /non-empty/);
+  assert.throws(() => scopeFor({ "a.com": { paths: ["chat"] } }, ["a.com"]), /bad path/);
+  assert.throws(() => scopeFor({ "a.com": { paths: ["/a b"] } }, ["a.com"]), /bad path/);
+});
+
+test("a path-scoped host is watched only under its listed paths; other pages are left alone", () => {
+  const scope = { "m365.cloud.microsoft": ["/chat"] };
+  const ok = (h, p) => Page.inScope(scope, h, p);
+  assert.equal(ok("m365.cloud.microsoft", "/chat"), true);
+  assert.equal(ok("m365.cloud.microsoft", "/chat/conversation/1"), true);
+  assert.equal(ok("m365.cloud.microsoft", "/"), false);
+  assert.equal(ok("m365.cloud.microsoft", "/launch/Word"), false);
+  assert.equal(ok("m365.cloud.microsoft", "/chatter"), false); // a prefix is not a path match
+  assert.equal(ok("www.m365.cloud.microsoft", "/search"), false);
+  // a site with no scope entry is watched whole
+  assert.equal(ok("claude.ai", "/new"), true);
+  assert.equal(ok("copilot.microsoft.com", "/"), true);
+});
+
+test("the conversation token stays while one conversation goes on and changes when it does not", () => {
+  const t = Page.newTracker("/", "page1");
+  const a = t.token("/", 0);
+  assert.equal(t.token("/", 1000), a); // nothing moved
+  // first message released at the start page, the site then opens the chat's own address
+  t.released("/", 2000);
+  t.observe("/c/abc", 3000);
+  assert.equal(t.token("/c/abc", 600000), a); // same conversation, minutes later
+  // the person opens another conversation
+  const b = t.token("/c/xyz", 700000);
+  assert.notEqual(b, a);
+  // the person starts a new chat: back to the start address
+  const c = t.token("/", 800000);
+  assert.notEqual(c, b);
+});
+
+test("moving to an existing conversation without a message just sent is never a continuation", () => {
+  const t = Page.newTracker("/", "p");
+  const a = t.token("/", 0);
+  assert.notEqual(t.token("/c/old", 5000), a); // nothing was released at "/" first
+  const u = Page.newTracker("/", "p");
+  const x = u.token("/", 0);
+  u.released("/", 1000);
+  u.observe("/c/new", 60000); // 59 seconds later: too late to be the chat's own address
+  assert.notEqual(u.token("/c/new", 60001), x);
+});
+
+test("a page reload starts a clean conversation (a new page id)", () => {
+  assert.notEqual(Page.newTracker("/c/a", "id1").token("/c/a", 0), Page.newTracker("/c/a", "id2").token("/c/a", 0));
+});
+
+test("follow-up history: only released prompts, at most three, same site, conversation and key", () => {
+  const ctx = { host: "chatgpt.com", token: "p:0", kid: "k1" };
+  let rec = openHistory(undefined, ctx, 0);
+  assert.deepEqual(historyItems(rec), []);
+  for (let i = 1; i <= 5; i++) rec = commitEntry(rec, ctx, { receipt: `r${i}.s`, text: `prompt ${i}` }, i);
+  assert.equal(HISTORY_MAX, 3);
+  assert.deepEqual(historyItems(rec).map((e) => e.text), ["prompt 3", "prompt 4", "prompt 5"]);
+  // another conversation, another site or another key never sees them
+  assert.deepEqual(historyItems(openHistory(rec, { ...ctx, token: "p:1" }, 10)), []);
+  assert.deepEqual(historyItems(openHistory(rec, { ...ctx, host: "claude.ai" }, 10)), []);
+  assert.deepEqual(historyItems(openHistory(rec, { ...ctx, kid: "k2" }, 10)), []);
+  // old entries expire before their receipts do
+  assert.deepEqual(historyItems(openHistory(rec, ctx, 5 + HISTORY_TTL_MS + 1)), []);
+  assert.equal(historyItems(openHistory(rec, ctx, 3 + HISTORY_TTL_MS)).length, 3); // entry 3 is exactly at the limit
+  assert.equal(historyItems(openHistory(rec, ctx, 4 + HISTORY_TTL_MS)).length, 2);
+});
+
+test("history entries carry only the receipt and the released text", () => {
+  const ctx = { host: "claude.ai", token: "p:0", kid: "k" };
+  const rec = commitEntry(undefined, ctx, { receipt: "r.s", text: "mail [EMAIL_1]", extra: "ignored" }, 1);
+  assert.deepEqual(historyItems(rec), [{ receipt: "r.s", text: "mail [EMAIL_1]" }]);
+});
+
+test("the key fingerprint is short, stable and not the key", async () => {
+  const a = await keyId("cpt_secretkey");
+  assert.equal(a, await keyId("cpt_secretkey"));
+  assert.notEqual(a, await keyId("cpt_other"));
+  assert.equal(a.length, 12);
+  assert.ok(!a.includes("secret"));
+});
+
+test("the check request carries history only when there is some; the answer exposes the released text", () => {
+  const plain = buildRequest("https://c.example.com", "k", "claude.ai", "hi", undefined, []);
+  assert.deepEqual(JSON.parse(plain.init.body), { site: "claude.ai", text: "hi" });
+  const h = [{ receipt: "r.s", text: "earlier" }];
+  const withHist = buildRequest("https://c.example.com", "k", "claude.ai", "hi", undefined, h);
+  assert.deepEqual(JSON.parse(withHist.init.body), { site: "claude.ai", text: "hi", history: h });
+  const a = interpret({ allowed: true, masked_text: "m [EMAIL_1]", receipt: "r.s", released_head: "m [EMAIL_1]" }, "m a@b.com");
+  assert.equal(a.head, "m [EMAIL_1]"); // the masked text, never the original
+  assert.equal(interpret({ allowed: true, masked_text: null }, "hi").head, undefined);
+  assert.equal(interpret({ allowed: false, message: "no", receipt: "r.s", released_head: "x" }, "x").head, undefined);
 });

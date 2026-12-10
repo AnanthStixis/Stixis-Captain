@@ -1,9 +1,11 @@
 {
-  "_note": "Sites the extension watches. Selectors are OPTIONAL hints; without them the generic detector is used (Enter or the form's submit inside a textbox). NO site below has been verified against the live website: AI sites change their pages often. Verify and adjust before relying on a site.",
+  "_note": "Sites the extension watches. Selectors are OPTIONAL hints; without them the generic detector is used (Enter or the form's submit inside a textbox). Only sites marked verified: true have been checked on the live website (Claude, 2026-12-10: sending with Enter and with the Send button, masking, personal-use blocking, follow-ups). The others are pending live verification: AI sites change their pages often, so verify and adjust before relying on one. 'paths' limits a site to those paths (a host that serves more than the AI chat): the extension then ignores every other page on that host.",
   "sites": {
     "chatgpt.com": { "verified": false },
     "chat.openai.com": { "verified": false },
-    "claude.ai": { "verified": false },
-    "gemini.google.com": { "verified": false }
+    "claude.ai": { "verified": true },
+    "gemini.google.com": { "verified": false },
+    "m365.cloud.microsoft": { "verified": false, "paths": ["/chat"] },
+    "copilot.microsoft.com": { "verified": false }
   }
 }

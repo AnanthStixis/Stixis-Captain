@@ -32,7 +32,11 @@ export function interpret(resp, original) {
     return { action: "block", message: resp.message || "Blocked by Captain policy.", reason: resp.reason_code };
   }
   // The receipt proves this check was allowed; it is handed back after the message is released.
-  const receipt = typeof resp.receipt === "string" && resp.receipt ? { receipt: resp.receipt } : {};
+  // released_head is the start of the text that will be released (masked if it was masked):
+  // the only thing kept as follow-up context, so an unmasked value is never retained.
+  const receipt = typeof resp.receipt === "string" && resp.receipt
+    ? { receipt: resp.receipt, ...(typeof resp.released_head === "string" ? { head: resp.released_head } : {}) }
+    : {};
   if (resp.masked_text && resp.masked_text !== original) {
     return { action: "send_masked", text: resp.masked_text, message: "Personal data was masked before sending.", ...receipt };
   }
@@ -62,7 +66,7 @@ export function addressAllowed(url, preset) {
 }
 
 /** The request the background worker sends to the gateway. */
-export function buildRequest(captainUrl, key, site, text, preset) {
+export function buildRequest(captainUrl, key, site, text, preset, history) {
   const base = String(captainUrl || "").replace(/\/+$/, "");
   if (!addressAllowed(base, preset)) {
     throw new Error("Captain URL must use https (plain http is allowed only for this machine)");
@@ -73,7 +77,7 @@ export function buildRequest(captainUrl, key, site, text, preset) {
     init: {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ site, text }),
+      body: JSON.stringify(history && history.length ? { site, text, history } : { site, text }),
       redirect: "manual",
     },
   };
@@ -111,4 +115,43 @@ export function tooLong(text) {
 export function sameText(a, b) {
   const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
   return norm(a) === norm(b);
+}
+
+// ---- Follow-up context -----------------------------------------------------------------
+// A short follow-up ("make it shorter") can only be judged in the light of the conversation.
+// The extension remembers, per browser tab, the few prompts IT released in the current
+// conversation and sends them with the next check, each with the receipt Captain issued when
+// it allowed it. Captain ignores any entry whose receipt does not match, so this list cannot
+// be used to invent a work conversation. What is kept is the released text only (masked if it
+// was masked), in memory for this browser session, never on disk or in sync storage.
+export const HISTORY_MAX = 3;
+export const HISTORY_TTL_MS = 25 * 60 * 1000; // shorter than the receipt's 30 minutes
+
+/** ctx = { host, token, kid }: the site, the conversation token (see page.js) and a short
+ * fingerprint of the Captain key in use. A change in any of them starts a clean history. */
+export function emptyHistory(ctx) {
+  return { host: ctx.host, token: ctx.token, kid: ctx.kid, entries: [] };
+}
+
+export function openHistory(rec, ctx, now) {
+  if (!rec || rec.host !== ctx.host || rec.token !== ctx.token || rec.kid !== ctx.kid || !Array.isArray(rec.entries)) {
+    return emptyHistory(ctx);
+  }
+  return { ...rec, entries: rec.entries.filter((e) => now - e.at <= HISTORY_TTL_MS) };
+}
+
+export function historyItems(rec) {
+  return rec.entries.map((e) => ({ receipt: e.receipt, text: e.text }));
+}
+
+export function commitEntry(rec, ctx, entry, now) {
+  const open = openHistory(rec, ctx, now);
+  return { ...open, entries: [...open.entries, { receipt: entry.receipt, text: entry.text, at: now }].slice(-HISTORY_MAX) };
+}
+
+/** A short, non-reversible fingerprint of the Captain key (never the key itself). */
+export async function keyId(key) {
+  const bytes = new TextEncoder().encode(String(key || ""));
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(hash)].slice(0, 6).map((b) => b.toString(16).padStart(2, "0")).join("");
 }

@@ -33,11 +33,17 @@ function StatsCells({ r }: { r: BrowserUsageStats }) {
         )}
       </Table.Td>
       <Table.Td ta="right">{r.submitted.toLocaleString()}</Table.Td>
+      <Table.Td ta="right" c="dimmed" title="A browser does not expose tokens">
+        N/A
+      </Table.Td>
+      <Table.Td ta="right" c="dimmed" title="A browser does not expose cost">
+        N/A
+      </Table.Td>
     </>
   );
 }
 
-const HEADS = ["Prompts", "Allowed", "Blocked", "Submitted"];
+const HEADS = ["Prompts", "Allowed", "Blocked", "Submitted", "Tokens in / out", "Cost"];
 
 function Heads({ first }: { first: string }) {
   return (
@@ -77,7 +83,7 @@ export function BrowserUsagePage() {
     <>
       <PageHeader
         title="Browser usage"
-        description="What employees do in ChatGPT, Claude and Gemini through the Captain browser extension: prompts allowed, blocked and submitted. Tokens and cost are not shown here: only the AI vendor's own usage reports have them."
+        description="What employees do in ChatGPT, Claude, Gemini and Microsoft Copilot through the Captain browser extension: prompts allowed, blocked and submitted. Tokens and cost are N/A: a browser does not expose them, and Captain never estimates them."
         actions={
           <Select
             aria-label="Period"
@@ -144,7 +150,7 @@ export function BrowserUsagePage() {
                             {isOpen && (
                               <Table.Tr>
                                 <Table.Td />
-                                <Table.Td colSpan={6}>
+                                <Table.Td colSpan={8}>
                                   <Stack gap="md" py="xs">
                                     <div>
                                       <Text size="sm" fw={600} mb={4}>
@@ -191,7 +197,7 @@ export function BrowserUsagePage() {
               </Paper>
               <Text size="xs" c="dimmed">
                 Days are cut in this browser&apos;s time zone. Every figure is a count recorded by the Captain browser
-                extension. Tokens and cost are not shown: only the AI vendor&apos;s own usage reports have them.
+                extension. Tokens and cost are N/A: a browser does not expose them, and Captain never estimates them.
               </Text>
             </>
           )}

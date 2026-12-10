@@ -12,6 +12,20 @@ const arg = (name, def) => {
   return i > 0 ? process.argv[i + 1] : def;
 };
 
+/** The paths a site is limited to, for the sites being built. A site without paths is watched
+ * whole. Written to scope.js and applied when a message is submitted (see src/page.js). */
+export function scopeFor(configured, sites) {
+  const out = {};
+  for (const s of sites) {
+    const paths = configured[s] && configured[s].paths;
+    if (paths === undefined) continue;
+    if (!Array.isArray(paths) || !paths.length) throw new Error(`paths for ${s} must be a non-empty list`);
+    for (const p of paths) if (!/^\/[A-Za-z0-9._~\/-]*$/.test(p)) throw new Error(`bad path for ${s}: ${p}`);
+    out[s] = paths;
+  }
+  return out;
+}
+
 export function manifestFor(captain, sites, version = "0.1.0") {
   const u = new URL(captain);
   const local = ["127.0.0.1", "localhost", "[::1]", "::1"].includes(u.hostname) && u.protocol === "http:";
@@ -29,7 +43,7 @@ export function manifestFor(captain, sites, version = "0.1.0") {
     content_scripts: [
       {
         matches: sites.flatMap((s) => [`https://${s}/*`, `https://*.${s}/*`]),
-        js: ["content.js"],
+        js: ["scope.js", "page.js", "content.js"],
         run_at: "document_start",
         all_frames: false,
       },
@@ -45,7 +59,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error("usage: node build.mjs --captain https://captain.example.com [--sites a.com,b.com] [--out dist]");
     process.exit(2);
   }
-  const configured = Object.keys(JSON.parse(readFileSync(join(here, "sites.json"), "utf8")).sites);
+  const known = JSON.parse(readFileSync(join(here, "sites.json"), "utf8")).sites;
+  const configured = Object.keys(known);
   const sites = (arg("sites") ? arg("sites").split(",") : configured).map((s) => s.trim().toLowerCase());
   const out = join(here, arg("out", "dist"));
   rmSync(out, { recursive: true, force: true });
@@ -53,5 +68,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   cpSync(join(here, "src"), out, { recursive: true });
   cpSync(join(here, "managed_schema.json"), join(out, "managed_schema.json"));
   writeFileSync(join(out, "manifest.json"), JSON.stringify(manifestFor(captain, sites), null, 2));
+  writeFileSync(join(out, "scope.js"), `globalThis.__CAPTAIN_SCOPE__ = ${JSON.stringify(scopeFor(known, sites))};\n`);
   console.log(`built ${out} for ${new URL(captain).origin} watching: ${sites.join(", ")}`);
 }

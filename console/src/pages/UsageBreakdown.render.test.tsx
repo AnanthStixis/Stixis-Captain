@@ -81,15 +81,18 @@ describe("Usage by...", () => {
   it("keeps a request with no attribution in its own row", async () => {
     show(data([]), detail([{ key: null }]));
     expect(await screen.findByText("Not attributed")).toBeTruthy();
-    // no gateway usage for it: the gateway cells are dashes, not zeros
-    expect(within(rowOf("Not attributed")).getAllByText(DASH).length).toBeGreaterThanOrEqual(5);
+    // no gateway usage for it: calls, stopped and share are dashes, not zeros; a browser has no
+    // tokens or cost, so those two say N/A rather than 0 or an estimate
+    expect(within(rowOf("Not attributed")).getAllByText(DASH).length).toBeGreaterThanOrEqual(3);
+    expect(within(rowOf("Not attributed")).getAllByText("N/A").length).toBe(2);
   });
 
   it("still shows a person who has browser usage but no gateway calls", async () => {
     show({ ...data([]), items: [], total_cost_micros: 0 }, detail([{}]));
     expect(await screen.findByText("emp-a")).toBeTruthy();
     expect(screen.queryByText("No AI calls in this period")).toBeNull();
-    expect(within(rowOf("emp-a")).getAllByText(DASH).length).toBeGreaterThanOrEqual(5);
+    expect(within(rowOf("emp-a")).getAllByText(DASH).length).toBeGreaterThanOrEqual(3);
+    expect(within(rowOf("emp-a")).getAllByText("N/A").length).toBe(2); // tokens and cost: not exposed
   });
 
   it("expands a row to its platform and model detail", async () => {

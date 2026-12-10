@@ -139,6 +139,16 @@ MAX_EMBEDDING_INPUTS = 256
 MAX_EMBEDDING_CHARS = 400_000
 
 
+BROWSER_HISTORY_CHARS = 2000  # how much of an earlier prompt is kept as context
+
+
+class BrowserHistoryItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    receipt: str = Field(min_length=20, max_length=800)
+    text: str = Field(min_length=1, max_length=BROWSER_HISTORY_CHARS)
+
+
 class BrowserCheckBody(BaseModel):
     """What the browser extension asks before a prompt is submitted to an AI website."""
 
@@ -147,6 +157,10 @@ class BrowserCheckBody(BaseModel):
     site: str = Field(min_length=1, max_length=253, pattern=r"^[A-Za-z0-9.-]+$")  # host only
     text: str = Field(min_length=1, max_length=100_000)
     session_id: str | None = Field(default=None, max_length=100)
+    # Earlier prompts of THIS conversation that the extension released, so a short follow-up
+    # ("make it shorter") can be read in context. Each one carries the receipt Captain gave
+    # when it allowed it; an entry that does not match its receipt is ignored.
+    history: list[BrowserHistoryItem] = Field(default_factory=list, max_length=3)
 
 
 class BrowserUsageBody(BaseModel):
@@ -165,7 +179,13 @@ _PLATFORMS = {
     "chat.openai.com": "chatgpt",
     "claude.ai": "claude",
     "gemini.google.com": "gemini",
+    # Microsoft Copilot for work (Entra account; chat lives under /chat of the Microsoft 365
+    # app host, which the extension scopes) and the consumer Copilot site. The site decides
+    # the name, not the account that is signed in: Captain does not see that.
+    "m365.cloud.microsoft": "m365-copilot",
+    "copilot.microsoft.com": "copilot",
 }
+_EARLIER_REPLY = "(reply not captured by the browser extension)"
 RECEIPT_TTL_S = 1800  # a usage report must follow its check within 30 minutes
 
 
@@ -177,12 +197,21 @@ def _platform_of(site: str) -> str:
     return "other"
 
 
+def _head_hash(text: str) -> str:
+    """Fingerprint of the text that was released (first BROWSER_HISTORY_CHARS characters)."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
 def _receipt_issue(
-    key: bytes, request_id: str, principal_id: str, platform: str, chars: int
+    key: bytes, request_id: str, principal_id: str, platform: str, chars: int, head: str = ""
 ) -> str:
-    """A signed, expiring proof that THIS person's check of THIS request was allowed."""
+    """A signed, expiring proof that THIS person's check of THIS request was allowed.
+    `head` is the released text's start; only its fingerprint goes into the receipt, so the
+    receipt can later vouch that an earlier prompt really was allowed, without carrying it."""
     payload = {"r": request_id, "p": principal_id, "s": platform, "c": chars,
                "e": int(time.time()) + RECEIPT_TTL_S}  # fmt: skip
+    if head:
+        payload["h"] = _head_hash(head)
     body = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode())
     sig = hmac.new(key, body, hashlib.sha256).hexdigest()
     return f"{body.decode().rstrip('=')}.{sig}"
@@ -204,6 +233,26 @@ def _receipt_open(key: bytes, receipt: str, principal_id: str) -> dict[str, Any]
     if int(data.get("e", 0)) < time.time():
         return None
     return data
+
+
+def _verified_history(
+    key: bytes, items: list[BrowserHistoryItem], principal_id: str, platform: str
+) -> list[str]:
+    """The earlier prompts whose receipt really vouches for them: signed by Captain, issued
+    to THIS person, for THIS platform, not expired, and for exactly this text. Anything else
+    is ignored (never trusted, never an error), so invented or borrowed history cannot make a
+    prompt look like part of a work conversation. Each earlier request counts once."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for it in items:
+        r = _receipt_open(key, it.receipt, principal_id)
+        if r is None or r.get("s") != platform or r.get("h") != _head_hash(it.text):
+            continue
+        if str(r.get("r")) in seen:
+            continue
+        seen.add(str(r.get("r")))
+        out.append(it.text)
+    return out
 
 
 class EmbeddingsBody(BaseModel):
@@ -958,13 +1007,28 @@ def create_gateway_app(
         another browser, another profile, a direct API call or a desktop app."""
         ctx = caller(authorization, (x_forwarded_for or "").split(",")[0].strip() or None)
         platform = _platform_of(body.site)
+        earlier = _verified_history(rkey, body.history, ctx.principal.id, platform)
+        if len(earlier) < len(body.history):
+            log.warning(
+                "browser check: ignored %d history entries that did not match their receipt "
+                "principal=%s", len(body.history) - len(earlier), ctx.principal.id,
+            )
+        # Earlier prompts go in as earlier user messages, each followed by a stand-in reply:
+        # the extension cannot see replies, and Core reads consecutive user messages as ONE
+        # message, so the stand-in keeps the earlier prompts apart from the latest one. Only the
+        # latest is marked as the person's prompt: it alone is classified and always inspected.
+        contents: list[ContentRef] = []
+        for t in earlier:
+            contents.append(ContentRef(text=t, trusted=True, role="user"))
+            contents.append(ContentRef(text=_EARLIER_REPLY, trusted=True, role="assistant"))
+        contents.append(ContentRef(text=body.text, trusted=True, role="user", is_prompt=True))
         req = GovernanceRequest(
             trace_id=f"br-{uuid4().hex[:12]}",
             context=ctx,
             channel=Channel.BROWSER,
             action=ActionType.WEB_SUBMIT,
             platform=platform,
-            contents=(ContentRef(text=body.text, trusted=True, role="user", is_prompt=True),),
+            contents=tuple(contents),
         )
         d = core.decide(req)
         pur = d.purpose
@@ -982,7 +1046,7 @@ def create_gateway_app(
         )
         masked: str | None = None
         if d.permits_execution and d.redacted_contents:
-            masked = d.redacted_contents[0].text
+            masked = d.redacted_contents[len(contents) - 1].text  # the latest prompt
         allowed = d.permits_execution and d.decision is not DecisionType.REQUIRE_APPROVAL
         message = BLOCKED_MESSAGE if d.reason_code in GUARDRAIL_REASONS else d.explanation
         if d.decision is DecisionType.REQUIRE_APPROVAL:
@@ -990,9 +1054,11 @@ def create_gateway_app(
         purpose = d.purpose
         # Proof for the usage report that follows once the extension releases the message.
         # The length counted is the text that will actually be sent (masked text if masked).
+        released = masked or body.text
+        head = released[:BROWSER_HISTORY_CHARS]
         receipt = (
             _receipt_issue(
-                rkey, str(d.request_id), ctx.principal.id, platform, len(masked or body.text)
+                rkey, str(d.request_id), ctx.principal.id, platform, len(released), head
             )
             if allowed
             else None
@@ -1007,6 +1073,10 @@ def create_gateway_app(
                 "site": body.site,
                 "request_id": str(d.request_id),
                 "receipt": receipt,
+                # The start of the text that will be released (masked if masked). The
+                # extension keeps it as follow-up context and sends it back with the receipt.
+                "released_head": head if allowed else None,
+                "history_used": len(earlier),
                 # Why the purpose check decided as it did: label, confidence, category codes.
                 "purpose": {
                     "label": purpose.prompt.label.value,

@@ -9,7 +9,7 @@ One guide per way of using AI through Captain ("adopter"). The Captain dashboard
 | [vscode](vscode.md) | VS Code with GitHub Copilot |
 | [claude-code](claude-code.md) | Claude Code |
 | [continue](continue.md) | Continue in VS Code or JetBrains |
-| [browser](browser.md) | ChatGPT, Claude and Gemini websites |
+| [browser](browser.md) | ChatGPT, Claude, Gemini and Microsoft Copilot websites |
 | [mcp](mcp.md) | MCP tools for AI agents |
 | [sdk-python](sdk-python.md), [sdk-js](sdk-js.md), [sdk-dotnet](sdk-dotnet.md) | Your own applications |
 | [api](api.md) | Any tool whose AI address can be changed |

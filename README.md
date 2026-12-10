@@ -246,7 +246,7 @@ SDK: `captain.chat(model, messages, retrieved=[...])` adds retrieved documents a
 
 ## Browser extension
 
-`browser/extension` (Chrome/Edge MV3) asks `POST /v1/browser/check` before a message is submitted to a watched AI site: allow, mask or block, recorded on the BROWSER channel (never the text). Logic tests pass and the page behaviour was checked on a local test page against the live gateway (allowed, masked, blocked by kill switch). **Not verified on ChatGPT, Claude or Gemini**, and it governs only what is submitted in a browser where it is active. See `browser/extension/README.md` for what it cannot do and the managed-deployment steps.
+`browser/extension` (Chrome/Edge MV3) asks `POST /v1/browser/check` before a message is submitted to a watched AI site: allow, mask or block, recorded on the BROWSER channel (never the text). Logic tests pass and the page behaviour was checked on a local test page against the live gateway (allowed, masked, blocked by kill switch). **Not verified on any live AI site yet (ChatGPT, Claude, Gemini, Microsoft 365 Copilot, consumer Copilot)**, and it governs only what is submitted in a browser where it is active. See `browser/extension/README.md` for what it cannot do and the managed-deployment steps.
 
 ## Function calling and approvals for chat clients
 

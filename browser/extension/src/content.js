@@ -8,6 +8,12 @@
 // releasing the held message by re-dispatching Enter may not work on every site.
 (() => {
   const SITE = location.hostname.toLowerCase();
+  const Page = globalThis.CaptainPage; // page.js, loaded before this file
+  const SCOPE = globalThis.__CAPTAIN_SCOPE__ || {}; // scope.js, written by build.mjs
+  // Hosts that serve more than the AI chat are limited to the listed paths (see page.js).
+  const inScope = () => Page.inScope(SCOPE, SITE, location.pathname);
+  const tracker = Page.newTracker(location.pathname, crypto.randomUUID());
+  setInterval(() => tracker.observe(location.pathname, Date.now()), 500);
   let releasing = false;
   let busy = false;
 
@@ -85,7 +91,9 @@
     if (busy) return;
     busy = true;
     try {
-      const answer = await chrome.runtime.sendMessage({ type: "check", site: SITE, text });
+      const answer = await chrome.runtime.sendMessage({
+        type: "check", site: SITE, text, convo: tracker.token(location.pathname, Date.now()),
+      });
       if (!answer || answer.action === "block") {
         banner((answer && answer.message) || "Blocked.", "block");
         return;
@@ -101,6 +109,7 @@
         banner(answer.message, "info");
       }
       release(el);
+      tracker.released(location.pathname, Date.now());
       if (answer.receipt) {
         // Message released: let Captain count it as submitted. Never delays or blocks the user.
         chrome.runtime.sendMessage({ type: "usage", receipt: answer.receipt }).catch(() => {});
@@ -117,6 +126,7 @@
     (e) => {
       if (releasing || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
       if (!e.isTrusted) return; // only a real keystroke starts a check
+      if (!inScope()) return;
       const el = editableOf(e.target);
       if (!el) return;
       const text = textOf(el).trim();
@@ -133,7 +143,7 @@
   document.addEventListener(
     "click",
     (e) => {
-      if (releasing || !e.isTrusted || !(e.target instanceof Element)) return;
+      if (releasing || !e.isTrusted || !(e.target instanceof Element) || !inScope()) return;
       const btn = e.target.closest('button[type="submit"]');
       if (!btn || !btn.form) return;
       const el = editableOf(btn.form.querySelector('textarea, [contenteditable="true"], [role="textbox"]'));
@@ -149,7 +159,7 @@
   document.addEventListener(
     "submit",
     (e) => {
-      if (releasing || !(e.target instanceof HTMLFormElement)) return;
+      if (releasing || !(e.target instanceof HTMLFormElement) || !inScope()) return;
       const el = editableOf(e.target.querySelector("textarea, [contenteditable], input[type=text]"));
       const text = el ? textOf(el).trim() : "";
       if (!el || !text) return;
