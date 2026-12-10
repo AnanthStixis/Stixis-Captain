@@ -128,3 +128,29 @@ describe("destroying a deleted company's data", () => {
     expect(screen.queryByRole("button", { name: "Destroy data" })).toBeNull();
   });
 });
+
+describe("restoring a deleted company", () => {
+  const gone = { ...company, status: "deleted", deleted_at: "2026-12-01T00:00:00Z" };
+
+  function listDeleted(rows: object[]) {
+    vi.spyOn(api, "get").mockImplementation(async (path) => (path.includes("deleted") ? rows : []) as never);
+  }
+
+  it("restores it with one click", async () => {
+    listDeleted([gone]);
+    const post = vi.spyOn(api, "post").mockResolvedValue({} as never);
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/companies/abc/restore"));
+  });
+
+  it("is not offered once data is destroyed or partly destroyed", async () => {
+    listDeleted([
+      { ...gone, destroy_started: true },
+      { ...gone, code: "xyz", destroyed_at: "2026-12-02T00:00:00Z", archive: "xyz-1.zip" },
+    ]);
+    renderPage();
+    expect(await screen.findByRole("button", { name: "Destroy data" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+  });
+});

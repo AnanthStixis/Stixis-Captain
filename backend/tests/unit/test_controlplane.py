@@ -22,6 +22,7 @@ from captain.core.admin import AdminActor
 from captain.core.identity.rbac import ROLE_PERMISSIONS, Permission, PermissionDenied
 from captain.core.ledger.service import InMemoryLedgerStore
 from captain.core.secrets_store import InMemorySecretStore, LocalKeyWrapper, SecretsService
+from captain.tenant_destroy import NothingRemoved
 from tests.harness.adapters import CaptainCoreHarness
 
 INSTALL = "http://127.0.0.1:9100"
@@ -407,3 +408,58 @@ def test_a_shared_captain_wires_destroy_from_its_tenancy(monkeypatch: pytest.Mon
     r = cp.post("/admin/v1/companies/abc/destroy", json={"confirm_name": "ABC Pvt Ltd"})
     assert r.status_code == 200, r.text
     assert done == ["abc"]
+
+
+RESTORE = "/admin/v1/companies/abc/restore"
+NAMED = {"confirm_name": "ABC Pvt Ltd"}
+
+
+def test_a_deleted_company_can_be_restored_suspended() -> None:
+    h, store, roles, cp = shared(None)
+    cp.post("/admin/v1/companies", json=NEW)
+    assert cp.post(RESTORE).json()["detail"]["error"] == "NOT_DELETED"
+    cp.post("/admin/v1/companies/abc/delete", json=NAMED)
+
+    roles["now"] = frozenset({"org-admin"})
+    assert cp.post(RESTORE).status_code == 403
+    roles["now"] = frozenset({"platform-admin"})
+    r = cp.post(RESTORE)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "suspended" and r.json()["org_admin_email"]
+    left = store.get("abc")
+    assert left is not None and "deleted_at" not in left and left["token_secret_id"]
+    assert [c["code"] for c in cp.get("/admin/v1/companies").json()] == ["abc"]
+    assert cp.get("/admin/v1/companies?deleted=true").json() == []
+    ledger = json.dumps([b for (_p, _t, b) in h.built.infra.ledger_store.outbox.values()])  # type: ignore[attr-defined]
+    assert '"action": "restored"' in ledger
+
+
+def test_destroyed_data_cannot_be_restored() -> None:
+    def destroy(code: str) -> dict[str, Any]:
+        return {"archive": "abc-1.zip", "archive_sha256": "0" * 64, "evidence_records": 0}
+
+    _h, store, _roles, cp = shared(destroy)
+    cp.post("/admin/v1/companies", json=NEW)
+    cp.post("/admin/v1/companies/abc/delete", json=NAMED)
+    long_ago(store)
+    cp.post("/admin/v1/companies/abc/destroy", json=NAMED)
+    assert cp.post(RESTORE).json()["detail"]["error"] == "DESTROYED"
+
+
+@pytest.mark.parametrize(
+    ("failure", "restorable"),
+    [(NothingRemoved("database busy"), True), (OSError("key file locked"), False)],
+)
+def test_restore_after_a_failed_destroy_only_if_nothing_was_removed(
+    failure: Exception, restorable: bool
+) -> None:
+    def broken(code: str) -> dict[str, Any]:
+        raise failure
+
+    _h, store, _roles, cp = shared(broken)
+    cp.post("/admin/v1/companies", json=NEW)
+    cp.post("/admin/v1/companies/abc/delete", json=NAMED)
+    long_ago(store)
+    assert cp.post("/admin/v1/companies/abc/destroy", json=NAMED).status_code == 502
+    r = cp.post(RESTORE)
+    assert r.status_code == (200 if restorable else 409), r.text

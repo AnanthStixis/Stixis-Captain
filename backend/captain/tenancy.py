@@ -110,6 +110,15 @@ class Tenancy:
             if d.get("provisioned") and d.get("status") not in OFF
         )
 
+    def upgrade_codes(self) -> list[str]:
+        """Companies whose storage an upgrade must migrate. Suspended ones too: setting
+        one back to active does not migrate it. A deleted one is migrated by Restore."""
+        return sorted(
+            d["code"]
+            for d in self.companies.all()
+            if d.get("provisioned") and d.get("status") != "deleted"
+        )
+
     def deleted_codes(self) -> set[str]:
         return {d["code"] for d in self.companies.all() if d.get("status") == "deleted"}
 
@@ -370,16 +379,15 @@ def migrate_all() -> None:
     cfg.set_main_option("script_location", str(ini.parent / "migrations"))
     with tenant_env({"CAPTAIN_DATABASE_URL": t.base_url}):
         command.upgrade(cfg, "head")
-    for code in t.all_codes():
-        if code != PLATFORM:
-            url = t.provision(code)  # idempotent: creates what is missing, migrates the rest
-            doc = t.companies.get(code)
-            if doc is not None and doc.get("admin_url") != url:
-                # e.g. QA moved from http to https: sign-in links must use the new address
-                doc["admin_url"] = url
-                t.companies.put(doc)
-                print(f"company {code}: address now {url}")
-            print(f"company {code}: up to date")
+    for code in t.upgrade_codes():
+        url = t.provision(code)  # idempotent: creates what is missing, migrates the rest
+        doc = t.companies.get(code)
+        if doc is not None and doc.get("admin_url") != url:
+            # e.g. QA moved from http to https: sign-in links must use the new address
+            doc["admin_url"] = url
+            t.companies.put(doc)
+            print(f"company {code}: address now {url}")
+        print(f"company {code}: up to date")
 
 
 if __name__ == "__main__":

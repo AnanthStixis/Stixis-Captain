@@ -32,6 +32,10 @@ from captain.db import schema as s
 log = logging.getLogger("captain.tenancy")
 
 
+class NothingRemoved(OSError):
+    """Destroying failed before anything was removed: the company's data is whole."""
+
+
 def _export(c: Connection, z: zipfile.ZipFile, name: str, table: Any, order: list[Any]) -> int:
     """One JSON object per row. Returns the number of rows."""
     n = 0
@@ -106,17 +110,20 @@ def destroy_company(engine: Any, data: Path, code: str) -> dict[str, Any]:
     # A retry after the schema was already dropped must keep the archive that holds the
     # evidence, not write a new empty one.
     earlier = sorted((data / "archive").glob(f"{code}-*.zip"))
-    if earlier and not _has_ledger(engine, schema):
-        path = earlier[-1]
-    else:
-        path = _write_archive(engine, data, code)
-    with zipfile.ZipFile(path) as z:
-        rows = json.loads(z.read("manifest.json"))["rows"]
+    try:
+        if earlier and not _has_ledger(engine, schema):
+            path = earlier[-1]
+        else:
+            path = _write_archive(engine, data, code)
+        with zipfile.ZipFile(path) as z:
+            rows = json.loads(z.read("manifest.json"))["rows"]
 
-    with engine.begin() as c:
-        # Fail (and let the admin retry) rather than hang behind a connection still in use.
-        c.execute(text("SET LOCAL lock_timeout = '10s'"))
-        c.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        with engine.begin() as c:
+            # Fail (and let the admin retry) rather than hang behind a connection in use.
+            c.execute(text("SET LOCAL lock_timeout = '10s'"))
+            c.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+    except Exception as e:
+        raise NothingRemoved(str(e)) from e
     if anchors.is_dir():
         shutil.rmtree(anchors)
     key.unlink(missing_ok=True)

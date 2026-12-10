@@ -7,13 +7,14 @@ from __future__ import annotations
 import threading
 from typing import Any
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from captain.db.bus import channel_for
 from captain.db.lease import lease_name
 from captain.envfile import current_env
-from captain.tenancy import PLATFORM, Tenancy, TenantRouter
+from captain.tenancy import PLATFORM, Tenancy, TenantRouter, migrate_all
 
 
 class FakeTenancy:
@@ -114,3 +115,34 @@ def test_a_deleted_or_suspended_company_is_not_served() -> None:
     assert t.code_for_host("gone.stixis.test") is None
     assert t.code_for_host("sus.stixis.test") is None
     assert t.all_codes() == [PLATFORM, "abc"] and t.deleted_codes() == {"gone"}
+
+
+def test_an_upgrade_migrates_suspended_companies_but_not_deleted_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    docs = [
+        {"code": c, "status": st, "provisioned": p, "admin_url": f"https://{c}.stixis.test"}
+        for c, st, p in (("abc", "active", True), ("sus", "suspended", True),
+                         ("gone", "deleted", True), ("new", "onboarding", False))
+    ]  # fmt: skip
+    migrated: list[str] = []
+
+    class Companies:
+        def all(self) -> list[dict[str, Any]]:
+            return docs
+
+        def get(self, code: str) -> dict[str, Any] | None:
+            return next((d for d in docs if d["code"] == code), None)
+
+    def provision(code: str) -> str:
+        migrated.append(code)
+        return f"https://{code}.stixis.test"
+
+    t = Tenancy.__new__(Tenancy)  # no database
+    t.companies = Companies()  # type: ignore[assignment]
+    t.env, t.base_url = {}, "postgresql+psycopg://u:p@h/db"
+    t.provision = provision  # type: ignore[method-assign]
+    monkeypatch.setattr("captain.tenancy.Tenancy", lambda: t)
+    monkeypatch.setattr("alembic.command.upgrade", lambda *_a: None)  # the shared schema
+    migrate_all()
+    assert migrated == ["abc", "sus"]

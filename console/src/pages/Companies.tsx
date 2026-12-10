@@ -78,6 +78,7 @@ interface Company {
   provisioned?: boolean;
   deleted_at?: string;
   destroyed_at?: string;
+  destroy_started?: boolean; // a destroy that did not finish: no restore
   archive?: string; // evidence archive file kept on the server after destroy
 }
 
@@ -293,7 +294,7 @@ export function CompaniesPage() {
         </QueryState>
         </Box>
       </Section>
-      {!!removed.data?.length && <DeletedCompanies rows={removed.data} onDestroy={setDestroying} />}
+      {!!removed.data?.length && <DeletedCompanies rows={removed.data} onDestroy={setDestroying} onRestored={refresh} />}
       {destroying && (
         <DestroyData
           company={destroying}
@@ -476,13 +477,34 @@ function AddCompany({
   );
 }
 
-function DeletedCompanies({ rows, onDestroy }: { rows: Company[]; onDestroy: (c: Company) => void }) {
+function DeletedCompanies({
+  rows,
+  onDestroy,
+  onRestored,
+}: {
+  rows: Company[];
+  onDestroy: (c: Company) => void;
+  onRestored: () => Promise<void>;
+}) {
+  const [restoring, setRestoring] = useState<string | null>(null);
+  const restore = async (code: string) => {
+    setRestoring(code);
+    try {
+      await api.post(`/companies/${code}/restore`);
+      notifyOk("Company restored as Suspended. Set it to Active when it is ready.");
+      await onRestored();
+    } catch (e) {
+      notifyError(e);
+    } finally {
+      setRestoring(null);
+    }
+  };
   return (
     <Box mt="lg">
       <Section
         flush
         title="Deleted companies"
-        description="Their codes cannot be used again. Data is kept until you destroy it."
+        description="Data is kept, and a company can be restored, until you destroy its data."
       >
         <ScrollArea>
           <Table miw={620}>
@@ -503,14 +525,24 @@ function DeletedCompanies({ rows, onDestroy }: { rows: Company[]; onDestroy: (c:
                       <Text size="sm" c="dimmed">
                         Data destroyed {ago(c.destroyed_at)} · evidence archive <Code>{c.archive}</Code>
                       </Text>
-                    ) : c.shared ? (
-                      <Button size="xs" color="red" variant="subtle" onClick={() => onDestroy(c)}>
-                        Destroy data
-                      </Button>
                     ) : (
-                      <Text size="sm" c="dimmed">
-                        Its data is in its own install
-                      </Text>
+                      <Group gap="xs" justify="flex-end" wrap="nowrap">
+                        {!c.shared && (
+                          <Text size="sm" c="dimmed">
+                            Its data is in its own install
+                          </Text>
+                        )}
+                        {!c.destroy_started && (
+                          <Button size="xs" variant="default" loading={restoring === c.code} onClick={() => restore(c.code)}>
+                            Restore
+                          </Button>
+                        )}
+                        {c.shared && (
+                          <Button size="xs" color="red" variant="subtle" onClick={() => onDestroy(c)}>
+                            Destroy data
+                          </Button>
+                        )}
+                      </Group>
                     )}
                   </Table.Td>
                 </Table.Tr>
@@ -607,8 +639,8 @@ function DeleteCompany({
           : "The company is removed from this list only. Its own Captain is not touched and keeps running until it is removed where it is installed."}
       </Text>
       <Text size="sm">
-        You cannot undo this here, and the code <Code>{c.code}</Code> cannot be used again. To stop a company for a
-        while, set its status to Suspended instead.
+        You can restore it later from the list of deleted companies. The code <Code>{c.code}</Code> cannot be used by
+        another company.
       </Text>
     </ConfirmByName>
   );

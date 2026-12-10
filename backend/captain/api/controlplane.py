@@ -13,13 +13,15 @@ Stixis SSO and every change lands in Stixis's evidence ledger. Role `platform-ad
     POST /admin/v1/companies/{code}/refresh      fetch health and counts from the install
     POST /admin/v1/companies/{code}/delete       remove the company (name typed to confirm)
     GET  /admin/v1/companies?deleted=true        the deleted companies
+    POST /admin/v1/companies/{code}/restore      bring a deleted company back, suspended
     POST /admin/v1/companies/{code}/destroy      shared Captain: destroy a deleted company's
                                                  data for good (name typed again)
 
 Delete destroys nothing: the record is kept with status "deleted", so it is not listed, a
 shared Captain stops serving its address, and its code can never be given to another
 company (which would otherwise open the old company's data). A dedicated install is not
-touched; it keeps running until whoever runs it removes it.
+touched; it keeps running until whoever runs it removes it. A delete can be undone with
+Restore, until the data is destroyed.
 
 Destroy is the separate, second step, and cannot be undone: the company's evidence is
 archived on the server, then its data is removed (captain/tenant_destroy.py).
@@ -52,6 +54,7 @@ from captain.core.identity.rbac import Permission, require
 from captain.core.models import EventType
 from captain.core.secrets_store import SecretsService
 from captain.envfile import current_env
+from captain.tenant_destroy import NothingRemoved
 
 CODE = r"^[a-z][a-z0-9]{1,11}$"  # also the OpenTofu `client` code
 DELETED = "deleted"  # set by delete only, never through an update
@@ -423,6 +426,43 @@ def install_controlplane_routes(
         store.put(doc)
         return {"status": DELETED}
 
+    @app.post("/admin/v1/companies/{code}/restore")
+    def restore_company(a: Actor, code: str) -> dict[str, Any]:
+        """Undo a delete. The company comes back suspended: nothing is served until the
+        platform admin sets it to active."""
+        require(a.roles, Permission.COMPANIES_WRITE)
+
+        def refuse(error: str, message: str, status: int = 409) -> HTTPException:
+            return HTTPException(status, {"error": error, "message": message})
+
+        with destroying:  # not while its data is being destroyed
+            doc = store.get(code)
+            if doc is None:
+                raise refuse("NOT_FOUND", "no such company", 404)
+            if doc.get("status") != DELETED:
+                raise refuse("NOT_DELETED", "This company is not deleted.")
+            if doc.get("destroyed_at"):
+                raise refuse("DESTROYED", "This company's data is destroyed; it cannot be "
+                                          "restored.")  # fmt: skip
+            if doc.get("destroy_started"):
+                raise refuse("PARTLY_DESTROYED", "Destroying this company's data did not "
+                                                 "finish. Run Destroy data again.")  # fmt: skip
+            if doc.get("provisioned"):
+                if provision is None:
+                    raise refuse("NOT_SHARED", "This company's data is on a shared Captain.")
+                # Upgrades skip deleted companies, so bring its storage up to date first.
+                try:
+                    doc["admin_url"] = provision(code)
+                except Exception as e:  # noqa: BLE001 - shown to the platform admin, retryable
+                    why = f"Could not bring the company's storage up to date: {e}"
+                    raise refuse("RESTORE_FAILED", why, 502) from e
+            record(a, code, "restored")
+            doc["status"] = "suspended"
+            doc.pop("deleted_at", None)
+            doc.pop("deleted_by", None)
+            store.put(doc)
+            return company_view(doc)
+
     @app.post("/admin/v1/companies/{code}/destroy")
     def destroy_data(a: Actor, code: str, body: DeleteCompany) -> dict[str, Any]:
         require(a.roles, Permission.COMPANIES_WRITE)
@@ -449,9 +489,17 @@ def install_controlplane_routes(
                 raise refuse("NAME_MISMATCH", "Type the company's name exactly.", 400)
             # Recorded first: if the platform ledger is unavailable, nothing is destroyed.
             record(a, code, "started destroying the data of")
+            # Marked until we know the data is whole again: a partly destroyed company
+            # must never be restored.
+            earlier = doc.get("destroy_started")
+            doc["destroy_started"] = True
+            store.put(doc)
             try:
                 done = destroy(code)
             except Exception as e:  # noqa: BLE001 - shown to the platform admin, retryable
+                if isinstance(e, NothingRemoved) and not earlier:
+                    del doc["destroy_started"]
+                    store.put(doc)
                 record(a, code, "could not destroy the data of")
                 why = f"The data could not be destroyed: {e}"
                 raise refuse("DESTROY_FAILED", why, 502) from e
