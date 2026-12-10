@@ -1,0 +1,91 @@
+import { MantineProvider } from "@mantine/core";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { api } from "../api";
+import { CompaniesPage } from "./Companies";
+
+const company = {
+  code: "abc",
+  details: { company_name: "ABC Pvt Ltd", legal_name: "", domains: [], country: "", industry: "" },
+  status: "active",
+  region: "centralindia",
+  environment: "pilot",
+  org_admin_email: "admin@abc.example",
+  org_admin_name: "",
+  admin_url: "https://abc.stixis.test",
+  created_at: "2026-11-26T00:00:00Z",
+  bootstrapped_at: null,
+  last_summary: null,
+  last_checked: null,
+  last_error: null,
+  shared: true,
+  provisioned: true,
+};
+
+beforeAll(() => {
+  // What Mantine needs and jsdom lacks.
+  window.matchMedia = (query: string) =>
+    ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList;
+  window.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+async function openDelete(overrides: Partial<typeof company> = {}) {
+  let listed = [{ ...company, ...overrides }];
+  vi.spyOn(api, "get").mockImplementation(async () => listed as never);
+  const post = vi.spyOn(api, "post").mockImplementation(async () => {
+    listed = [];
+    return { status: "deleted" } as never;
+  });
+  render(
+    <MantineProvider>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <CompaniesPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    </MantineProvider>,
+  );
+  fireEvent.click(await screen.findByText("ABC Pvt Ltd"));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete company" }));
+  const input = await screen.findByLabelText("Type ABC Pvt Ltd to confirm");
+  // The drawer's button opened the dialog; the dialog's own button is the last one.
+  const confirm = () => screen.getAllByRole("button", { name: "Delete company", hidden: true }).at(-1) as HTMLButtonElement;
+  return { post, input, confirm };
+}
+
+describe("deleting a company", () => {
+  it("needs the company name typed, then deletes and drops it from the list", async () => {
+    const { post, input, confirm } = await openDelete();
+    expect(confirm().disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "abc pvt ltd" } });
+    expect(confirm().disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "ABC Pvt Ltd" } });
+    expect(confirm().disabled).toBe(false);
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(confirm());
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/companies/abc/delete", { confirm_name: "ABC Pvt Ltd" }));
+    expect(await screen.findByText("No companies yet")).toBeTruthy();
+  });
+
+  it("says the data is kept on a shared Captain", async () => {
+    await openDelete();
+    expect(screen.getByText(/data and evidence are kept, not destroyed/)).toBeTruthy();
+  });
+
+  it("says a dedicated install keeps running", async () => {
+    await openDelete({ shared: false });
+    expect(screen.getByText(/keeps running until it is removed/)).toBeTruthy();
+  });
+});

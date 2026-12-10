@@ -28,6 +28,7 @@ import {
   IconRefresh,
   IconRocket,
   IconSearch,
+  IconTrash,
 } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -141,6 +142,7 @@ export function CompaniesPage() {
   });
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<Company | null>(null);
   const [view, setView] = useState<View>("all");
   const [search, setSearch] = useUrlSearch();
   const refresh = () => qc.invalidateQueries({ queryKey: ["companies"] });
@@ -298,7 +300,19 @@ export function CompaniesPage() {
         company={q.data?.find((c) => c.code === open) ?? null}
         onClose={() => setOpen(null)}
         onChanged={refresh}
+        onDelete={setDeleting}
       />
+      {deleting && (
+        <DeleteCompany
+          company={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={async () => {
+            setDeleting(null);
+            setOpen(null);
+            await refresh();
+          }}
+        />
+      )}
     </>
   );
 }
@@ -443,16 +457,78 @@ function AddCompany({
   );
 }
 
+/** Removes a company from Captain. Nothing is destroyed; the name must be typed. */
+function DeleteCompany({
+  company: c,
+  onClose,
+  onDeleted,
+}: {
+  company: Company;
+  onClose: () => void;
+  onDeleted: () => Promise<void>;
+}) {
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const name = c.details.company_name.trim();
+  return (
+    <Modal opened onClose={onClose} title={`Delete ${name}`} centered>
+      <Stack>
+        <Text size="sm">
+          {c.shared
+            ? "The company is removed from this list and its Captain stops working: nobody there can sign in or use AI through it. Its data and evidence are kept, not destroyed."
+            : "The company is removed from this list only. Its own Captain is not touched and keeps running until it is removed where it is installed."}
+        </Text>
+        <Text size="sm">
+          You cannot undo this here, and the code <Code>{c.code}</Code> cannot be used again. To stop a company for a
+          while, set its status to Suspended instead.
+        </Text>
+        <TextInput
+          label={`Type ${name} to confirm`}
+          value={typed}
+          onChange={(e) => setTyped(e.currentTarget.value)}
+          data-autofocus
+        />
+        <Group justify="flex-end">
+          <Button variant="default" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            color="red"
+            loading={busy}
+            disabled={typed.trim() !== name}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await api.post(`/companies/${c.code}/delete`, { confirm_name: typed.trim() });
+                notifyOk("Company deleted");
+                await onDeleted();
+              } catch (e) {
+                notifyError(e);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Delete company
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
 function CompanyDrawer({
   code,
   company,
   onClose,
   onChanged,
+  onDelete,
 }: {
   code: string | null;
   company: Company | null;
   onClose: () => void;
   onChanged: () => Promise<void>;
+  onDelete: (c: Company) => void;
 }) {
   const [url, setUrl] = useState("");
   const [invite, setInvite] = useState<{
@@ -781,6 +857,16 @@ function CompanyDrawer({
                 })
               }
             />
+          </Box>
+          <Box pt="md" style={{ borderTop: `1px solid ${C.lineSoft}` }}>
+            <Button
+              color="red"
+              variant="light"
+              leftSection={<IconTrash size={16} />}
+              onClick={() => onDelete(c)}
+            >
+              Delete company
+            </Button>
           </Box>
         </Stack>
       )}

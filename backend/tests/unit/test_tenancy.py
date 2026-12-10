@@ -4,6 +4,7 @@ nothing, and one company cannot use up another's share of the gateway."""
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from fastapi import FastAPI
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 from captain.db.bus import channel_for
 from captain.db.lease import lease_name
 from captain.envfile import current_env
-from captain.tenancy import PLATFORM, TenantRouter
+from captain.tenancy import PLATFORM, Tenancy, TenantRouter
 
 
 class FakeTenancy:
@@ -90,3 +91,26 @@ def test_messages_and_ledger_locks_are_per_company() -> None:
     assert channel_for(base) == "captain_events"
     assert channel_for(abc) == "captain_events_t_abc" != channel_for(xyz)
     assert lease_name(abc) != lease_name(xyz) != lease_name(base)
+
+
+def test_a_deleted_or_suspended_company_is_not_served() -> None:
+    docs = [
+        {"code": c, "status": st, "provisioned": True}
+        for c, st in (("abc", "active"), ("sus", "suspended"), ("gone", "deleted"))
+    ]
+
+    class Companies:
+        def all(self) -> list[dict[str, Any]]:
+            return docs
+
+        def get(self, code: str) -> dict[str, Any] | None:
+            return next((d for d in docs if d["code"] == code), None)
+
+    t = Tenancy.__new__(Tenancy)  # routing only: no database
+    t.companies = Companies()  # type: ignore[assignment]
+    t.domain, t.platform_host = "stixis.test", "captain.stixis.test"
+    t._known, t._lock = {}, threading.Lock()
+    assert t.code_for_host("abc.stixis.test") == "abc"
+    assert t.code_for_host("gone.stixis.test") is None
+    assert t.code_for_host("sus.stixis.test") is None
+    assert t.all_codes() == [PLATFORM, "abc"] and t.deleted_codes() == {"gone"}

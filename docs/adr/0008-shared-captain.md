@@ -28,6 +28,9 @@ click, and one deployment to upgrade.
   service); fine for tens of companies, revisit (shared app, schema switch per request)
   beyond that.
 - A very large or regulated company can still get a dedicated install (ADR-007 path).
+- Deleting a company (Companies page) keeps its record, schema, keys and anchors: its
+  address stops being served, its worker stops, and its code cannot be reused. Nothing is
+  destroyed, and `migrate-all` no longer migrates its schema.
 
 ## Verified
 Live on PostgreSQL: two companies added through the Stixis console, each bootstrapped and

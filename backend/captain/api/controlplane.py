@@ -11,6 +11,12 @@ Stixis SSO and every change lands in Stixis's evidence ledger. Role `platform-ad
     GET  /admin/v1/companies/{code}/install-files  tfvars, backend file, Helm values, token
     POST /admin/v1/companies/{code}/bootstrap    push details + create the org admin invite
     POST /admin/v1/companies/{code}/refresh      fetch health and counts from the install
+    POST /admin/v1/companies/{code}/delete       remove the company (name typed to confirm)
+
+Delete destroys nothing: the record is kept with status "deleted", so it is not listed, a
+shared Captain stops serving its address, and its code can never be given to another
+company (which would otherwise open the old company's data). A dedicated install is not
+touched; it keeps running until whoever runs it removes it.
 
 Each company keeps its own isolated install; nothing of a company's evidence comes here.
 The platform token is stored encrypted (captain.core.secrets_store, CAPTAIN_SECRETS_KEY).
@@ -42,6 +48,7 @@ from captain.core.secrets_store import SecretsService
 from captain.envfile import current_env
 
 CODE = r"^[a-z][a-z0-9]{1,11}$"  # also the OpenTofu `client` code
+DELETED = "deleted"  # set by delete only, never through an update
 
 
 class CompanyDetails(BaseModel):
@@ -76,6 +83,11 @@ class CompanyUpdate(BaseModel):
     status: Literal["onboarding", "active", "suspended"] | None = None
     org_admin_email: str | None = Field(default=None, max_length=128)
     org_admin_name: str | None = Field(default=None, max_length=200)
+
+
+class DeleteCompany(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm_name: str = Field(max_length=200)  # the company's name, typed by the person
 
 
 class InstallBody(BaseModel):
@@ -221,9 +233,12 @@ def install_controlplane_routes(
 
     def load(code: str) -> dict[str, Any]:
         doc = store.get(code)
-        if doc is None:
+        if doc is None or doc.get("status") == DELETED:
             raise HTTPException(404, {"error": "NOT_FOUND", "message": "no such company"})
         return doc
+
+    def current() -> list[dict[str, Any]]:
+        return [d for d in store.all() if d.get("status") != DELETED]
 
     def call_install(doc: dict[str, Any], method: str, path: str, body: Any = None) -> Any:
         url = doc.get("admin_url")
@@ -264,7 +279,7 @@ def install_controlplane_routes(
         """The Stixis dashboard: built from the company list and each company's last health
         summary (counts only). No company's evidence is read."""
         require(a.roles, Permission.COMPANIES_WRITE)
-        docs = store.all()
+        docs = current()
         status = {k: 0 for k in ("onboarding", "active", "suspended")}
         health = {k: 0 for k in ("healthy", "problem", "not_installed", "not_checked")}
         pipeline = {"added": 0, "address_set": 0, "bootstrapped": 0, "healthy": 0}
@@ -319,14 +334,18 @@ def install_controlplane_routes(
     @app.get("/admin/v1/companies")
     def list_companies(a: Actor) -> list[dict[str, Any]]:
         require(a.roles, Permission.COMPANIES_WRITE)
-        return [company_view(d) for d in store.all()]
+        return [company_view(d) for d in current()]
 
     @app.post("/admin/v1/companies")
     def add_company(a: Actor, body: NewCompany) -> dict[str, Any]:
         require(a.roles, Permission.COMPANIES_WRITE)
         svc = need_secrets()
-        if store.get(body.code) is not None:
-            raise HTTPException(409, {"error": "EXISTS", "message": "that code is taken"})
+        taken = store.get(body.code)
+        if taken is not None:
+            why = "that code is taken"
+            if taken.get("status") == DELETED:
+                why = "that code belonged to a deleted company and cannot be used again"
+            raise HTTPException(409, {"error": "EXISTS", "message": why})
         token = pysecrets.token_urlsafe(32)
         stored = svc.put(f"platform-{body.code}", token, a.id)
         now = datetime.now(UTC).isoformat()
@@ -377,6 +396,18 @@ def install_controlplane_routes(
         record(a, code, f"updated (status {doc['status']})")
         store.put(doc)
         return company_view(doc)
+
+    @app.post("/admin/v1/companies/{code}/delete")
+    def delete_company(a: Actor, code: str, body: DeleteCompany) -> dict[str, str]:
+        require(a.roles, Permission.COMPANIES_WRITE)
+        doc = load(code)
+        if body.confirm_name.strip() != doc["details"]["company_name"].strip():
+            raise HTTPException(400, {"error": "NAME_MISMATCH",
+                                      "message": "Type the company's name exactly."})  # fmt: skip
+        record(a, code, "deleted")
+        doc.update(status=DELETED, deleted_at=datetime.now(UTC).isoformat(), deleted_by=a.id)
+        store.put(doc)
+        return {"status": DELETED}
 
     @app.put("/admin/v1/companies/{code}/install")
     def set_install(a: Actor, code: str, body: InstallBody) -> dict[str, Any]:

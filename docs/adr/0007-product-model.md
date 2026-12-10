@@ -27,6 +27,7 @@ Stixis offers Captain to many companies (for example "ABC Pvt Ltd"). Each compan
 - Isolation stays strong: a company's data, keys and evidence live only in its own install and Azure subscription.
 - Each new company still needs an infrastructure install; the control plane prepares and tracks it but does not run `tofu apply` from a web page.
 - Losing the control plane loses only the company list and health checks, never a company's data.
+- Deleting a company removes it from the control plane's list only; its install keeps running.
 
 ## Not built yet
 - Automatic platform-token rotation (today: replace it in both places by hand).

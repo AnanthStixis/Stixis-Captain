@@ -263,3 +263,48 @@ def test_plain_http_install_addresses_only_for_named_qa_hosts(
     assert cp.put("/admin/v1/companies/abc/install", json={"admin_url": url}).status_code == 200
     other = {"admin_url": "http://elsewhere:8100"}
     assert cp.put("/admin/v1/companies/abc/install", json=other).status_code == 400
+
+
+def test_delete_needs_the_typed_name_and_hides_the_company_without_destroying_it() -> None:
+    h, cp = stixis(None)
+    cp.post("/admin/v1/companies", json=NEW)
+    url = "/admin/v1/companies/abc/delete"
+    for wrong in ("", "abc", "abc pvt ltd"):
+        r = cp.post(url, json={"confirm_name": wrong})
+        assert r.status_code == 400 and r.json()["detail"]["error"] == "NAME_MISMATCH"
+    assert len(cp.get("/admin/v1/companies").json()) == 1
+
+    assert cp.post(url, json={"confirm_name": "ABC Pvt Ltd"}).json() == {"status": "deleted"}
+    assert cp.get("/admin/v1/companies").json() == []
+    assert cp.get("/admin/v1/companies/dashboard").json()["companies"] == 0
+    # Nothing can act on it any more.
+    assert cp.get("/admin/v1/companies/abc").status_code == 404
+    assert cp.put("/admin/v1/companies/abc", json={"status": "active"}).status_code == 404
+    assert cp.get("/admin/v1/companies/abc/install-files").status_code == 404
+    assert cp.post("/admin/v1/companies/abc/bootstrap").status_code == 404
+    assert cp.post(url, json={"confirm_name": "ABC Pvt Ltd"}).status_code == 404
+    # The code is never reused: a new company must not open the old one's data.
+    again = cp.post("/admin/v1/companies", json=NEW)
+    assert again.status_code == 409 and "deleted company" in again.text
+    store = h.built.infra.ledger_store
+    assert isinstance(store, InMemoryLedgerStore)
+    ledger = json.dumps([b for (_p, _t, b) in store.outbox.values()])
+    assert '"action": "deleted"' in ledger and "ops@stixis.example" in ledger
+
+
+def test_only_platform_admins_delete_companies() -> None:
+    h = CaptainCoreHarness()
+    app = FastAPI()
+    denied_handler(app)
+    secrets = SecretsService(InMemorySecretStore(), LocalKeyWrapper(bytes(range(32))))
+    store = InMemoryCompanyStore()
+    roles = {"now": frozenset({"platform-admin"})}
+    install_controlplane_routes(app, h.built, lambda: AdminActor("u", roles["now"]), store, secrets)
+    cp = TestClient(app)
+    cp.post("/admin/v1/companies", json=NEW)
+    for role in ("org-admin", "admin", "auditor"):
+        roles["now"] = frozenset({role})
+        r = cp.post("/admin/v1/companies/abc/delete", json={"confirm_name": "ABC Pvt Ltd"})
+        assert r.status_code == 403, role
+    doc = store.get("abc")
+    assert doc is not None and doc["status"] == "onboarding"

@@ -65,7 +65,7 @@ export function AuditPage() {
         title={stixis ? "Audit" : "Audit & reports"}
         description={
           stixis
-            ? "Who added, changed, bootstrapped or suspended which company, and who changed Stixis staff. Recorded in the tamper-evident evidence ledger."
+            ? "Who added, changed, bootstrapped, suspended or deleted which company, and who changed Stixis staff. Recorded in the tamper-evident evidence ledger."
             : "Verify the tamper-evident evidence ledger, export control-mapped evidence for auditors, and download reports."
         }
       />

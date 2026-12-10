@@ -36,6 +36,7 @@ from captain.envfile import DEFAULT_ENV_FILE, _overlay, current_env, tenant_env
 log = logging.getLogger("captain.tenancy")
 
 PLATFORM = "_platform"  # Stixis's own console (the control plane), in the public schema
+OFF = ("suspended", "deleted")  # company statuses that are not served
 CODE_RE = re.compile(r"^[a-z][a-z0-9]{1,11}$")  # the same rule as company codes
 
 ASGIApp = Callable[[dict[str, Any], Any, Any], Awaitable[None]]
@@ -93,7 +94,7 @@ class Tenancy:
             if hit and now - hit[0] < 10:
                 return hit[1]
         doc = self.companies.get(code)
-        ok = doc is not None and doc.get("status") != "suspended" and bool(doc.get("provisioned"))
+        ok = doc is not None and doc.get("status") not in OFF and bool(doc.get("provisioned"))
         with self._lock:
             self._known[code] = (now, ok)
         return ok
@@ -106,8 +107,11 @@ class Tenancy:
         return [PLATFORM] + sorted(
             d["code"]
             for d in self.companies.all()
-            if d.get("provisioned") and d.get("status") != "suspended"
+            if d.get("provisioned") and d.get("status") not in OFF
         )
+
+    def deleted_codes(self) -> set[str]:
+        return {d["code"] for d in self.companies.all() if d.get("status") == "deleted"}
 
     # ------------------------------------------------------------- settings
     def database_url(self, code: str) -> str:
@@ -321,6 +325,9 @@ def run_all_workers(build: Callable[[], Any], stop: threading.Event, every_s: fl
     t = Tenancy()
     running: dict[str, Any] = {}
     while not stop.is_set():
+        for code in t.deleted_codes() & running.keys():
+            running.pop(code).stop()
+            log.info("worker for %s stopped: company deleted", code)
         for code in t.all_codes():
             if code in running:
                 continue
