@@ -41,13 +41,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function openDelete(overrides: Partial<typeof company> = {}) {
-  let listed = [{ ...company, ...overrides }];
-  vi.spyOn(api, "get").mockImplementation(async () => listed as never);
-  const post = vi.spyOn(api, "post").mockImplementation(async () => {
-    listed = [];
-    return { status: "deleted" } as never;
-  });
+function renderPage() {
   render(
     <MantineProvider>
       <QueryClientProvider client={new QueryClient()}>
@@ -57,6 +51,16 @@ async function openDelete(overrides: Partial<typeof company> = {}) {
       </QueryClientProvider>
     </MantineProvider>,
   );
+}
+
+async function openDelete(overrides: Partial<typeof company> = {}) {
+  let listed = [{ ...company, ...overrides }];
+  vi.spyOn(api, "get").mockImplementation(async (path) => (path.includes("deleted") ? [] : listed) as never);
+  const post = vi.spyOn(api, "post").mockImplementation(async () => {
+    listed = [];
+    return { status: "deleted" } as never;
+  });
+  renderPage();
   fireEvent.click(await screen.findByText("ABC Pvt Ltd"));
   fireEvent.click(await screen.findByRole("button", { name: "Delete company" }));
   const input = await screen.findByLabelText("Type ABC Pvt Ltd to confirm");
@@ -87,5 +91,40 @@ describe("deleting a company", () => {
   it("says a dedicated install keeps running", async () => {
     await openDelete({ shared: false });
     expect(screen.getByText(/keeps running until it is removed/)).toBeTruthy();
+  });
+});
+
+describe("destroying a deleted company's data", () => {
+  const gone = { ...company, status: "deleted", deleted_at: "2026-12-01T00:00:00Z" };
+
+  function listDeleted(rows: object[]) {
+    vi.spyOn(api, "get").mockImplementation(async (path) => (path.includes("deleted") ? rows : []) as never);
+  }
+
+  it("needs the name typed again", async () => {
+    listDeleted([gone]);
+    const post = vi.spyOn(api, "post").mockResolvedValue({} as never);
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Destroy data" }));
+    const input = await screen.findByLabelText("Type ABC Pvt Ltd to confirm");
+    expect(screen.getByText("It cannot be undone.")).toBeTruthy();
+    const confirm = () =>
+      screen.getAllByRole("button", { name: "Destroy data", hidden: true }).at(-1) as HTMLButtonElement;
+    expect(confirm().disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "ABC Pvt Ltd" } });
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(confirm());
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/companies/abc/destroy", { confirm_name: "ABC Pvt Ltd" }));
+  });
+
+  it("offers nothing for a dedicated install or data already destroyed", async () => {
+    listDeleted([
+      { ...gone, shared: false },
+      { ...gone, code: "xyz", destroyed_at: "2026-12-02T00:00:00Z", archive: "xyz-1.zip" },
+    ]);
+    renderPage();
+    expect(await screen.findByText("Its data is in its own install")).toBeTruthy();
+    expect(screen.getByText("xyz-1.zip")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Destroy data" })).toBeNull();
   });
 });

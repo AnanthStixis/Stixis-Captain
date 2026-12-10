@@ -159,6 +159,17 @@ class Tenancy:
                 o["CAPTAIN_PLATFORM_TOKEN"] = self.secrets.reveal(doc["token_secret_id"])
         return o
 
+    # ----------------------------------------------------------------- the end
+    def destroy(self, code: str) -> dict[str, Any]:
+        """Archive a deleted company's evidence, then remove its data for good."""
+        from captain.tenant_destroy import destroy_company
+
+        doc = self.companies.get(code)
+        if not CODE_RE.match(code) or doc is None or doc.get("status") != "deleted":
+            raise ValueError("only a deleted company's data can be destroyed")
+        self.forget(code)
+        return destroy_company(self.engine, self.data, code)
+
     # ------------------------------------------------------------ new company
     def provision(self, code: str) -> str:
         """Create the company's schema and tables (idempotent). Returns its address."""

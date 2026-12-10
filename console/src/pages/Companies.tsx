@@ -31,7 +31,7 @@ import {
   IconTrash,
 } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { api, download } from "../api";
 import {
@@ -76,6 +76,9 @@ interface Company {
   last_error: string | null;
   shared?: boolean; // one shared Captain: storage is created on Add, no install files
   provisioned?: boolean;
+  deleted_at?: string;
+  destroyed_at?: string;
+  archive?: string; // evidence archive file kept on the server after destroy
 }
 
 const STATUS: Record<Company["status"], { label: string; tone: Tone }> = {
@@ -145,6 +148,11 @@ export function CompaniesPage() {
   const [deleting, setDeleting] = useState<Company | null>(null);
   const [view, setView] = useState<View>("all");
   const [search, setSearch] = useUrlSearch();
+  const removed = useQuery({
+    queryKey: ["companies", "deleted"],
+    queryFn: () => api.get<Company[]>("/companies?deleted=true"),
+  });
+  const [destroying, setDestroying] = useState<Company | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: ["companies"] });
   const all = q.data ?? [];
   const rows = all.filter(
@@ -285,6 +293,17 @@ export function CompaniesPage() {
         </QueryState>
         </Box>
       </Section>
+      {!!removed.data?.length && <DeletedCompanies rows={removed.data} onDestroy={setDestroying} />}
+      {destroying && (
+        <DestroyData
+          company={destroying}
+          onClose={() => setDestroying(null)}
+          onDestroyed={async () => {
+            setDestroying(null);
+            await refresh();
+          }}
+        />
+      )}
       {adding && (
         <AddCompany
           onClose={() => setAdding(false)}
@@ -457,31 +476,75 @@ function AddCompany({
   );
 }
 
-/** Removes a company from Captain. Nothing is destroyed; the name must be typed. */
-function DeleteCompany({
-  company: c,
+function DeletedCompanies({ rows, onDestroy }: { rows: Company[]; onDestroy: (c: Company) => void }) {
+  return (
+    <Box mt="lg">
+      <Section
+        flush
+        title="Deleted companies"
+        description="Their codes cannot be used again. Data is kept until you destroy it."
+      >
+        <ScrollArea>
+          <Table miw={620}>
+            <Table.Tbody>
+              {rows.map((c) => (
+                <Table.Tr key={c.code}>
+                  <Table.Td maw={320}>
+                    <Text size="sm" fw={500} c={C.heading} truncate>
+                      {c.details.company_name}
+                    </Text>
+                    <Text fz={12} c="dimmed">
+                      {c.code}
+                      {c.deleted_at ? ` · deleted ${ago(c.deleted_at)}` : ""}
+                    </Text>
+                  </Table.Td>
+                  <Table.Td ta="right">
+                    {c.destroyed_at ? (
+                      <Text size="sm" c="dimmed">
+                        Data destroyed {ago(c.destroyed_at)} · evidence archive <Code>{c.archive}</Code>
+                      </Text>
+                    ) : c.shared ? (
+                      <Button size="xs" color="red" variant="subtle" onClick={() => onDestroy(c)}>
+                        Destroy data
+                      </Button>
+                    ) : (
+                      <Text size="sm" c="dimmed">
+                        Its data is in its own install
+                      </Text>
+                    )}
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        </ScrollArea>
+      </Section>
+    </Box>
+  );
+}
+
+/** A red action that is enabled only once the company's name has been typed. */
+function ConfirmByName({
+  title,
+  name,
+  action,
+  children,
   onClose,
-  onDeleted,
+  onConfirm,
 }: {
-  company: Company;
+  title: string;
+  name: string;
+  action: string;
+  children: ReactNode;
   onClose: () => void;
-  onDeleted: () => Promise<void>;
+  onConfirm: () => Promise<void>;
 }) {
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
-  const name = c.details.company_name.trim();
   return (
-    <Modal opened onClose={onClose} title={`Delete ${name}`} centered>
+    <Modal opened onClose={onClose} title={title} centered>
       <Stack>
-        <Text size="sm">
-          {c.shared
-            ? "The company is removed from this list and its Captain stops working: nobody there can sign in or use AI through it. Its data and evidence are kept, not destroyed."
-            : "The company is removed from this list only. Its own Captain is not touched and keeps running until it is removed where it is installed."}
-        </Text>
-        <Text size="sm">
-          You cannot undo this here, and the code <Code>{c.code}</Code> cannot be used again. To stop a company for a
-          while, set its status to Suspended instead.
-        </Text>
+        {children}
         <TextInput
           label={`Type ${name} to confirm`}
           value={typed}
@@ -499,9 +562,7 @@ function DeleteCompany({
             onClick={async () => {
               setBusy(true);
               try {
-                await api.post(`/companies/${c.code}/delete`, { confirm_name: typed.trim() });
-                notifyOk("Company deleted");
-                await onDeleted();
+                await onConfirm();
               } catch (e) {
                 notifyError(e);
               } finally {
@@ -509,11 +570,82 @@ function DeleteCompany({
               }
             }}
           >
-            Delete company
+            {action}
           </Button>
         </Group>
       </Stack>
     </Modal>
+  );
+}
+
+/** Removes a company from Captain. Nothing is destroyed. */
+function DeleteCompany({
+  company: c,
+  onClose,
+  onDeleted,
+}: {
+  company: Company;
+  onClose: () => void;
+  onDeleted: () => Promise<void>;
+}) {
+  const name = c.details.company_name.trim();
+  return (
+    <ConfirmByName
+      title={`Delete ${name}`}
+      name={name}
+      action="Delete company"
+      onClose={onClose}
+      onConfirm={async () => {
+        await api.post(`/companies/${c.code}/delete`, { confirm_name: name });
+        notifyOk("Company deleted");
+        await onDeleted();
+      }}
+    >
+      <Text size="sm">
+        {c.shared
+          ? "The company is removed from this list and its Captain stops working: nobody there can sign in or use AI through it. Its data and evidence are kept, not destroyed."
+          : "The company is removed from this list only. Its own Captain is not touched and keeps running until it is removed where it is installed."}
+      </Text>
+      <Text size="sm">
+        You cannot undo this here, and the code <Code>{c.code}</Code> cannot be used again. To stop a company for a
+        while, set its status to Suspended instead.
+      </Text>
+    </ConfirmByName>
+  );
+}
+
+/** The second step, for a deleted company on a shared Captain. Irreversible. */
+function DestroyData({
+  company: c,
+  onClose,
+  onDestroyed,
+}: {
+  company: Company;
+  onClose: () => void;
+  onDestroyed: () => Promise<void>;
+}) {
+  const name = c.details.company_name.trim();
+  return (
+    <ConfirmByName
+      title={`Destroy data of ${name}`}
+      name={name}
+      action="Destroy data"
+      onClose={onClose}
+      onConfirm={async () => {
+        await api.post(`/companies/${c.code}/destroy`, { confirm_name: name });
+        notifyOk("Company data destroyed");
+        await onDestroyed();
+      }}
+    >
+      <Text size="sm">
+        This permanently removes the company's users, keys, settings, evidence ledger and signing key.{" "}
+        <b>It cannot be undone.</b>
+      </Text>
+      <Text size="sm">
+        An archive of the evidence ledger and its public key is saved on the server first. Database backups made earlier
+        still hold the company's data until they expire.
+      </Text>
+    </ConfirmByName>
   );
 }
 

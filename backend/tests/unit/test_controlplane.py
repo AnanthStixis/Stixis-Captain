@@ -308,3 +308,102 @@ def test_only_platform_admins_delete_companies() -> None:
         assert r.status_code == 403, role
     doc = store.get("abc")
     assert doc is not None and doc["status"] == "onboarding"
+
+
+def shared(
+    destroy: Any,
+) -> tuple[CaptainCoreHarness, InMemoryCompanyStore, dict[str, Any], TestClient]:
+    """A shared Captain's console, with storage faked."""
+    h = CaptainCoreHarness()
+    app = FastAPI()
+    denied_handler(app)
+    secrets = SecretsService(InMemorySecretStore(), LocalKeyWrapper(bytes(range(32))))
+    store = InMemoryCompanyStore()
+    roles = {"now": frozenset({"platform-admin"})}
+    install_controlplane_routes(
+        app, h.built, lambda: AdminActor("ops", roles["now"]), store, secrets,
+        provision=lambda code: f"https://{code}.stixis.test", destroy=destroy,
+    )  # fmt: skip
+    return h, store, roles, TestClient(app)
+
+
+def long_ago(store: InMemoryCompanyStore) -> None:
+    doc = store.get("abc")
+    assert doc is not None
+    store.put({**doc, "deleted_at": "2026-01-01T00:00:00+00:00"})
+
+
+def test_destroy_is_a_second_step_on_a_deleted_company() -> None:
+    done: list[str] = []
+
+    def destroy(code: str) -> dict[str, Any]:
+        done.append(code)
+        return {"archive": "abc-1.zip", "archive_sha256": "0" * 64, "evidence_records": 7}
+
+    h, store, roles, cp = shared(destroy)
+    cp.post("/admin/v1/companies", json=NEW)
+    url, name = "/admin/v1/companies/abc/destroy", {"confirm_name": "ABC Pvt Ltd"}
+
+    assert cp.post(url, json=name).json()["detail"]["error"] == "NOT_DELETED"
+    cp.post("/admin/v1/companies/abc/delete", json=name)
+    assert cp.post(url, json=name).json()["detail"]["error"] == "TOO_SOON"
+    long_ago(store)
+
+    roles["now"] = frozenset({"org-admin"})
+    assert cp.post(url, json=name).status_code == 403
+    assert cp.get("/admin/v1/companies?deleted=true").status_code == 403
+    roles["now"] = frozenset({"platform-admin"})
+    assert cp.post(url, json={"confirm_name": "abc"}).status_code == 400
+    assert done == []
+
+    r = cp.post(url, json=name)
+    assert r.status_code == 200, r.text
+    assert done == ["abc"] and r.json()["archive"] == "abc-1.zip"
+    left = store.get("abc")
+    assert left is not None and "org_admin_email" not in left and "token_secret_id" not in left
+    assert [c["code"] for c in cp.get("/admin/v1/companies?deleted=true").json()] == ["abc"]
+    assert cp.post(url, json=name).json()["detail"]["error"] == "DESTROYED"
+    assert cp.post("/admin/v1/companies", json=NEW).status_code == 409  # code stays taken
+    ledger = json.dumps([b for (_p, _t, b) in h.built.infra.ledger_store.outbox.values()])  # type: ignore[attr-defined]
+    assert "destroyed the data of" in ledger and "abc-1.zip" in ledger
+
+
+def test_a_failed_destroy_can_be_retried() -> None:
+    def broken(code: str) -> dict[str, Any]:
+        raise OSError("disk full")
+
+    _h, store, _roles, cp = shared(broken)
+    cp.post("/admin/v1/companies", json=NEW)
+    cp.post("/admin/v1/companies/abc/delete", json={"confirm_name": "ABC Pvt Ltd"})
+    long_ago(store)
+    r = cp.post("/admin/v1/companies/abc/destroy", json={"confirm_name": "ABC Pvt Ltd"})
+    assert r.status_code == 502 and "disk full" in r.text
+    after = store.get("abc")
+    assert after is not None and not after.get("destroyed_at") and after["token_secret_id"]
+
+
+def test_a_dedicated_installs_data_cannot_be_destroyed_from_here() -> None:
+    _, cp = stixis(None)
+    cp.post("/admin/v1/companies", json=NEW)
+    cp.post("/admin/v1/companies/abc/delete", json={"confirm_name": "ABC Pvt Ltd"})
+    r = cp.post("/admin/v1/companies/abc/destroy", json={"confirm_name": "ABC Pvt Ltd"})
+    assert r.status_code == 409 and r.json()["detail"]["error"] == "NOT_SHARED"
+
+
+def test_a_shared_captain_wires_destroy_from_its_tenancy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server passes only `provision`; destroy comes from the running shared Captain."""
+    done: list[str] = []
+
+    class Running:
+        def destroy(self, code: str) -> dict[str, Any]:
+            done.append(code)
+            return {"archive": "abc-1.zip", "archive_sha256": "0" * 64, "evidence_records": 0}
+
+    monkeypatch.setattr("captain.tenancy._ACTIVE", {"tenancy": Running()})
+    _h, store, _roles, cp = shared(None)
+    cp.post("/admin/v1/companies", json=NEW)
+    cp.post("/admin/v1/companies/abc/delete", json={"confirm_name": "ABC Pvt Ltd"})
+    long_ago(store)
+    r = cp.post("/admin/v1/companies/abc/destroy", json={"confirm_name": "ABC Pvt Ltd"})
+    assert r.status_code == 200, r.text
+    assert done == ["abc"]
