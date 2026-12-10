@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -269,3 +269,47 @@ def test_settings_require_budget_by_default(tmp_path) -> None:  # type: ignore[n
     }
     assert load_settings(base).require_budget is True
     assert load_settings({**base, "CAPTAIN_REQUIRE_BUDGET": "0"}).require_budget is False
+
+
+def _forecasting(day: int, limit: int = 1_000) -> tuple[BudgetService, list[object]]:
+    cat = InMemoryBudgetCatalog()
+    cat.add(BudgetDefinition("team:t1", Period.MONTHLY, limit))
+    seen: list[object] = []
+    svc = BudgetService(
+        cat, InMemoryBudgetStore(), lambda a: None, lambda o: None,
+        on_forecast=seen.append, clock=lambda: datetime(2026, 4, day, tzinfo=UTC),
+    )  # fmt: skip
+    return svc, seen
+
+
+def _spend(svc: BudgetService, amount: int) -> None:
+    svc.settle(svc.reserve(uuid4(), ("team:t1",), amount), amount)
+
+
+def test_forecast_alerts_once_when_pace_will_exhaust_budget() -> None:
+    svc, seen = _forecasting(day=7)  # 6 of 30 days gone
+    _spend(svc, 300)
+    _spend(svc, 100)
+    assert [(f.spent, f.projected) for f in seen] == [(300, 1500)]
+
+
+@pytest.mark.parametrize(
+    ("day", "amount"),
+    [
+        (2, 400),  # too early in the month
+        (7, 200),  # too little spent
+        (16, 400),  # on course to finish under the limit
+        (7, 850),  # the 80% alert already says it
+    ],
+)
+def test_forecast_stays_quiet(day: int, amount: int) -> None:
+    svc, seen = _forecasting(day)
+    _spend(svc, amount)
+    assert seen == []
+
+
+def test_period_elapsed_share() -> None:
+    daily = BudgetDefinition("a:b", Period.DAILY, 1)
+    monthly = BudgetDefinition("a:b", Period.MONTHLY, 1)
+    assert daily.elapsed(datetime(2026, 12, 31, 12, tzinfo=UTC)) == 0.5
+    assert monthly.elapsed(datetime(2026, 12, 16, 12, tzinfo=UTC)) == 0.5

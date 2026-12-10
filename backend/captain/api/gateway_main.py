@@ -15,6 +15,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from sqlalchemy import create_engine
 
+from captain.api.observability import instrument
 from captain.api.state import PgStateStore
 from captain.config import build_from_env, build_secrets
 from captain.envfile import current_env
@@ -42,7 +43,7 @@ def create_gateway_app_from_env() -> FastAPI:
     # recorded as a short hash, never by name.
     actor_map = env.get("CAPTAIN_DESKTOP_ACTOR_MAP")
     actors = json.loads(Path(actor_map).read_text(encoding="utf-8")) if actor_map else None
-    return create_gateway_app(
+    app = create_gateway_app(
         built.core,
         # Real environment wins over backend/.env (development convenience only).
         OpenAICompatibleClient(secret_resolver(env, build_secrets(settings, engine))),
@@ -50,6 +51,7 @@ def create_gateway_app_from_env() -> FastAPI:
         captain_hosts=hosts,
         desktop_actors=actors,
     )
+    return instrument(app, "gateway", env)
 
 
 def secret_resolver(env: dict[str, str], secrets: object | None) -> SecretResolver:

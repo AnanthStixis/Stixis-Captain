@@ -89,6 +89,7 @@ from captain.core.reporting.monthly import (
     report_sheets,
     to_xlsx,
 )
+from captain.core.reporting.vendor_risk import FIELDS, vendor_rows
 from captain.core.secrets_store import SecretsService
 from captain.core.usage.pricing import ModelPrice
 from captain.core.usage.reports import chargeback, settled_costs, to_csv
@@ -724,6 +725,24 @@ def create_admin_app(
         fields = ["key", "calls", "refused", "tokens_in", "tokens_out", "cost_micros",
                   "estimated_cost_micros", "share_pct"]  # fmt: skip
         return _csv(f"captain-usage-by-{by}.csv", data["items"], fields)
+
+    # ------------------------------------------------------------- vendor risk
+    @app.get("/admin/v1/vendor-risk")
+    def vendor_risk(a: Actor, days: int = Query(90, ge=1, le=366)) -> dict[str, Any]:
+        """Governed usage by vendor and model, for the client's vendor risk register.
+        Reads the whole period, so it is meant for a scheduled feed, not a live page."""
+        can(a, Permission.USAGE_READ)
+        since, until = _period(days)
+        rows = vendor_rows(
+            queries.events(since, until),
+            queries.registry("provider"),
+            queries.registry("model"),
+        )
+        return {"period_days": days, "items": rows}
+
+    @app.get("/admin/v1/vendor-risk.csv", response_model=None)
+    def vendor_risk_csv(a: Actor, days: int = Query(90, ge=1, le=366)) -> Response:
+        return _csv("captain-vendor-risk.csv", vendor_risk(a, days)["items"], FIELDS)
 
     @app.get("/admin/v1/events.csv", response_model=None)
     def events_csv(

@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from captain.api.limits import BodyLimitMiddleware
+from captain.api.observability import instrument
 from captain.api.state import InMemoryStateStore, StateStore
 from captain.core.decision_api import (
     ApprovalError,
@@ -310,4 +311,5 @@ def create_app_from_env() -> FastAPI:
         pool_size=int(current_env().get("CAPTAIN_DB_POOL_SIZE", "10")),
         pool_pre_ping=True,
     )
-    return create_app(built.core, PgStateStore(engine))
+    app = create_app(built.core, PgStateStore(engine))
+    return instrument(app, "core", current_env())

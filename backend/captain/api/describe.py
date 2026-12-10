@@ -696,6 +696,11 @@ ALERTS: dict[str, tuple[str, str]] = {
         "Check who is spending on Usage by..., then raise the budget on Budgets or ask the "
         "team to slow down. At 100% calls are refused.",
     ),
+    "budget.forecast": (
+        "Budget on course to run out",
+        "At the pace so far this budget will be used up before the period ends. Check who "
+        "is spending on Usage by..., and plan a budget change or ask the team to slow down.",
+    ),
     "budget.override": (
         "Budget increased by hand",
         "Someone gave extra budget. Check the reason is expected.",

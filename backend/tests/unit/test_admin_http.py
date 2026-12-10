@@ -781,3 +781,13 @@ def test_readiness_ticks_each_setup_step_from_the_live_configuration(env: Any) -
     assert d["model"] and not d["price"]
     c.put("/admin/v1/prices/m1", headers=H(), json={"input_usd_per_m": 1, "output_usd_per_m": 2})
     assert done()["price"]
+
+
+def test_vendor_risk_feed_groups_by_vendor_and_model(env: Any) -> None:
+    h, c = env
+    activity(h)
+    (row,) = c.get("/admin/v1/vendor-risk?days=7", headers=H()).json()["items"]
+    assert row["calls"] == 1 and row["cost_micros"] == 120 and row["average_latency_ms"] == 40
+    assert (row["input_tokens"], row["output_tokens"], row["output_blocks"]) == (5, 5, 0)
+    csv = c.get("/admin/v1/vendor-risk.csv?days=7", headers=H())
+    assert csv.text.startswith("provider,provider_kind,region,model")
