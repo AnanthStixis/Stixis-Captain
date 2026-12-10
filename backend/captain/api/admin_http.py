@@ -245,6 +245,7 @@ def _join_costs(items: list[dict[str, Any]], usage: list[Any]) -> None:
         cost = u.body.get("usage") or {}
         i["charge"] = "charged" if u.event_type == "usage.settled" else "not_charged"
         i["cost_micros"] = cost.get("cost")
+        i["provider"] = cost.get("provider")
         i["usage_source"] = cost.get("source")
         i["input_tokens"] = (cost.get("usage") or {}).get("input_tokens")
         i["output_tokens"] = (cost.get("usage") or {}).get("output_tokens")
@@ -424,6 +425,7 @@ def create_admin_app(
         core, built.register, built.infra.budget_catalog,  # type: ignore[arg-type]
         built.alert_service.raise_alert,
     )  # fmt: skip
+
     def key_json(k: Any) -> dict[str, Any]:
         """A key as the console shows it. `channel` is what the key was registered for;
         `content_checks` is what happens to its content now (the release gate and the
@@ -645,7 +647,9 @@ def create_admin_app(
     @app.get("/admin/v1/usage/breakdown")
     def usage_breakdown(
         a: Actor,
-        by: str = Query("principal", pattern="^(principal|project|app|cost_centre|team|model)$"),
+        by: str = Query(
+            "principal", pattern="^(principal|project|app|cost_centre|team|model|provider)$"
+        ),
         days: int = Query(30, ge=1, le=366),
     ) -> dict[str, Any]:
         """Governed usage grouped by person, project, application, cost centre, team or model.
@@ -747,7 +751,9 @@ def create_admin_app(
     @app.get("/admin/v1/usage/breakdown.csv", response_model=None)
     def usage_breakdown_csv(
         a: Actor,
-        by: str = Query("principal", pattern="^(principal|project|app|cost_centre|team|model)$"),
+        by: str = Query(
+            "principal", pattern="^(principal|project|app|cost_centre|team|model|provider)$"
+        ),
         days: int = Query(30, ge=1, le=366),
     ) -> Response:
         data = usage_breakdown(a, by, days)
@@ -767,10 +773,11 @@ def create_admin_app(
         data = events(a, days, kind, decision, principal_id, register_id, 1000, 0)
         fields = ["recorded_at", "who", "headline", "outcome", "why", "category",
                   "event_type", "channel", "coverage", "principal_id",
-                  "register_id", "decision", "reason_code", "policy_version", "model", "tool",
-                  "risk_level", "inspection", "cost_micros", "input_tokens", "output_tokens",
-                  "request_id", "trace_id", "usage_source", "cost_basis", "cached_input_tokens",
-                  "cache_write_tokens", "reasoning_tokens", "usage_outcome"]  # fmt: skip
+                  "register_id", "decision", "reason_code", "policy_version", "model", "provider",
+                  "tool", "risk_level", "inspection", "cost_micros", "input_tokens",
+                  "output_tokens", "request_id", "trace_id", "usage_source", "cost_basis",
+                  "cached_input_tokens", "cache_write_tokens", "reasoning_tokens",
+                  "usage_outcome"]  # fmt: skip
         return _csv("captain-events.csv", data["items"], fields)
 
     # --------------------------------------------------------------- coverage

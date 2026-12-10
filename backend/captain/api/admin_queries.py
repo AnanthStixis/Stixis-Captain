@@ -127,6 +127,7 @@ def _raw_view(e: LedgerEntry) -> dict[str, Any]:
         "risk_score": (b.get("details") or {}).get("risk_score"),
         "inspection": (b.get("details") or {}).get("content_inspection"),
         "cost_micros": usage.get("cost"),
+        "provider": usage.get("provider"),
         "usage_source": usage.get("source"),
         "input_tokens": (usage.get("usage") or {}).get("input_tokens"),
         "output_tokens": (usage.get("usage") or {}).get("output_tokens"),
@@ -295,10 +296,7 @@ def usage_from_entries(entries: list[LedgerEntry], by: str) -> list[UsageRow]:
             continue
         if e.event_type != "usage.settled":
             continue
-        scopes = str((b.get("details") or {}).get("scopes") or "")
-        keys = [x.split(":", 1)[1] for x in scopes.split(",") if x.startswith(f"{by}:")]
-        if by == "model" and not keys and b.get("model"):
-            keys = [str(b["model"])]
+        keys = _keys_of(b, by)
         if not keys:
             continue
         u = b.get("usage") or {}
@@ -318,6 +316,9 @@ def _keys_of(b: dict[str, Any], by: str) -> list[str]:
     keys = [x.split(":", 1)[1] for x in scopes.split(",") if x.startswith(f"{by}:")]
     if by == "model" and not keys and b.get("model"):
         keys = [str(b["model"])]
+    if by == "provider":  # not a budget scope: it is recorded on the usage record itself
+        provider = (b.get("usage") or {}).get("provider")
+        keys = [str(provider)] if provider else []
     return keys
 
 
@@ -718,7 +719,7 @@ class PgAdminQueries:
         from captain.db import schema as s
 
         L = s.evidence_ledger  # noqa: N806
-        if by not in {"principal", "project", "app", "cost_centre", "team", "model"}:
+        if by not in {"principal", "project", "app", "cost_centre", "team", "model", "provider"}:
             raise ValueError(f"unknown dimension: {by}")
         prefix = f"{by}:"
         sql = text(
@@ -731,7 +732,8 @@ class PgAdminQueries:
                           from unnest(string_to_array(body->'details'->>'scopes', ','))
                                with ordinality t(x, o)
                          where x like :pat order by o limit 1),
-                       case when :by = 'model' then body->>'model' end) as k,
+                       case when :by = 'model' then body->>'model'
+                            when :by = 'provider' then body->'usage'->>'provider' end) as k,
                      coalesce(nullif(body->'usage'->>'cost',''),'0')::bigint as cost,
                      coalesce(nullif(body->'usage'->'usage'->>'input_tokens',''),'0')::bigint
                        as tin,
@@ -778,7 +780,7 @@ class PgAdminQueries:
     ) -> dict[str, int]:
         from sqlalchemy import text
 
-        if by not in {"principal", "project", "app", "cost_centre", "team", "model"}:
+        if by not in {"principal", "project", "app", "cost_centre", "team", "model", "provider"}:
             raise ValueError(f"unknown dimension: {by}")
         prefix = f"{by}:"
         # A count is estimated when its own provenance says so; a record written before
@@ -795,7 +797,8 @@ class PgAdminQueries:
                           from unnest(string_to_array(body->'details'->>'scopes', ','))
                                with ordinality t(x, o)
                          where x like :pat order by o limit 1),
-                       case when :by = 'model' then body->>'model' end) as k,
+                       case when :by = 'model' then body->>'model'
+                            when :by = 'provider' then body->'usage'->>'provider' end) as k,
                      coalesce(nullif(body->'usage'->'usage'->>'input_tokens',''),'0')::bigint
                        as tin,
                      coalesce(nullif(body->'usage'->'usage'->>'output_tokens',''),'0')::bigint

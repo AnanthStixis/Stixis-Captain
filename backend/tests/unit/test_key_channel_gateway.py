@@ -391,6 +391,7 @@ def test_identical_usage_gives_identical_accounting_for_bound_and_normal_keys(
     assert _no_latency(u0) == _no_latency(u1)  # tokens, source, cost, price version, provider
     assert u0["usage"]["input_tokens"] == USAGE["prompt_tokens"]
     assert u0["usage"]["output_tokens"] == USAGE["completion_tokens"]
+    assert u0["provider"] and u0["provider"] == u1["provider"]  # the serving provider is recorded
     assert u0["source"] == "PROVIDER_REPORTED" and u0["cost"] == spent[0]
     assert (s0.body["principal_id"], s0.body["register_id"], s0.body["model"]) == (
         s1.body["principal_id"], s1.body["register_id"], s1.body["model"],
@@ -405,7 +406,7 @@ def test_identical_usage_gives_identical_accounting_for_bound_and_normal_keys(
     assert [(x[8], x[9], x[10], x[11]) for x in settled_rows] == [
         (2, 2 * u0["cost"], 2 * u0["usage"]["input_tokens"], 2 * u0["usage"]["output_tokens"])
     ]
-    for dim in ("principal", "cost_centre", "model", "team", "app"):
+    for dim in ("principal", "cost_centre", "model", "team", "app", "provider"):
         by = usage_from_entries(rows, dim)
         assert len(by) == 1 and by[0][1:5] == (
             2, 2 * u0["usage"]["input_tokens"], 2 * u0["usage"]["output_tokens"], 2 * u0["cost"]
@@ -485,6 +486,7 @@ def test_admin_api_issues_a_bound_key_only_with_gate_and_approval() -> None:
     plain = c.post("/admin/v1/keys", headers=hdr, json={**body, "channel": None})
     assert plain.json()["key"]["channel"] is None
     assert plain.json()["key"]["content_checks"] == "normal"
+
     # Registered is not the same as unchecked: the key list says what happens to content now.
     def listing() -> dict[str, str]:
         rows = c.get("/admin/v1/keys", headers=hdr).json()

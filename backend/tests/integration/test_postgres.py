@@ -709,7 +709,7 @@ def test_overview_and_usage_aggregates_equal_the_in_python_versions(pg: Engine) 
     t50, t95 = q.latency_percentiles(None, None, "time_to_first_token_ms")
     assert ttft and t50 == pytest.approx(percentile(ttft, 0.5))
     assert t95 == pytest.approx(percentile(ttft, 0.95))
-    for by in ("principal", "project", "app", "cost_centre", "team", "model"):
+    for by in ("principal", "project", "app", "cost_centre", "team", "model", "provider"):
         got = sorted(q.usage_by(by, None, None), key=repr)
         assert got == sorted(usage_from_entries(entries, by), key=repr), by
         assert q.estimated_tokens_by(by, None, None) == estimated_tokens_from_entries(
