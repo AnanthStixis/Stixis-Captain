@@ -4,6 +4,7 @@ import io
 import json
 import time
 import zipfile
+from datetime import UTC, datetime
 from typing import Any
 
 import jwt
@@ -97,6 +98,11 @@ def activity(h: CaptainCoreHarness) -> None:
     )
     h.core.decide(model_call(ctx, model="forbidden"))
     h.core.m.ledger.write_pending()
+    # Views cover "since <= recorded < now". On a coarse clock (Windows) the next request
+    # can get the same "now" as the last entry and miss it, so let the clock move on.
+    written = datetime.now(UTC)
+    while datetime.now(UTC) <= written:
+        time.sleep(0.001)
 
 
 def test_authentication_required(env: Any) -> None:
