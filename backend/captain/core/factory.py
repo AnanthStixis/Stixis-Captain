@@ -23,6 +23,7 @@ from captain.core.approvals.service import ApprovalService, ApprovalStore, InMem
 from captain.core.budget.service import (
     BudgetAlert,
     BudgetCatalog,
+    BudgetForecast,
     BudgetOverride,
     BudgetService,
     InMemoryBudgetCatalog,
@@ -69,6 +70,7 @@ class Alerts:
 
     budget: list[BudgetAlert] = field(default_factory=list)
     overrides: list[BudgetOverride] = field(default_factory=list)
+    forecasts: list[BudgetForecast] = field(default_factory=list)
     register_downgrades: list[tuple[RegisterEntry, RegisterEntry]] = field(default_factory=list)
 
 
@@ -172,6 +174,15 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
             {"scope": a.scope, "bucket": a.bucket, "spent": a.spent, "limit": a.limit},
         ))  # fmt: skip
 
+    def on_forecast(f: BudgetForecast) -> None:
+        alerts.forecasts.append(f)
+        svc.raise_alert(Alert(
+            "budget.forecast", Severity.WARNING,
+            f"Budget {f.scope} is on course to run out",
+            {"scope": f.scope, "bucket": f.bucket, "spent": f.spent, "limit": f.limit,
+             "projected": f.projected},
+        ))  # fmt: skip
+
     def on_override(o: BudgetOverride) -> None:
         alerts.overrides.append(o)
         svc.raise_alert(Alert(
@@ -203,6 +214,7 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
             on_budget,
             on_override,
             require_budget=infra.require_budget,
+            on_forecast=on_forecast,
         ),
         approvals=ApprovalService(
             infra.approval_store, infra.approvers, on_ticket, ttl=timedelta(seconds=approval_ttl_s)

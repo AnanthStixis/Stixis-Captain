@@ -337,3 +337,12 @@ Stixis runs one control plane; each company keeps its own isolated Captain. Deci
 - **Plain language everywhere:** Activity, Audit and Alerts read as sentences ("ravi@abc.com's request to claude-sonnet was blocked. The spending limit has been reached."), with raw codes under "Technical details".
 - Settings: `CAPTAIN_PLATFORM_TOKEN` (install side), `CAPTAIN_PUBLIC_GATEWAY_URL` / `_MCP_URL` / `_CORE_URL` / `_CONSOLE_URL` (addresses used in downloads and guides), `CAPTAIN_ARTIFACTS_DIR` / `CAPTAIN_GUIDES_DIR` (built by `backend/scripts/build_artifacts.ps1`).
 
+
+## Metrics, traces, Teams, output schema and vendor risk
+- **Prometheus:** set `CAPTAIN_METRICS_TOKEN` (16+ characters) and scrape `GET /metrics` on any service with `Authorization: Bearer <token>`: requests by route and status, durations, and decisions. Counters are per process.
+- **OpenTelemetry:** set `CAPTAIN_OTLP_URL` (collector address without `/v1/traces`) for one span per request, continuing the caller's `traceparent`. No content, keys or people in either.
+- **Teams:** set `CAPTAIN_TEAMS_WEBHOOK_URL` (a Teams "Workflows" webhook) and optionally `CAPTAIN_TEAMS_MIN_SEVERITY` (default `WARNING`). Set it for the worker and every service that raises alerts.
+- **Output schema:** a `/v1/chat/completions` request with `response_format.type = "json_schema"` has the answer checked; a mismatch is withheld with `OUTPUT_BLOCKED` (the call is still charged). A stream reports the mismatch at its end. References outside the schema are refused; `pattern` is not applied.
+- **Vendor risk:** `GET /admin/v1/vendor-risk?days=90` (and `/vendor-risk.csv`) lists governed calls, tokens, cost, blocked answers and latency by vendor and model.
+
+None of Teams, Prometheus or OpenTelemetry has been tried against a real service.

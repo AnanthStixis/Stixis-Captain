@@ -67,6 +67,23 @@ class BudgetAlert:
 
 
 @dataclass(frozen=True, slots=True)
+class BudgetForecast:
+    """At the pace so far, the budget runs out before the period ends."""
+
+    scope: str
+    bucket: str
+    projected: int  # spend at the end of the period if the pace holds
+    spent: int
+    limit: int
+
+
+# A forecast from the first hours of a period, or from one large call, is noise.
+FORECAST_MIN_ELAPSED = 0.1
+FORECAST_MIN_SPENT = 0.25
+_FORECAST_MARK = -1.0  # shares the once-per-bucket marks with the thresholds
+
+
+@dataclass(frozen=True, slots=True)
 class BudgetOverride:
     scope: str
     bucket: str
@@ -85,11 +102,15 @@ class BudgetService:
         on_override: Callable[[BudgetOverride], None],
         reservation_ttl: timedelta = timedelta(minutes=10),
         require_budget: bool = False,
+        on_forecast: Callable[[BudgetForecast], None] | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._catalog = catalog
         self._store = store
         self._on_alert = on_alert
         self._on_override = on_override
+        self._on_forecast = on_forecast
+        self._clock = clock
         self._ttl = reservation_ttl
         # Production: a call with no applicable budget is refused, so nothing can spend
         # without a cap. Tests and sandboxes may switch this off.
@@ -115,7 +136,7 @@ class BudgetService:
                 raise RateLimitedError(f"rate limit exceeded for {r.scope}", r.scope)
 
     def reserve(self, request_id: UUID, scopes: tuple[str, ...], amount: int) -> Reservation:
-        now = datetime.now(UTC)
+        now = self._clock()
         levels = self._levels(scopes, now)
         if self._require and not any(lv.hard for _, lv in levels):
             raise BudgetNotConfiguredError(
@@ -184,3 +205,19 @@ class BudgetService:
                 # once per bucket (= per period) across all instances and restarts.
                 if s.spent >= s.limit * t and self._store.mark_alerted(b, t):
                     self._on_alert(BudgetAlert(d.scope, b, t, s.spent, s.limit))
+            self._check_forecast(d, b, s)
+
+    def _check_forecast(self, d: BudgetDefinition, bucket: str, s: BucketState) -> None:
+        now = self._clock()
+        if self._on_forecast is None or bucket != d.bucket(now):  # settled after rollover
+            return
+        # Once a threshold alert has fired, a forecast adds nothing.
+        warned_at = min(d.alert_thresholds, default=1.0)
+        elapsed = d.elapsed(now)
+        if elapsed < FORECAST_MIN_ELAPSED or not (
+            s.limit * FORECAST_MIN_SPENT <= s.spent < s.limit * warned_at
+        ):
+            return
+        projected = int(s.spent / elapsed)
+        if projected > s.limit and self._store.mark_alerted(bucket, _FORECAST_MARK):
+            self._on_forecast(BudgetForecast(d.scope, bucket, projected, s.spent, s.limit))

@@ -138,6 +138,20 @@ class SecretDetector:
             "JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")
         ),
         _Rule("SLACK_TOKEN", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+        _Rule("GOOGLE_API_KEY", re.compile(r"\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])")),
+        _Rule(
+            "AZURE_STORAGE_KEY",
+            re.compile(r"(?:AccountKey|STORAGE_KEY)=(?P<v>[A-Za-z0-9+/]{40,}={0,2})"),
+        ),
+        # A token must contain a digit, so "Bearer authentication" is not one.
+        _Rule(
+            "BEARER_TOKEN",
+            re.compile(r"\bBearer\s+(?P<v>(?=[A-Za-z._~+/-]*\d)[A-Za-z0-9._~+/-]{20,}=*)"),
+        ),
+        # scheme://user:password@host, but not ${VAR} or <password> placeholders.
+        _Rule(
+            "URL_PASSWORD", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:/@]+:(?P<v>[^\s/@<>${}*]{3,})@")
+        ),
         _Rule("PASSWORD", _PASSWORD),
     )
 

@@ -60,6 +60,7 @@ from captain.core.models import (
     Reservation,
     ResolvedContext,
 )
+from captain.integrations.api_gateway.output_schema import matches, output_schema
 from captain.integrations.api_gateway.provider import ProviderClient, ProviderError
 from captain.integrations.telemetry.base import ActorMap, import_records
 from captain.integrations.telemetry.desktop_agent import DesktopReport, records_from_report
@@ -81,6 +82,7 @@ PASSTHROUGH = {
     "user",
 }
 DEFAULT_MAX_OUTPUT = 1024
+SCHEMA_MESSAGE = "The model response did not match the requested JSON schema."
 log = logging.getLogger("captain.gateway")
 
 
@@ -614,6 +616,10 @@ def create_gateway_app(
                 400, "INVALID_REQUEST", "n > 1 is not supported (cost cannot be bounded)"
             )
         ctx = caller(authorization, (x_forwarded_for or "").split(",")[0].strip() or None)
+        try:  # before the call is charged
+            schema = output_schema((body.model_extra or {}).get("response_format"))
+        except ValueError as e:
+            raise GatewayError(400, "INVALID_REQUEST", str(e)) from e
         try:
             pr = prepare(
                 ctx,
@@ -640,11 +646,21 @@ def create_gateway_app(
                 want_usage,
                 body.model,
                 t0,
+                schema,
             )
             return _with_headers(StreamingResponse(gen, media_type="text/event-stream"), pr.d)
         return _with_headers(
             _complete(
-                core, provider, pr.d, pr.res, pr.targets, pr.payload, pr.in_chars, body.model, t0
+                core,
+                provider,
+                pr.d,
+                pr.res,
+                pr.targets,
+                pr.payload,
+                pr.in_chars,
+                body.model,
+                t0,
+                schema,
             ),
             pr.d,
         )
@@ -1046,11 +1062,18 @@ def _complete(
     in_chars: int,
     alias: str,
     t0: float,
+    schema: dict[str, Any] | None = None,
 ) -> JSONResponse:
     try:
         data, checked = _complete_data(core, provider, d, res, targets, payload, in_chars, t0)
     except GatewayError as e:
         return _error(e.status, e.code, e.message)
+    choice = data["choices"][0]
+    # A tool call or an answer cut off by max_tokens is not a finished JSON answer.
+    if schema is not None and checked and choice.get("finish_reason") != "length":
+        if not matches(checked, schema):
+            _record_output_block(core, d, "SCHEMA_MISMATCH")
+            return _error(403, ReasonCode.OUTPUT_BLOCKED.value, SCHEMA_MESSAGE)
     data["model"] = alias  # the caller sees the Captain alias, not the provider id
     data["choices"][0]["message"]["content"] = checked
     return JSONResponse(data)
@@ -1185,6 +1208,7 @@ def _stream(
     want_usage: bool,
     alias: str,
     t0: float,
+    schema: dict[str, Any] | None = None,
 ) -> Iterator[str]:
     guard = core.output_guard(d)
     said: list[str] = []  # guarded (masked) output, kept in memory for live evaluation only
@@ -1258,9 +1282,20 @@ def _stream(
                 ttft = int((time.monotonic() - t0) * 1000)
             said.append(piece)
             yield _chunk(alias, piece)
-        yield _chunk(alias, finish=finish_reason)
+        # A stream is already with the caller: a mismatch can only be reported at the end.
+        wrong = (
+            schema is not None
+            and finish_reason == "stop"
+            and bool(said)
+            and not matches("".join(said), schema)
+        )
+        if not wrong:
+            yield _chunk(alias, finish=finish_reason)
         _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
         settled = True
+        if wrong:
+            _record_output_block(core, d, "SCHEMA_MISMATCH")
+            yield _sse_error(ReasonCode.OUTPUT_BLOCKED, SCHEMA_MESSAGE)
         core.evaluate(d, payload["messages"], "".join(said))
         if want_usage and usage:
             tail = {"object": "chat.completion.chunk", "choices": [], "usage": usage}

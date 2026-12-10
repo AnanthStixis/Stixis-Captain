@@ -37,6 +37,7 @@ from captain.api.admin_http import create_admin_app
 from captain.api.admin_queries import PgAdminQueries
 from captain.api.admin_sso import OidcClient, SsoClientConfig, SsoService
 from captain.api.controlplane import PgCompanyStore
+from captain.api.observability import instrument
 from captain.api.org import INVITE_TTL_S, InviteService, PgOrganizationStore
 from captain.api.signin_mail import mailer_from_env
 from captain.api.sso_live import LiveSso
@@ -182,7 +183,7 @@ def create_admin_app_from_env() -> FastAPI:
     ]
     if sso is not None and sso.cfg.secure_cookies and "CAPTAIN_CONSOLE_ORIGINS" not in env:
         origins = []  # production: same origin only, no CORS
-    return create_admin_app(
+    app = create_admin_app(
         built,
         ChainAuthenticator(*auths),
         PgAdminQueries(engine),
@@ -205,3 +206,4 @@ def create_admin_app_from_env() -> FastAPI:
             or (console_url or "").startswith("https://"),
         ),
     )
+    return instrument(app, "admin", env)
