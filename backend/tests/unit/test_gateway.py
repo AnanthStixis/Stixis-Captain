@@ -561,3 +561,117 @@ def test_the_limit_is_per_scope_so_another_caller_is_not_slowed() -> None:
     assert all(
         tc.post("/v1/chat/completions", headers=hdr, json=body).status_code == 200 for _ in range(3)
     )
+
+
+# ------------------------------------------------- editor extension (ADR-010)
+REPORT = {"extension_version": "0.2.0", "editor": "vscode", "editor_version": "1.96.2",
+          "device": "ab" * 16, "problems": ["project_mismatch"]}  # fmt: skip
+
+
+def test_status_lists_the_emergency_stops_that_affect_the_caller() -> None:
+    from captain.core.identity.killswitch import KillScope
+
+    h, c, hdr = gateway()
+    assert c.get("/v1/governance/status", headers=hdr).json()["stops"] == []
+    for scope, target in (
+        (KillScope.CHANNEL, "API"),
+        (KillScope.MODEL, "claude-sonnet"),  # one of this caller's models
+        (KillScope.MODEL, "gpt-unrelated"),  # not one of them
+        (KillScope.PRINCIPAL, "someone-else"),
+        (KillScope.PROJECT, "proj-1"),  # this caller's project
+    ):
+        h.core.kill(scope, target, f"stop {target}", "admin-1")
+    stops = c.get("/v1/governance/status", headers=hdr).json()["stops"]
+    assert sorted((s["scope"], s["target"]) for s in stops) == [
+        ("channel", "API"), ("model", "claude-sonnet"), ("project", "proj-1")]  # fmt: skip
+    assert {s["reason"] for s in stops} == {"stop API", "stop claude-sonnet", "stop proj-1"}
+    assert all(s["since"] for s in stops)
+    assert "admin-1" not in json.dumps(stops)  # who switched it on is not shown
+    h.core.unkill(KillScope.PROJECT, "proj-1", "done", "admin-1")
+    stops = c.get("/v1/governance/status", headers=hdr).json()["stops"]
+    assert ("project", "proj-1") not in {(s["scope"], s["target"]) for s in stops}
+
+
+def test_status_says_where_agent_tools_are_served() -> None:
+    h, c, hdr = gateway()
+    assert c.get("/v1/governance/status", headers=hdr).json()["mcp_url"] is None
+    provider = OpenAICompatibleClient(FixedSecrets(), transport=mock_transport())
+    app = create_gateway_app(h.core, provider, mcp_url="https://captain.abc.example/mcp")
+    s = TestClient(app).get("/v1/governance/status", headers=hdr).json()
+    assert s["mcp_url"] == "https://captain.abc.example/mcp"
+
+
+def test_an_editor_reports_its_version_once_a_day_as_evidence_about_itself() -> None:
+    h, c, hdr = gateway()
+    assert c.post("/v1/ide/report", headers=hdr, json=REPORT).json() == {"recorded": True}
+    again = c.post("/v1/ide/report", headers=hdr, json=REPORT).json()
+    assert again["recorded"] is False
+    (b,) = [b for t, b in ledger_types(h) if t == "ide.reported"]
+    assert b["principal_id"] == "app" and b["register_id"] == "AI-app"
+    assert b["channel"] == "IDE" and b["usage"] is None  # not AI use, nothing charged
+    assert b["details"] == {"editor": "vscode", "editor_version": "1.96.2",
+                            "extension_version": "0.2.0", "device": "ab" * 8,
+                            "problems": "project_mismatch"}  # fmt: skip
+    newer = {**REPORT, "extension_version": "0.2.1", "problems": []}  # updated the same day
+    assert c.post("/v1/ide/report", headers=hdr, json=newer).json() == {"recorded": True}
+    assert sum(1 for t, _ in ledger_types(h) if t == "ide.reported") == 2
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {**REPORT, "folder": "C:/work/payments"},  # nothing beyond the closed format
+        {**REPORT, "device": "LAPTOP-RAVI"},  # a hash, never a machine name
+        {**REPORT, "problems": ["anything_else"]},
+        {**REPORT, "editor_version": "1.96 <script>"},
+        {**REPORT, "editor": "notepad"},
+    ],
+)
+def test_an_editor_report_is_metadata_only(bad: dict[str, Any]) -> None:
+    h, c, hdr = gateway()
+    assert c.post("/v1/ide/report", headers=hdr, json=bad).status_code == 422
+    assert c.post("/v1/ide/report", json=REPORT).status_code == 401
+    assert not [t for t, _ in ledger_types(h) if t == "ide.reported"]
+
+
+def test_editor_reports_are_capped_per_person_and_day() -> None:
+    from captain.integrations.api_gateway.app import IDE_REPORTS_PER_DAY
+
+    h, c, hdr = gateway()
+    for n in range(IDE_REPORTS_PER_DAY):
+        r = c.post("/v1/ide/report", headers=hdr, json={**REPORT, "device": f"{n:032x}"})
+        assert r.status_code == 200, r.text
+    r = c.post("/v1/ide/report", headers=hdr, json={**REPORT, "device": "f" * 32})
+    assert r.status_code == 429 and r.json()["error"]["code"] == "RATE_LIMITED"
+    assert sum(1 for t, _ in ledger_types(h) if t == "ide.reported") == IDE_REPORTS_PER_DAY
+
+
+def test_a_report_that_could_not_be_recorded_can_be_sent_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from captain.core.decision_api import EvidenceUnavailableError
+    from captain.integrations.api_gateway.app import IDE_REPORTS_PER_DAY
+
+    h, c, hdr = gateway()
+    real = h.core.record
+
+    def broken(_event: Any) -> Any:
+        raise EvidenceUnavailableError("ledger unavailable")
+
+    monkeypatch.setattr(h.core, "record", broken)
+    for _ in range(IDE_REPORTS_PER_DAY + 1):  # failures do not use up the day's reports
+        assert c.post("/v1/ide/report", headers=hdr, json=REPORT).status_code == 503
+    monkeypatch.setattr(h.core, "record", real)
+    assert c.post("/v1/ide/report", headers=hdr, json=REPORT).json() == {"recorded": True}
+
+
+def test_status_refuses_a_retired_system_with_a_reason_the_extension_shows() -> None:
+    h, c, hdr = gateway()
+    reg = h.built.register
+    entry = reg.get("AI-app")
+    assert entry is not None
+    reg.upsert(entry.model_copy(update={"active": False}))
+    r = c.get("/v1/governance/status", headers=hdr)
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "CONTEXT_UNRESOLVED"
+    assert "retired" in r.json()["error"]["message"]

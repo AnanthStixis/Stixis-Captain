@@ -119,11 +119,36 @@ Supported: text, system prompts, tools, tool calls and results, streaming, stop 
 Supported: text, instructions, function tools, function calls and their outputs, streaming. Stateless: Captain stores no responses, so `previous_response_id` is refused (send the full input) and `store` is ignored. Refused with 400 rather than dropped: images and files, reasoning items, built-in or custom (freeform) tools, structured output formats. Not yet tried with Codex itself, only the OpenAI SDK and unit tests; Codex versions that send custom tools such as a freeform patch tool will get a 400 until those are mapped. The wire format follows the OpenAI SDK's types, because the reference pages could not be fetched.
 
 ## VS Code companion (`ide/vscode`)
-A small extension that tells a developer whether their editor is connected to Captain and helps set up governed endpoints. The status bar shows the AI Register entry and tier the key belongs to (or "not signed in", "key rejected", "gateway unreachable"), and the tooltip says plainly that it covers calls made with that key, not other AI tools on the machine. Commands: **Captain: Set Key** (kept in the editor's secret storage, sent only as a bearer header, never to a non-https gateway except this machine), **Clear Key**, **Refresh Status**, **Show Status**, and **Open Continue Configuration** (opens the generated config for review; it never writes over your own Continue settings). Setting: `captain.gatewayUrl` (default `http://127.0.0.1:8000`).
+A small extension (0.2.0) that tells a developer whether their editor is connected to Captain, warns when Captain will refuse their AI calls, and helps set up governed endpoints and agent tools. Design and limits: `docs/adr/0010-editor-extension.md`.
+
+- **Status bar.** Shows the AI Register entry and tier of the key, or "not signed in", "key rejected", "access refused" (for example a retired AI system) or "gateway unreachable".
+  - **Red:** an emergency stop covers the key (the person, key, application, project, AI system or organisation) or the API channel that Copilot's Captain model and Continue use, or a budget is used up.
+  - **Yellow:** a stop on Claude Code (IDE channel) or agent tools (MCP channel), a stopped model, a budget 80% used, or an open folder that is for another project.
+  - **Tooltip:** lists each warning, and says plainly that it covers calls made with that key, not other AI tools on the machine.
+- **One key per project.** **Captain: Set Key** checks the key with the gateway and keeps it in the editor's secret storage under its project. A key the gateway rejects is not saved. The most recent key is also the default.
+  - **Captain: Link Folder to Key's Project** writes `captain.project`, `captain.application` and `captain.environment` to the folder's `.vscode/settings.json`; commit that file.
+  - In a linked folder the extension uses the key for that project, and warns when the key in use is for another one. The key still decides what a call is charged to.
+- **Agent tools.** **Captain: Set Up Agent Tools (MCP) for This Folder** adds Captain's tool server to `.vscode/mcp.json`.
+  - VS Code asks for the key the first time it starts the server, so the file never holds a key.
+  - Other servers are kept, and those that bypass Captain are named. An existing file changes only after you agree.
+- **Daily report.** Once a day the extension tells Captain its version, the editor's version and any setup problem. It never sends folder names, files, setting values or the key.
+  - Sent to `POST /v1/ide/report` and recorded as `ide.reported`.
+  - **Connect your tools → VS Code** shows which versions run and who needs attention.
+  - Turn it off with `captain.reportHealth`.
+- **Other commands:** **Clear Key** (removes every key), **Refresh Status**, **Show Status**, and **Open Continue Configuration** (opens the generated config for review; it never writes over your own Continue settings).
+- **Settings:** `captain.gatewayUrl` (default `http://127.0.0.1:8000`), `captain.allowPlainHttp`, `captain.mcpUrl` and `captain.reportHealth` can be set in user settings only, so a repository cannot send the key elsewhere. `captain.project`, `captain.application` and `captain.environment` are set per folder.
+
 ```powershell
 cd ide\vscode; npm ci; npm test; npm run package
 ```
-Install the resulting `captain-vscode-0.1.0.vsix` with **Extensions: Install from VSIX...** in VS Code. The logic is unit-tested and the wiring is tested against a fake `vscode` module, and the client code was run against a live gateway; the extension has not been run inside VS Code itself. It does not detect other AI tools, enforce anything locally, or sign users in with SSO yet.
+Install the resulting `captain-vscode-0.2.0.vsix` with **Extensions: Install from VSIX...** in VS Code.
+
+**Checked so far:** the logic is unit-tested, the wiring is tested against a fake `vscode` module, and the report format is checked against the gateway's validation. The 0.1.0 client code was run against a live gateway. 0.2.0 has not been run inside VS Code itself.
+
+**Limits:**
+- Copilot's custom model and Continue keep their own key. A folder's project changes what the extension checks, not what those tools send.
+- The MCP command writes VS Code's file. Cursor and Windsurf read agent tools from their own files.
+- The extension does not detect other AI tools, enforce anything locally, or sign users in with SSO.
 
 ## Claude Code hook (`ide/claude-code/captain_hook.py`)
 A single standard-library Python file that Claude Code runs for hook events and that talks to the Captain Core API (`/core/v1/*`, port 8080 locally). Print the settings to install with `python ide/claude-code/captain_hook.py --print-settings` (add `--strict` to make Claude Code block when the hook itself fails) and put the result in `~/.claude/settings.json`, a project's `.claude/settings.json`, or the organisation's managed settings. Give it a Captain key with `CAPTAIN_KEY` or a key file (`~/.captain/key`), and the Core URL with `CAPTAIN_CORE_URL`.

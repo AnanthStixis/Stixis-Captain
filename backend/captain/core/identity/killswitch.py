@@ -112,6 +112,10 @@ class KillSwitch:
             self._cache = (now, entries)
         return entries
 
+    def active(self) -> list[KillSwitchEntry]:
+        """Every switch that is on, from the same short-lived cache decisions use."""
+        return list(self._active())
+
     def match(self, targets: dict[KillScope, str | None]) -> KillSwitchEntry | None:
         """Return the first active entry matching any of the request's attributes."""
         for e in self._active():

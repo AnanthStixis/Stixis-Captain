@@ -1,8 +1,8 @@
 {
   "name": "captain-vscode",
   "displayName": "Stixis Captain",
-  "description": "Shows whether this developer's AI traffic goes through Stixis Captain, and sets up governed endpoints.",
-  "version": "0.1.0",
+  "description": "Shows whether this developer's AI traffic goes through Stixis Captain, warns when it is stopped, and sets up governed endpoints and agent tools.",
+  "version": "0.2.0",
   "publisher": "stixis",
   "private": true,
   "license": "UNLICENSED",
@@ -37,6 +37,14 @@
       {
         "command": "captain.openContinueConfig",
         "title": "Captain: Open Continue Configuration"
+      },
+      {
+        "command": "captain.linkFolder",
+        "title": "Captain: Link Folder to Key's Project"
+      },
+      {
+        "command": "captain.setUpMcp",
+        "title": "Captain: Set Up Agent Tools (MCP) for This Folder"
       }
     ],
     "configuration": {
@@ -45,12 +53,44 @@
         "captain.gatewayUrl": {
           "type": "string",
           "default": "http://127.0.0.1:8000",
-          "markdownDescription": "Base URL of the Captain API Gateway (no `/v1`). Use https except for a gateway on this machine."
+          "scope": "application",
+          "markdownDescription": "Base URL of the Captain API Gateway (no `/v1`). Use https except for a gateway on this machine. User settings only: a folder's settings cannot send your key elsewhere."
         },
         "captain.allowPlainHttp": {
           "type": "boolean",
           "default": false,
+          "scope": "application",
           "markdownDescription": "**Test networks only.** Allow plain `http://` to a gateway on another machine. Your Captain key is then sent unencrypted: never turn this on outside a closed QA network."
+        },
+        "captain.mcpUrl": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "markdownDescription": "Where Captain serves agent tools (MCP), for **Captain: Set Up Agent Tools (MCP) for This Folder**. Leave empty to use the address your Captain gateway gives."
+        },
+        "captain.reportHealth": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Once a day, tell your company's Captain which version of this extension and of the editor you run, and whether this folder's setup has a problem (for example a key for another project). Never sends folder names, files, settings values or your key."
+        },
+        "captain.project": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "The Captain project this folder belongs to. The extension uses your key for that project here, and warns when your key is for another. Set it with **Captain: Link Folder to Key's Project** and commit `.vscode/settings.json`."
+        },
+        "captain.application": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "The Captain application this folder belongs to (set with **Captain: Link Folder to Key's Project**)."
+        },
+        "captain.environment": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "The environment this folder is for: `DEVELOPMENT`, `QA` or `PRODUCTION` (set with **Captain: Link Folder to Key's Project**)."
         }
       }
     }

@@ -45,6 +45,7 @@ from captain.core.identity.service import IdentityService
 from captain.core.ledger.service import LedgerService
 from captain.core.models import (
     ActionType,
+    ActiveStop,
     ActualUsage,
     ApprovalState,
     ApprovalTicket,
@@ -307,6 +308,28 @@ class CaptainCore:
                 reserved=st.reserved,
             )
             for d, st in self.m.budget.usage_for(scopes)
+        ]
+
+    def stops(self, ctx: ResolvedContext) -> list[ActiveStop]:
+        """Emergency stops that refuse some or all of this caller's AI calls: one on the
+        caller, its key, application, project, AI system or organisation (every call), on
+        a channel (calls made that way) or on a model it may use. A stop on a single tool
+        or tool server is reported when that tool is called."""
+        own = {
+            KillScope.ORG: ctx.principal.org_id,
+            KillScope.PRINCIPAL: ctx.principal.id,
+            KillScope.KEY: ctx.key_id,
+            KillScope.APPLICATION: ctx.application_id,
+            KillScope.PROJECT: ctx.project_id,
+            KillScope.REGISTER_ENTRY: ctx.register_entry.id,
+        }
+        models = ctx.register_entry.allowed_models
+        return [
+            ActiveStop(scope=e.scope.value, target=e.target, reason=e.reason, since=e.activated_at)
+            for e in sorted(self.m.killswitch.active(), key=lambda e: e.activated_at)
+            if own.get(e.scope) == e.target
+            or e.scope is KillScope.CHANNEL
+            or (e.scope is KillScope.MODEL and e.target in models)
         ]
 
     # ================================================================== MCP

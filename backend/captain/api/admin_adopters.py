@@ -3,6 +3,8 @@
     GET /admin/v1/adopters                 catalog + whether each channel was used recently
     GET /admin/v1/downloads/{download_id}  a package or config file preset for this install
     GET /admin/v1/guides/{name}            install-and-test guide (markdown, addresses filled)
+    GET /admin/v1/ide/extensions           editors running the Captain extension (latest
+                                           report per person and computer)
 
 Which adopters the company chose is part of the company profile (PUT /admin/v1/organization,
 field `adopters`). Downloads never contain a key.
@@ -20,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import PlainTextResponse, Response
 
 from captain.api.admin_queries import AdminQueries
@@ -33,6 +35,7 @@ from captain.api.adopters import (
     build_download,
     guide_text,
 )
+from captain.api.describe import EDITOR_NAMES, IDE_PROBLEMS, who_column
 from captain.core.admin import AdminActor
 from captain.core.identity.rbac import Permission, require
 from captain.envfile import current_env
@@ -115,6 +118,39 @@ def install_adopter_routes(
             data, media_type=media,
             headers={"Content-Disposition": f'attachment; filename="{name}"'},
         )  # fmt: skip
+
+    @app.get("/admin/v1/ide/extensions")
+    def ide_extensions(a: Actor, days: int = Query(30, ge=1, le=90)) -> dict[str, Any]:
+        """The latest report from each person's editor on each computer (ide.reported).
+        Reports reach this list once the ledger worker has sealed them."""
+        require(a.roles, Permission.REGISTER_READ)
+        until = datetime.now(UTC)
+        _, rows = queries.events_page(
+            until - timedelta(days=days), until, {"ide.reported"}, None, None, None, 5000, 0
+        )
+        latest: dict[tuple[str, str], dict[str, Any]] = {}
+        for e in sorted(rows, key=lambda r: r.recorded_at, reverse=True):
+            d = e.body.get("details") or {}
+            pid = e.body.get("principal_id")
+            k = (str(pid), str(d.get("device")))
+            if k in latest:
+                continue
+            problems = [p for p in str(d.get("problems") or "").split(",") if p]
+            latest[k] = {
+                "who": who_column(pid),
+                "editor": EDITOR_NAMES.get(str(d.get("editor")), "Other editor"),
+                "editor_version": d.get("editor_version"),
+                "extension_version": d.get("extension_version"),
+                "problems": [IDE_PROBLEMS.get(p, p) for p in problems],
+                "last_report": e.recorded_at.isoformat(),
+            }
+        items = list(latest.values())
+        return {
+            "days": days,
+            "items": items,
+            "versions": dict(Counter(str(i["extension_version"]) for i in items)),
+            "with_problems": sum(1 for i in items if i["problems"]),
+        }
 
     @app.get("/admin/v1/guides/{name}", response_class=PlainTextResponse)
     def guide(a: Actor, name: str) -> str:

@@ -87,6 +87,8 @@ OUTCOMES: dict[str, tuple[str, str]] = {
     "flagged": ("Worth a check", "orange"),
     "failed": ("Failed", "red"),
     "erased": ("Erased", "violet"),
+    "connected": ("Connected", "green"),
+    "attention": ("Needs attention", "orange"),
 }
 
 # Wording per event type; only the category, the rest is built in describe().
@@ -121,6 +123,21 @@ CATEGORIES: dict[str, str] = {
     "org.changed": "Company settings",
     "invite.created": "Users",
     "invite.redeemed": "Users",
+    EventType.IDE_REPORTED: "Connected tools",
+}
+
+EDITOR_NAMES = {"vscode": "VS Code", "vscode-insiders": "VS Code Insiders", "cursor": "Cursor",
+                "windsurf": "Windsurf", "vscodium": "VSCodium"}  # fmt: skip
+# Setup problems the editor extension reports (ide.reported), in words.
+IDE_PROBLEMS = {
+    "plain_http": "It may send the Captain key over plain http to another computer, so the key "
+    "is not encrypted on the way.",
+    "project_mismatch": "The open folder is marked for a different project than the person's "
+    "key, so AI use there is charged to the key's project.",
+    "application_mismatch": "The open folder is marked for a different application than the "
+    "person's key.",
+    "environment_mismatch": "The open folder is marked for a different environment than the "
+    "person's key.",
 }
 
 # What the guardrails found, in words (detector entity -> phrase).
@@ -551,6 +568,8 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
             f"The quality judge could not score an answer from {system}.",
             cat, who, "The judge model was unavailable or answered in the wrong format.",
         )  # fmt: skip
+    if et == EventType.IDE_REPORTED:
+        return _ide(d, who, cat)
     if et == EventType.SUBJECT_ERASED:
         return _result(
             "erased",
@@ -558,6 +577,18 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
             cat, who, d.get("reason"),
         )  # fmt: skip
     return _settings(et, v, d, who, cat)
+
+
+def _ide(d: dict[str, Any], who: str, cat: str) -> dict[str, Any]:
+    editor = EDITOR_NAMES.get(str(d.get("editor") or ""), "editor")
+    version = f" {d['editor_version']}" if d.get("editor_version") else ""
+    ext = f" {d['extension_version']}" if d.get("extension_version") else ""
+    head = f"{_possessive(who)} {editor}{version} has the Captain extension{ext}."
+    problems = [p for p in str(d.get("problems") or "").split(",") if p]
+    if not problems:
+        return _result("connected", f"{head} It is set up correctly.", cat, who, None)
+    why = " ".join(IDE_PROBLEMS.get(p, "It reported a setup problem.") for p in problems)
+    return _result("attention", head, cat, who, why)
 
 
 def _observed(v: dict[str, Any], d: dict[str, Any], who: str, cat: str) -> dict[str, Any]:

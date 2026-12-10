@@ -15,6 +15,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from sqlalchemy import create_engine
 
+from captain.api.admin_adopters import settings_from_env
 from captain.api.observability import instrument
 from captain.api.state import PgStateStore
 from captain.config import build_from_env, build_secrets
@@ -50,6 +51,8 @@ def create_gateway_app_from_env() -> FastAPI:
         PgStateStore(engine, ttl_s=24 * 3600),
         captain_hosts=hosts,
         desktop_actors=actors,
+        # The same MCP address the console's downloads use (CAPTAIN_PUBLIC_MCP_URL).
+        mcp_url=settings_from_env(env)[0].mcp,
     )
     return instrument(app, "gateway", env)
 

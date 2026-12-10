@@ -212,6 +212,7 @@ class EventType(StrEnum):
     ORG_CHANGED = "org.changed"
     INVITE_CREATED = "invite.created"
     INVITE_REDEEMED = "invite.redeemed"
+    IDE_REPORTED = "ide.reported"  # an editor extension's daily version and setup report
 
 
 # ----------------------------------------------------------------- identity/context
@@ -557,6 +558,15 @@ class ScopeUsage(_Frozen):
     @property
     def remaining(self) -> int:
         return max(self.limit - self.spent - self.reserved, 0)
+
+
+class ActiveStop(_Frozen):
+    """An emergency stop (kill switch) that refuses some or all of a caller's AI calls."""
+
+    scope: str  # org | principal | key | application | project | register | channel | model
+    target: str
+    reason: str
+    since: datetime
 
 
 class PricedUsage(_Frozen):

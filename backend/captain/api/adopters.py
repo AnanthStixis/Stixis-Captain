@@ -67,7 +67,8 @@ CATALOG: tuple[Adopter, ...] = (
         "Copilot chat and agent requests made with the Captain model, and MCP tools in agent mode.",
         "API", "vscode",
         (Download("vscode-extension", "Captain extension for VS Code", "captain-vscode.vsix",
-                  "Shows the connection status and sets up the key. Preset with your address."),
+                  "Shows the connection status, warns when calls are stopped, sets up the key and "
+                  "agent tools. Preset with your address."),
          Download("vscode-copilot-model", "Copilot model settings", "chatLanguageModels.json",
                   "Adds the Captain model to Copilot. Each person adds their own key."),
          Download("mcp-vscode", "MCP settings for VS Code", "mcp.json",

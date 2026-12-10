@@ -23,8 +23,9 @@ import logging
 import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from typing import Annotated, Any, TypeVar
-from uuid import uuid4
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal, TypeVar
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import FastAPI, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -59,6 +60,7 @@ from captain.core.models import (
     ReasonCode,
     Reservation,
     ResolvedContext,
+    UsageEvent,
 )
 from captain.integrations.api_gateway.output_schema import matches, output_schema
 from captain.integrations.api_gateway.provider import ProviderClient, ProviderError
@@ -135,6 +137,26 @@ class BrowserCheckBody(BaseModel):
     site: str = Field(min_length=1, max_length=253, pattern=r"^[A-Za-z0-9.-]+$")  # host only
     text: str = Field(min_length=1, max_length=100_000)
     session_id: str | None = Field(default=None, max_length=100)
+
+
+IDE_REPORTS_PER_DAY = 20  # per person: an editor sends one a day, another after a change
+IdeProblem = Literal[
+    "plain_http", "project_mismatch", "application_mismatch", "environment_mismatch"
+]
+
+
+class IdeReport(BaseModel):
+    """Once a day from the Captain editor extension: its version, the editor's version and
+    setup problems only the editor can see. Closed format, metadata only: never folder
+    names, file paths, settings values or the key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    extension_version: str = Field(min_length=1, max_length=20, pattern=r"^[0-9A-Za-z.+-]+$")
+    editor: Literal["vscode", "vscode-insiders", "cursor", "windsurf", "vscodium", "other"]
+    editor_version: str = Field(min_length=1, max_length=40, pattern=r"^[0-9A-Za-z.+-]+$")
+    device: str = Field(pattern="^[0-9a-f]{16,64}$")  # a hash of the editor's machine id
+    problems: list[IdeProblem] = Field(default_factory=list, max_length=4)
 
 
 class EmbeddingsBody(BaseModel):
@@ -222,9 +244,11 @@ def create_gateway_app(
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
     captain_hosts: tuple[str, ...] = (),
     desktop_actors: Mapping[str, str] | None = None,
+    mcp_url: str | None = None,
 ) -> FastAPI:
     """`state` holds idempotency markers (content-free); use PgStateStore with several
-    gateway replicas."""
+    gateway replicas. `mcp_url` is where this install serves agent tools (MCP); the
+    editor extension uses it to set up a folder's tool server."""
     idem = state or InMemoryStateStore(ttl_s=24 * 3600)
     app = FastAPI(title="Captain API Gateway", version="1", docs_url=None, redoc_url=None)
     app.add_middleware(BodyLimitMiddleware, max_bytes=max_body_bytes)
@@ -350,6 +374,10 @@ def create_gateway_app(
             "application": ctx.application_id,
             "environment": ctx.environment.value,
             "allowed_models": sorted(e.allowed_models),
+            # Emergency stops that refuse some or all of this caller's calls (the editor
+            # extension warns about them), and where this install serves agent tools.
+            "stops": [s.model_dump(mode="json") for s in core.stops(ctx)],
+            "mcp_url": mcp_url,
         }
 
     @app.get("/v1/usage")
@@ -927,6 +955,58 @@ def create_gateway_app(
             "bypass_signals": sum(1 for r in records if r.vendor == "desktop:mcp-config"),
             "via_captain": via_captain,
         }
+
+    @app.post("/v1/ide/report")
+    def ide_report(
+        body: IdeReport, authorization: Annotated[str | None, Header()] = None
+    ) -> dict[str, Any]:
+        """The editor extension's daily report about itself (ADR-010): extension and editor
+        versions, and setup problems only the editor can see. Recorded as `ide.reported`
+        evidence for the key's own person, never as AI use. The same report twice in a day
+        is recorded once; at most IDE_REPORTS_PER_DAY different ones per person a day."""
+        ctx = caller(authorization, None)
+        who = ctx.principal.id
+        day = datetime.now(UTC).date().isoformat()
+        problems = sorted(set(body.problems))
+        facts = [body.device, body.editor, body.editor_version, body.extension_version]
+        sig = hashlib.sha256("|".join([who, day, *facts, *problems]).encode()).hexdigest()
+        if not idem.claim("ide-report", f"{who}|{sig}", who, {}):
+            return {"recorded": False, "reason": "already reported today"}
+        slot = next(
+            (
+                f"{who}|{day}|{n}"
+                for n in range(IDE_REPORTS_PER_DAY)
+                if idem.claim("ide-report-slot", f"{who}|{day}|{n}", who, {})
+            ),
+            None,
+        )
+        if slot is None:
+            idem.delete("ide-report", f"{who}|{sig}")
+            raise GatewayError(429, ReasonCode.RATE_LIMITED.value, "Too many editor reports today.")
+        event = UsageEvent(
+            event_id=uuid5(NAMESPACE_URL, f"captain-ide-report|{sig}"),
+            trace_id=f"ide-{body.device[:12]}",
+            event_type=EventType.IDE_REPORTED,
+            channel=Channel.IDE,
+            coverage=CoverageClass.GOVERNED,
+            principal_id=who,
+            register_id=ctx.register_entry.id,
+            details={
+                "editor": body.editor,
+                "editor_version": body.editor_version,
+                "extension_version": body.extension_version,
+                "device": body.device[:16],
+                "problems": ",".join(problems) or None,
+            },
+        )
+        try:
+            core.record(event)
+        except CoreError:
+            # Not recorded: the editor may send it again, and it does not count today.
+            idem.delete("ide-report", f"{who}|{sig}")
+            idem.delete("ide-report-slot", slot)
+            raise
+        return {"recorded": True}
 
     return app
 

@@ -1,6 +1,6 @@
 import { Alert, Box, Button, Checkbox, Code, Group, List, Loader, Modal, Paper, SimpleGrid, Stack, Table, Text, Title } from "@mantine/core";
 import { CopyButton } from "../components/CopyButton";
-import { IconActivity, IconBook, IconCheck, IconCopy, IconDownload } from "@tabler/icons-react";
+import { IconActivity, IconAlertTriangle, IconBook, IconCheck, IconCopy, IconDownload } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useState, type ReactNode } from "react";
 
@@ -8,6 +8,7 @@ import { api, download, getText, type Organization } from "../api";
 import { can, useMe } from "../App";
 import { notifyError, notifyOk, PageHeader, QueryState } from "../components/common";
 import { Section, StatusBadge } from "../components/ui";
+import { ago, when } from "../format";
 import { C } from "../theme";
 
 interface DownloadItem {
@@ -34,6 +35,23 @@ interface AdoptersResponse {
   items: AdopterItem[];
 }
 
+/** The latest daily report from each person's editor on each computer (ide.reported). */
+interface EditorReport {
+  who: string;
+  editor: string;
+  editor_version: string | null;
+  extension_version: string | null;
+  problems: string[];
+  last_report: string;
+}
+
+interface EditorReports {
+  days: number;
+  items: EditorReport[];
+  versions: Record<string, number>;
+  with_problems: number;
+}
+
 export function ConnectToolsPage() {
   const me = useMe().data;
   const qc = useQueryClient();
@@ -41,7 +59,13 @@ export function ConnectToolsPage() {
   const adopters = useQuery({ queryKey: ["adopters"], queryFn: () => api.get<AdoptersResponse>("/adopters") });
   const org = useQuery({ queryKey: ["organization"], queryFn: () => api.get<Organization>("/organization") });
   const [guide, setGuide] = useState<AdopterItem | null>(null);
+  const [showEditors, setShowEditors] = useState(false);
   const chosen = new Set(org.data?.adopters ?? []);
+  const editors = useQuery({
+    queryKey: ["ide-extensions"],
+    queryFn: () => api.get<EditorReports>("/ide/extensions"),
+    enabled: !!adopters.data?.items.some((a) => a.id === "vscode"),
+  });
 
   const toggle = async (id: string, on: boolean) => {
     const o = org.data;
@@ -121,6 +145,7 @@ export function ConnectToolsPage() {
                       <Text size="sm" c={C.body} mt="sm">
                         {a.governs}
                       </Text>
+                      {a.id === "vscode" && editors.data && <EditorsLine data={editors.data} onOpen={() => setShowEditors(true)} />}
                       {a.downloads.length > 0 && (
                         <Box mt="md" style={{ border: `1px solid ${C.lineSoft}`, borderRadius: 10 }}>
                           {a.downloads.map((d, n) => (
@@ -169,7 +194,94 @@ export function ConnectToolsPage() {
         </Stack>
       </QueryState>
       <GuideModal item={guide} onClose={() => setGuide(null)} />
+      {editors.data && <EditorsModal data={editors.data} opened={showEditors} onClose={() => setShowEditors(false)} />}
     </>
+  );
+}
+
+const newestFirst = (a: string, b: string) => b.localeCompare(a, undefined, { numeric: true });
+
+function EditorsLine({ data, onOpen }: { data: EditorReports; onOpen: () => void }) {
+  const n = data.items.length;
+  if (n === 0) {
+    return (
+      <Text size="sm" c="dimmed" mt="xs">
+        No editor has reported the Captain extension in the last {data.days} days.
+      </Text>
+    );
+  }
+  const versions = Object.entries(data.versions)
+    .sort(([a], [b]) => newestFirst(a, b))
+    .map(([v, count]) => `${v} on ${count}`)
+    .join(", ");
+  return (
+    <Group gap="xs" mt="xs" wrap="wrap">
+      <Text size="sm" c={C.body}>
+        Captain extension on {n} {n === 1 ? "computer" : "computers"}: version {versions}.
+      </Text>
+      {data.with_problems > 0 && (
+        <StatusBadge tone="warn" icon={IconAlertTriangle} size="sm">
+          {data.with_problems} {data.with_problems === 1 ? "needs" : "need"} attention
+        </StatusBadge>
+      )}
+      <Button size="compact-xs" variant="subtle" onClick={onOpen}>
+        Show editors
+      </Button>
+    </Group>
+  );
+}
+
+function EditorsModal({ data, opened, onClose }: { data: EditorReports; opened: boolean; onClose: () => void }) {
+  const newest = Object.keys(data.versions).sort(newestFirst)[0];
+  return (
+    <Modal opened={opened} onClose={onClose} title="Editors with the Captain extension" size="xl">
+      <Text size="sm" c="dimmed" mb="sm">
+        The latest daily report from each person's editor on each computer, in the last {data.days} days. Reports say which versions run and
+        whether the setup has a problem. They never include folder names, files or keys.
+      </Text>
+      <Table withTableBorder>
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th>Who</Table.Th>
+            <Table.Th>Editor</Table.Th>
+            <Table.Th>Extension</Table.Th>
+            <Table.Th>Last report</Table.Th>
+            <Table.Th>Setup</Table.Th>
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {data.items.map((i, k) => (
+            <Table.Tr key={k}>
+              <Table.Td>{i.who}</Table.Td>
+              <Table.Td>{[i.editor, i.editor_version].filter(Boolean).join(" ")}</Table.Td>
+              <Table.Td>
+                {i.extension_version ?? "—"}
+                {i.extension_version && newest && i.extension_version !== newest && (
+                  <Text span size="xs" c="dimmed">
+                    {" "}
+                    (older)
+                  </Text>
+                )}
+              </Table.Td>
+              <Table.Td title={when(i.last_report)}>{ago(i.last_report)}</Table.Td>
+              <Table.Td>
+                {i.problems.length ? (
+                  <Stack gap={4}>
+                    {i.problems.map((p) => (
+                      <Text key={p} size="sm">
+                        {p}
+                      </Text>
+                    ))}
+                  </Stack>
+                ) : (
+                  "Set up correctly"
+                )}
+              </Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
+    </Modal>
   );
 }
 
