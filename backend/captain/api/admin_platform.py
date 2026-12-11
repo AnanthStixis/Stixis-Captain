@@ -32,6 +32,7 @@ from captain.core.factory import BuiltCore
 from captain.core.identity.model import PrincipalRecord
 from captain.core.models import EventType, PrincipalType
 from captain.envfile import current_env
+from captain.version import running_version
 
 PLATFORM_ACTOR = "stixis-platform"
 CALL_TYPES = {"call.allowed", "call.masked", "call.refused", "tool.held", "tool.executed"}
@@ -139,4 +140,5 @@ def install_platform_routes(
             "calls_last_7_days": calls,
             "profile_updated_at": updated_at.isoformat() if updated_at else None,
             "checked_at": until.isoformat(),
+            "version": running_version(e),  # ADR-013: for the Stixis release view
         }

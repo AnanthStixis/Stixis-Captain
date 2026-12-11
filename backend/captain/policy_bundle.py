@@ -17,16 +17,32 @@ reviews (two approvers for Tier 1 changes — see .github/CODEOWNERS). Test file
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import subprocess
 from pathlib import Path
 
+from captain.core.attributes import rule_problems
+
 KEY_ID = "captain-policy"
+
+
+def check_attribute_rules(policies_dir: Path) -> None:
+    """Refuse to sign attribute rules (ADR-011) that are malformed: OPA would load them and
+    they would silently never match."""
+    data = policies_dir / "captain" / "data.json"
+    if not data.exists():
+        return
+    rules = json.loads(data.read_text(encoding="utf-8")).get("attribute_rules")
+    problems = rule_problems(rules)
+    if problems:
+        raise RuntimeError("attribute rules are not valid: " + "; ".join(problems[:10]))
 
 
 def build_signed_bundle(
     opa_bin: str, policies_dir: Path, signing_key: Path, out: Path, alg: str = "RS256"
 ) -> Path:
+    check_attribute_rules(policies_dir)
     # Run from the policies' parent with a relative path: on Windows OPA reads
     # "C:\\..." as "<prefix>:<path>".
     cmd = [

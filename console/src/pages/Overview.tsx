@@ -38,6 +38,7 @@ const PERIODS = [
 export const REASON_SHORT: Record<string, string> = {
   MODEL_NOT_ALLOWED: "Model not approved",
   TOOL_NOT_ALLOWED: "Tool not allowed",
+  ATTRIBUTE_RULE_BLOCKED: "Attribute rule",
   BUDGET_EXHAUSTED: "Over a budget limit",
   BUDGET_NOT_CONFIGURED: "No budget set",
   SECRET_DETECTED: "Password or secret",

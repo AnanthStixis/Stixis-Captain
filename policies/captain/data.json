@@ -1,7 +1,7 @@
 {
   "bundle": {
     "name": "captain-tier-policies",
-    "version": "0.5.0"
+    "version": "0.6.0"
   },
   "tiers": {
     "TIER_1": {
@@ -83,5 +83,6 @@
     "PERSONAL_LIFE": "family or personal life",
     "PERSONAL": "a personal matter"
   },
-  "tools": {}
+  "tools": {},
+  "attribute_rules": []
 }

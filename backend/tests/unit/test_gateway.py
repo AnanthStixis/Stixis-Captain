@@ -77,12 +77,22 @@ def prices() -> PriceCatalog:
     return c
 
 
+MEDIA = ("image-fixed", "image-tok", "tts")
+
+
 def gateway(
     tier: RiskTier = RiskTier.TIER_3, budget: int = 10_000_000, policy: Any = None
 ) -> tuple[CaptainCoreHarness, TestClient, dict[str, str]]:
     h = CaptainCoreHarness()
     m = h.core.m
     m.registry, m.prices = registry(), prices()
+    # Media models (ADR-012): priced per image, per token, and per 1M characters.
+    for alias, pm in (("image-fixed", "mock-image"), ("image-tok", "mock-image-tokens"),
+                      ("tts", "mock-tts")):  # fmt: skip
+        m.registry.upsert_model(ModelEntry(alias, "mock", pm, "eu"))
+    m.prices.add(ModelPrice("image-fixed", "mock", "v1", T0, 0, 0, per_image=40_000))
+    m.prices.add(ModelPrice("image-tok", "mock", "v1", T0, 5_000_000, 40_000_000))
+    m.prices.add(ModelPrice("tts", "mock", "v1", T0, 0, 0, per_m_chars=15_000_000))
     if policy:
         m.policy = policy
     from captain.core.guardrails.service import GuardrailService
@@ -92,7 +102,7 @@ def gateway(
     ctx = ctx.model_copy(
         update={
             "register_entry": ctx.register_entry.model_copy(
-                update={"allowed_models": frozenset(ALIASES)}
+                update={"allowed_models": frozenset(ALIASES + MEDIA)}
             )
         }
     )
@@ -337,7 +347,7 @@ def test_ide_continue_config_lists_allowed_models_without_the_key() -> None:
     r = c.get("/v1/ide/continue", headers=hdr)
     assert r.status_code == 200
     cfg = yaml.safe_load(r.text)
-    assert {m["model"] for m in cfg["models"]} == set(ALIASES)
+    assert {m["model"] for m in cfg["models"]} == set(ALIASES + MEDIA)
     assert all(m["provider"] == "openai" and m["apiBase"].endswith("/v1") for m in cfg["models"])
     assert hdr["Authorization"][7:] not in r.text
     assert c.get("/v1/ide/continue").status_code == 401
@@ -675,3 +685,109 @@ def test_status_refuses_a_retired_system_with_a_reason_the_extension_shows() -> 
     assert r.status_code == 403
     assert r.json()["error"]["code"] == "CONTEXT_UNRESOLVED"
     assert "retired" in r.json()["error"]["message"]
+
+
+# --------------------------------------------------------- images and speech (ADR-012)
+
+
+def settled(h: CaptainCoreHarness) -> list[dict[str, Any]]:
+    return [b["usage"] for t, b in ledger_types(h) if t == "usage.settled"]
+
+
+def test_images_are_governed_and_charged_per_image_returned() -> None:
+    h, tc, hdr = gateway()
+    r = tc.post(
+        "/v1/images/generations",
+        headers=hdr,
+        json={
+            "model": "image-fixed",
+            "prompt": "a lighthouse at dawn",
+            "n": 2,
+            "size": "1024x1024",
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert len(r.json()["data"]) == 2 and r.json()["data"][0]["b64_json"]
+    assert r.headers["x-captain-decision"] and r.headers["x-captain-request-id"]
+    assert settled(h)[-1]["cost"] == 2 * 40_000
+    assert settled(h)[-1]["source"] == "PROVIDER_REPORTED"  # the images the provider returned
+    assert h.budget("org:org-1") == {**h.budget("org:org-1"), "spent": 80_000, "reserved": 0}
+
+
+def test_token_priced_images_settle_on_the_tokens_the_provider_reports() -> None:
+    h, tc, hdr = gateway()
+    r = tc.post("/v1/images/generations", headers=hdr,
+                json={"model": "image-tok", "prompt": "a lighthouse at dawn"})  # fmt: skip
+    assert r.status_code == 200, r.text
+    usage = settled(h)[-1]
+    # 20 characters → 5 input tokens at $5/M, 272 image tokens at $40/M (mock-image-tokens).
+    assert usage["cost"] == -(-(5 * 5_000_000 + 272 * 40_000_000) // 1_000_000)
+    assert usage["source"] == "PROVIDER_REPORTED"
+    assert h.budget("org:org-1")["reserved"] == 0
+
+
+def test_an_image_prompt_is_masked_before_the_provider_sees_it() -> None:
+    body = {"model": "image-fixed", "prompt": "a poster for bob@example.com"}
+    _, tc_open, hdr_open = gateway()
+    _, tc_mask, hdr_mask = gateway(policy=RedactPolicy())
+    raw = tc_open.post("/v1/images/generations", headers=hdr_open, json=body)
+    masked = tc_mask.post("/v1/images/generations", headers=hdr_mask, json=body)
+    assert raw.status_code == masked.status_code == 200
+    assert masked.headers["x-captain-decision"] == "ALLOW_WITH_REDACTION"
+    # The mock image depends on the exact prompt it received.
+    assert raw.json()["data"][0]["b64_json"] != masked.json()["data"][0]["b64_json"]
+
+
+def test_speech_returns_audio_and_is_charged_per_character() -> None:
+    h, tc, hdr = gateway()
+    r = tc.post(
+        "/v1/audio/speech",
+        headers=hdr,
+        json={"model": "tts", "input": "Hello team", "voice": "alloy", "response_format": "wav"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.content.startswith(b"MOCKAUDIO") and r.headers["content-type"] == "audio/wav"
+    assert r.headers["x-captain-decision"]
+    usage = settled(h)[-1]
+    assert usage["cost"] == -(-10 * 15_000_000 // 1_000_000)  # 10 characters at $15 per 1M
+    assert usage["source"] == "ESTIMATED"  # computed from the characters: not reported
+    assert h.budget("org:org-1")["reserved"] == 0
+
+
+def test_speech_text_and_instructions_are_masked_before_the_provider() -> None:
+    body = {"model": "tts", "input": "Call bob@example.com", "voice": "alloy",
+            "instructions": "Sound like bob@example.com"}  # fmt: skip
+    _, tc_open, hdr_open = gateway()
+    _, tc_mask, hdr_mask = gateway(policy=RedactPolicy())
+    raw = tc_open.post("/v1/audio/speech", headers=hdr_open, json=body)
+    masked = tc_mask.post("/v1/audio/speech", headers=hdr_mask, json=body)
+    assert raw.status_code == masked.status_code == 200
+    assert raw.content != masked.content  # the mock audio depends on the exact text
+
+
+def test_media_without_a_price_of_its_kind_is_refused_before_the_provider() -> None:
+    h, tc, hdr = gateway()
+    # claude-sonnet has token prices only: it cannot be priced per character.
+    r = tc.post("/v1/audio/speech", headers=hdr,
+                json={"model": "claude-sonnet", "input": "hi", "voice": "alloy"})  # fmt: skip
+    assert r.status_code == 403 and r.json()["error"]["code"] == "MODEL_NOT_PRICED"
+    r = tc.post("/v1/images/generations", headers=hdr, json={"model": "unpriced", "prompt": "x"})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "MODEL_NOT_PRICED"
+    assert settled(h) == [] and h.budget("org:org-1")["spent"] == 0
+
+
+def test_media_requests_are_checked_and_image_or_audio_input_is_refused() -> None:
+    _, tc, hdr = gateway()
+    post = lambda path, **kw: tc.post(path, headers=hdr, json=kw)  # noqa: E731
+    assert post("/v1/images/generations", model="image-fixed", prompt="x", n=5).status_code == 422
+    r = post("/v1/images/generations", model="image-fixed", prompt="x", stream=True)
+    assert r.status_code == 422  # streaming partial images is not offered
+    assert post("/v1/audio/speech", model="tts", input="x" * 4097, voice="a").status_code == 422
+    r = post("/v1/images/generations", model="not-in-registry", prompt="x")
+    assert r.status_code == 403 and r.json()["error"]["code"] == "MODEL_NOT_REGISTERED"
+    for path in ("/v1/audio/transcriptions", "/v1/audio/translations", "/v1/images/edits",
+                 "/v1/images/variations"):  # fmt: skip
+        r = tc.post(path, headers=hdr, files={"file": ("a.wav", b"RIFF")})
+        assert r.status_code == 501 and r.json()["error"]["code"] == "NOT_SUPPORTED", path
+    r = tc.post("/v1/images/generations", json={"model": "image-fixed", "prompt": "x"})
+    assert r.status_code == 401

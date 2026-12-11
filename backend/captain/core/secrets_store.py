@@ -94,14 +94,58 @@ class AzureKeyVaultWrapper:
             raise SecretsUnavailableError(f"Key Vault unwrap failed: {type(e).__name__}") from e
 
 
+class AwsKmsWrapper:
+    """A symmetric AWS KMS key (Encrypt / Decrypt). The key never leaves KMS; the
+    encryption context ties each wrapped key to this use. Automatic key rotation keeps
+    earlier key material, so keys wrapped before a rotation still unwrap. `kms_client` is
+    a boto3 KMS client."""
+
+    CONTEXT = {"purpose": "captain-dek"}
+
+    def __init__(self, kms_client: Any, kms_key_arn: str, key_id: str) -> None:
+        self._kms = kms_client
+        self._arn = kms_key_arn
+        self.key_id = key_id
+
+    @staticmethod
+    def from_key_arn(arn: str) -> AwsKmsWrapper:
+        from captain.core.ledger.signers import parse_kms_key_arn
+
+        region, key = parse_kms_key_arn(arn)  # first: a wrong setting is named without boto3
+        import boto3  # optional extra: ".[aws]"
+
+        return AwsKmsWrapper(boto3.client("kms", region_name=region), arn, f"awskms-{key}")
+
+    def wrap(self, dek: bytes) -> bytes:
+        try:
+            out = self._kms.encrypt(KeyId=self._arn, Plaintext=dek, EncryptionContext=self.CONTEXT)
+            return bytes(out["CiphertextBlob"])
+        except Exception as e:
+            raise SecretsUnavailableError(f"KMS encrypt failed: {type(e).__name__}") from e
+
+    def unwrap(self, wrapped: bytes) -> bytes:
+        try:
+            out = self._kms.decrypt(
+                KeyId=self._arn, CiphertextBlob=wrapped, EncryptionContext=self.CONTEXT
+            )
+            return bytes(out["Plaintext"])
+        except Exception as e:
+            raise SecretsUnavailableError("the stored key cannot be unwrapped") from e
+
+
 def build_wrapper(spec: str) -> KeyWrapper:
-    """`hex:<64 hex>` (development) or `azurekv:<Key Vault RSA key URL>`."""
+    """`hex:<64 hex>` (development), `azurekv:<Key Vault RSA key URL>` or
+    `awskms:<KMS symmetric key ARN>`."""
     kind, _, rest = spec.partition(":")
     if kind == "hex":
         return LocalKeyWrapper(bytes.fromhex(rest))
     if kind == "azurekv":
         return AzureKeyVaultWrapper.from_key_url(rest)
-    raise ValueError("CAPTAIN_SECRETS_KEY must be hex:<64 hex> or azurekv:<key URL>")
+    if kind == "awskms":
+        return AwsKmsWrapper.from_key_arn(rest)
+    raise ValueError(
+        "CAPTAIN_SECRETS_KEY must be hex:<64 hex>, azurekv:<key URL> or awskms:<key ARN>"
+    )
 
 
 @dataclass(frozen=True, slots=True)

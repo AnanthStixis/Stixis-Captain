@@ -50,6 +50,17 @@ interface Price {
   model: string;
   input_usd_per_m: number;
   output_usd_per_m: number;
+  /** Media (ADR-012): image models without token usage, and speech. */
+  usd_per_image?: number | null;
+  usd_per_m_chars?: number | null;
+}
+
+/** The media part of a price, e.g. "$0.04 per image", or "" when there is none. */
+export function mediaPrice(p: Price | undefined): string {
+  const parts: string[] = [];
+  if (p?.usd_per_image != null) parts.push(`$${p.usd_per_image} per image`);
+  if (p?.usd_per_m_chars != null) parts.push(`$${p.usd_per_m_chars} per 1M characters`);
+  return parts.join(" · ");
 }
 
 const KINDS: { value: string; label: string; about: string }[] = [
@@ -149,14 +160,20 @@ function cell(c: string, v: unknown, first: boolean): ReactNode {
   return String(v);
 }
 
+const optionalNumber = (v: number | string | undefined) =>
+  v === undefined || v === "" ? null : Number(v);
+
 const setPrice = (
   alias: string,
   input: number | string,
   output: number | string,
+  media: { perImage?: number | string; perMChars?: number | string } = {},
 ) =>
   api.put(`/prices/${encodeURIComponent(alias)}`, {
     input_usd_per_m: Number(input),
     output_usd_per_m: Number(output),
+    usd_per_image: optionalNumber(media.perImage),
+    usd_per_m_chars: optionalNumber(media.perMChars),
   });
 
 export function RegistryPage() {
@@ -268,6 +285,11 @@ export function RegistryPage() {
                             {p ? (
                               <Text span size="sm" className="tnum">
                                 ${p.input_usd_per_m} · ${p.output_usd_per_m}
+                                {mediaPrice(p) && (
+                                  <Text span size="xs" c="dimmed" display="block">
+                                    {mediaPrice(p)}
+                                  </Text>
+                                )}
                               </Text>
                             ) : (
                               <StatusBadge tone="crit" icon={IconAlertTriangle} size="sm">
@@ -445,6 +467,8 @@ export function SetPrice({
   const [output, setOutput] = useState<number | string>(
     current?.output_usd_per_m ?? "",
   );
+  const [perImage, setPerImage] = useState<number | string>(current?.usd_per_image ?? "");
+  const [perMChars, setPerMChars] = useState<number | string>(current?.usd_per_m_chars ?? "");
   const [busy, setBusy] = useState(false);
   return (
     <Modal opened onClose={onClose} title={`Price of ${alias}`} centered>
@@ -455,6 +479,33 @@ export function SetPrice({
           onInput={setInput}
           onOutput={setOutput}
         />
+        <Stack gap={4}>
+          <Text size="sm" fw={500}>
+            Image and speech models (optional)
+          </Text>
+          <Text size="xs" c="dimmed">
+            For image models that report no tokens (for example dall-e-3), and for text to speech.
+            Leave empty for chat models. A price per image is used instead of token prices.
+          </Text>
+          <Group grow>
+            <NumberInput
+              label="Per image (US$)"
+              placeholder="e.g. 0.04"
+              min={0}
+              decimalScale={4}
+              value={perImage}
+              onChange={setPerImage}
+            />
+            <NumberInput
+              label="Per 1M characters (US$)"
+              placeholder="e.g. 15"
+              min={0}
+              decimalScale={4}
+              value={perMChars}
+              onChange={setPerMChars}
+            />
+          </Group>
+        </Stack>
         <Text size="xs" c="dimmed">
           A new price applies from now on; earlier calls keep the price they
           were costed with.
@@ -469,7 +520,7 @@ export function SetPrice({
             onClick={async () => {
               setBusy(true);
               try {
-                await setPrice(alias, input, output);
+                await setPrice(alias, input, output, { perImage, perMChars });
                 notifyOk("Price saved");
                 await qc.invalidateQueries({ queryKey: ["prices"] });
                 onClose();

@@ -121,6 +121,7 @@ class PgIdentityStore:
             roles=frozenset(r.roles or ()),
             active=r.active,
             job_title=r.job_title,
+            attributes=dict(r.attributes or {}),
         )
 
     def put_principal(self, record: PrincipalRecord) -> None:
@@ -134,6 +135,7 @@ class PgIdentityStore:
             "roles": sorted(record.roles),
             "active": record.active,
             "job_title": record.job_title,
+            "attributes": dict(record.attributes),
         }
         stmt = pg_insert(s.principals).values(**row)
         stmt = stmt.on_conflict_do_update(
@@ -621,6 +623,8 @@ def _price_row(r: Any) -> ModelPrice:
         r.cached_input_per_m,
         r.cache_write_per_m,
         r.currency,
+        r.per_image,
+        r.per_m_chars,
     )
 
 
@@ -638,6 +642,8 @@ def save_price(engine: Engine, p: ModelPrice) -> None:
                 cached_input_per_m=p.cached_input_per_m,
                 cache_write_per_m=p.cache_write_per_m,
                 currency=p.currency,
+                per_image=p.per_image,
+                per_m_chars=p.per_m_chars,
             )
         )
 

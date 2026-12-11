@@ -605,6 +605,43 @@ def test_policy_view_and_simulator_are_read_only_questions(env: Any) -> None:
     assert c.post("/admin/v1/policy/simulate", json=body).status_code == 401
 
 
+def test_attribute_rules_show_on_the_policy_page_and_can_be_simulated(env: Any) -> None:
+    h, c = env
+    rule = {
+        "id": "hr-no-restricted",
+        "effect": "block",
+        "message": "Not for HR.",
+        "when": [
+            {"attr": "principal.department", "any_of": ["HR"]},
+            {"attr": "register.data_classification", "none_of": ["public", "internal"]},
+        ],
+    }
+    data = {"bundle": {}, "tiers": {}, "attribute_rules": [rule]}
+    h.core.m.policy.data = data.get  # type: ignore[attr-defined]
+    got = c.get("/admin/v1/policy", headers=H()).json()
+    assert got["attribute_rules"] == [
+        {
+            **rule,
+            "summary": "principal.department is HR and "
+            "register.data_classification is not public or internal",
+        }
+    ]
+    seen: list[dict[str, Any]] = []
+    real = h.core.m.policy.evaluate
+    h.core.m.policy.evaluate = lambda p: seen.append(p) or real(p)  # type: ignore[method-assign]
+    body = {
+        "roles": ["developer"],
+        "person_attributes": {"Department": " HR "},
+        "system_attributes": {"data_classification": "restricted"},
+    }
+    assert c.post("/admin/v1/policy/simulate", headers=H(), json=body).status_code == 200
+    assert seen[-1]["principal"]["attributes"] == {"department": "HR"}
+    assert seen[-1]["principal"]["roles"] == ["developer"]
+    assert seen[-1]["register"]["attributes"] == {"data_classification": "restricted"}
+    bad = {"system_attributes": {"tier": "x"}}
+    assert c.post("/admin/v1/policy/simulate", headers=H(), json=bad).status_code == 422
+
+
 def test_rate_limits_can_be_defined_and_listed_and_are_recorded(env: Any) -> None:
     h, c = env
     body = {"scope": "tool:demo.create_issue", "requests_per_minute": 5}
@@ -741,6 +778,17 @@ def test_a_price_set_on_the_console_is_used_at_once(env: Any) -> None:
     assert listed["new-model"]["output_usd_per_m"] == 0.6
     assert c.put("/admin/v1/prices/nope", headers=H(),
                  json={"input_usd_per_m": 1, "output_usd_per_m": 1}).status_code == 404  # fmt: skip
+    # Media prices (ADR-012): per image and per 1M characters, shown and recorded.
+    r = c.put("/admin/v1/prices/new-model", headers=H(), json={
+        "input_usd_per_m": 0, "output_usd_per_m": 0, "usd_per_image": 0.04,
+        "usd_per_m_chars": 15})  # fmt: skip
+    assert r.status_code == 200, r.text
+    p = cat.price_at("new-model")
+    assert (p.per_image, p.per_m_chars) == (40_000, 15_000_000)
+    listed = {x["model"]: x for x in c.get("/admin/v1/prices", headers=H()).json()}
+    assert (listed["new-model"]["usd_per_image"], listed["new-model"]["usd_per_m_chars"]) == (
+        0.04, 15.0,
+    )  # fmt: skip
 
 
 def test_a_gateway_picks_up_a_price_stored_elsewhere() -> None:

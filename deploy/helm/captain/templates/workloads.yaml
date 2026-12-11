@@ -13,8 +13,9 @@ azure.workload.identity/use: "true"
 {{- end }}
 {{- end }}
 {{- define "captain.secretsVolume" -}}
-{{- if .Values.azure.enabled }}
-# Mounting the Key Vault CSI volume is what syncs Key Vault secrets into existingSecret.
+{{- if or .Values.azure.enabled .Values.aws.enabled }}
+# Mounting the CSI volume is what syncs Key Vault / Secrets Manager secrets into
+# existingSecret.
 volumes:
   - name: kv-secrets
     csi:
@@ -24,7 +25,7 @@ volumes:
 {{- end }}
 {{- end }}
 {{- define "captain.secretsMount" -}}
-{{- if .Values.azure.enabled }}
+{{- if or .Values.azure.enabled .Values.aws.enabled }}
 volumeMounts:
   - { name: kv-secrets, mountPath: /mnt/secrets, readOnly: true }
 {{- end }}
@@ -55,6 +56,7 @@ spec:
           ports: [{ containerPort: {{ $a.port }} }]
           envFrom: [{ secretRef: { name: {{ $root.Values.existingSecret }} } }]
           env:
+            - { name: CAPTAIN_VERSION, value: {{ $root.Values.image.tag | quote }} } # ADR-013
             {{- range $k, $v := $root.Values.env }}
             - { name: {{ $k }}, value: {{ $v | quote }} }
             {{- end }}
@@ -96,6 +98,7 @@ spec:
           command: ["python", "-m", "captain.workers"]
           envFrom: [{ secretRef: { name: {{ .Values.existingSecret }} } }]
           env:
+            - { name: CAPTAIN_VERSION, value: {{ .Values.image.tag | quote }} } # ADR-013
             {{- range $k, $v := .Values.env }}
             - { name: {{ $k }}, value: {{ $v | quote }} }
             {{- end }}

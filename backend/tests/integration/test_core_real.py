@@ -180,7 +180,7 @@ def test_real_policy_decisions(real) -> None:  # type: ignore[no-untyped-def]
     assert (ok.decision, ok.policy_bundle, ok.policy_version) == (
         DecisionType.ALLOW,
         "captain-tier-policies",
-        "0.5.0",
+        "0.6.0",
     )
     assert "captain.tier.TIER_2" in ok.matched_policy_ids
     capped = built.core.decide(_model(ctx, max_tokens=None))

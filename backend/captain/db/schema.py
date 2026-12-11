@@ -21,6 +21,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
@@ -47,6 +48,7 @@ principals = Table(
     Column("roles", ARRAY(String(64)), nullable=False, server_default="{}"),
     Column("active", Boolean, nullable=False, server_default="true"),
     Column("job_title", String(128)),
+    Column("attributes", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
 )  # fmt: skip
 
 virtual_keys = Table(
@@ -172,6 +174,8 @@ model_prices = Table(
     Column("cached_input_per_m", BigInteger),
     Column("cache_write_per_m", BigInteger),
     Column("currency", String(3), nullable=False),
+    Column("per_image", BigInteger),  # media prices (ADR-012)
+    Column("per_m_chars", BigInteger),
 )  # fmt: skip
 
 # ---------------------------------------------------------------- ledger (C8)
@@ -313,6 +317,14 @@ cp_companies = Table(
     Column("updated_at", TS, nullable=False),
 )  # fmt: skip
 
+# Release channels (ADR-013): the version Stixis has set for each channel.
+cp_release_channels = Table(
+    "cp_release_channels", metadata,
+    Column("name", String(16), primary_key=True),
+    Column("doc", JSONB, nullable=False),
+    Column("updated_at", TS, nullable=False),
+)  # fmt: skip
+
 APPEND_ONLY_TABLES = ("evidence_ledger",)
 
 # Tables created by later migrations. Revision 0001 must not create them.
@@ -326,4 +338,5 @@ TABLES_SINCE = {
     "0010": ("organization",),
     "0011": ("provider_secrets",),
     "0012": ("cp_companies",),
+    "0016": ("cp_release_channels",),
 }

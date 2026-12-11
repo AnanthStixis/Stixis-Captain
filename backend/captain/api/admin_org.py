@@ -36,6 +36,7 @@ from captain.api.org import (
 from captain.api.signin_mail import SignInMailer
 from captain.api.sso_live import SsoSetupError
 from captain.core.admin import AdminActor, AdminService
+from captain.core.attributes import RESERVED_PERSON_KEYS, clean_attributes
 from captain.core.engine import admin_event
 from captain.core.factory import BuiltCore
 from captain.core.identity.model import KeyStatus, PrincipalRecord
@@ -61,6 +62,13 @@ class NewUserBody(_Body):
     team: str | None = Field(default=None, max_length=128)
     job_title: str | None = Field(default=None, max_length=128)
     roles: list[str] = Field(default_factory=list, max_length=10)
+    # Facts for attribute rules (ADR-011), e.g. {"department": "HR", "location": "DE"}.
+    attributes: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("attributes")
+    @classmethod
+    def _attributes(cls, v: dict[str, str]) -> dict[str, str]:
+        return clean_attributes(v, RESERVED_PERSON_KEYS)
 
 
 class UpdateUserBody(_Body):
@@ -69,6 +77,12 @@ class UpdateUserBody(_Body):
     job_title: str | None = Field(default=None, max_length=128)
     roles: list[str] | None = Field(default=None, max_length=10)
     active: bool | None = None
+    attributes: dict[str, str] | None = None  # replaces all of them when given
+
+    @field_validator("attributes")
+    @classmethod
+    def _attributes(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        return None if v is None else clean_attributes(v, RESERVED_PERSON_KEYS)
 
 
 class InviteBody(_Body):
@@ -125,7 +139,13 @@ def user_view(p: PrincipalRecord) -> dict[str, Any]:
         "job_title": p.job_title,
         "roles": sorted(p.roles),
         "active": p.active,
+        "attributes": dict(p.attributes),
     }
+
+
+def attributes_text(attrs: dict[str, str]) -> str:
+    """Attributes as one line for the evidence, e.g. "department=HR; location=DE"."""
+    return "; ".join(f"{k}={v}" for k, v in sorted(attrs.items()))
 
 
 def install_org_routes(
@@ -237,12 +257,14 @@ def install_org_routes(
             team_id=same_team(queries, body.team),
             roles=roles,
             job_title=(body.job_title or "").strip() or None,
+            attributes=body.attributes,
         )
-        record(
-            EventType.USER_CHANGED,
-            a.id,
-            {"user": email, "action": "created", "roles": ",".join(sorted(roles))},
-        )
+        created: dict[str, Any] = {
+            "user": email, "action": "created", "roles": ",".join(sorted(roles))
+        }  # fmt: skip
+        if body.attributes:
+            created["attributes"] = attributes_text(body.attributes)
+        record(EventType.USER_CHANGED, a.id, created)
         ids.put_principal(rec)
         return user_view(rec)
 
@@ -277,8 +299,12 @@ def install_org_routes(
             job_title=((body.job_title or "").strip() or None)
             if "job_title" in body.model_fields_set
             else old.job_title,
+            attributes=old.attributes if body.attributes is None else body.attributes,
         )
         details: dict[str, Any] = {"user": old.id, "roles": ",".join(sorted(roles))}
+        if dict(new.attributes) != dict(old.attributes):
+            # Attributes decide what attribute rules allow, so every change is evidence.
+            details["attributes"] = attributes_text(dict(new.attributes)) or "(none)"
         if old.active and not new.active:
             # Safety-increasing: take effect first (record, then revoke every live key).
             ids.put_principal(new)

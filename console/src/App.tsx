@@ -32,6 +32,7 @@ import {
   IconBuildingSkyscraper,
   IconPlugConnected,
   IconPower,
+  IconRocket,
   IconScale,
   IconShieldCheck,
   IconBellRinging,
@@ -69,6 +70,7 @@ import { BudgetsPage } from "./pages/Budgets";
 import { EventsPage } from "./pages/Events";
 import { AiKeysPage } from "./pages/AiKeys";
 import { CompaniesPage } from "./pages/Companies";
+import { ReleasesPage } from "./pages/Releases";
 import { StixisDashboardPage } from "./pages/StixisDashboard";
 import { ConnectToolsPage } from "./pages/ConnectTools";
 import { KeysPage } from "./pages/Keys";
@@ -262,6 +264,14 @@ export const NAV: NavItem[] = [
     needs: "companies:write",
     element: <CompaniesPage />,
   },
+  {
+    path: "/releases",
+    group: "main",
+    label: "Releases (Stixis)",
+    icon: IconRocket,
+    needs: "companies:write",
+    element: <ReleasesPage />,
+  },
 ];
 
 /** /accept-invite#token=…: a one-time org-admin invite. The token travels in the URL
@@ -339,6 +349,7 @@ function AuthFrame({ children, footer }: { children: ReactNode; footer?: ReactNo
 const STIXIS_MENU = [
   { path: "/stixis", label: "Dashboard", group: "main" },
   { path: "/companies", label: "Companies", group: "main" },
+  { path: "/releases", label: "Releases", group: "main" },
   { path: "/users", label: "Stixis staff", group: "access" },
   { path: "/audit", label: "Audit", group: "reports" },
 ];

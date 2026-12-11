@@ -147,6 +147,28 @@ class OpenAICompatibleClient:
         data: dict[str, Any] = r.json()
         return data
 
+    def _post(self, url: str, headers: dict[str, str], payload: dict[str, Any]) -> httpx.Response:
+        try:
+            r = self._client.post(url, headers=headers, json=payload)
+        except (httpx.TimeoutException, httpx.TransportError) as e:
+            raise ProviderError(f"provider unreachable: {type(e).__name__}", None, True) from e
+        if r.status_code >= 400:
+            raise self._fail(r.status_code, r.text)
+        return r
+
+    def images(self, target: ProviderTarget, body: dict[str, Any]) -> dict[str, Any]:
+        """OpenAI-compatible POST {base_url}/images/generations (ADR-012)."""
+        url, headers, payload = self._req(target, body, "/images/generations")
+        data: dict[str, Any] = self._post(url, headers, payload).json()
+        return data
+
+    def speech(self, target: ProviderTarget, body: dict[str, Any]) -> tuple[bytes, str]:
+        """OpenAI-compatible POST {base_url}/audio/speech (ADR-012): the audio bytes and
+        their content type."""
+        url, headers, payload = self._req(target, body, "/audio/speech")
+        r = self._post(url, headers, payload)
+        return r.content, r.headers.get("content-type", "application/octet-stream")
+
     def stream(self, target: ProviderTarget, body: dict[str, Any]) -> Iterator[dict[str, Any]]:
         """Yields parsed chunk objects. Errors before the first chunk are retryable
         (nothing was sent to the caller yet); errors mid-stream are not."""

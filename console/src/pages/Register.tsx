@@ -35,6 +35,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { SafeDeleteModal } from "../components/SafeDelete";
+import { AttributesInput, attributesToText, textToAttributes } from "../components/Attributes";
 import { api, ApiError, type RegisterEntry, type UserView } from "../api";
 import { can, useMe } from "../App";
 import {
@@ -427,6 +428,7 @@ export function EntryModal({
   const [models, setModels] = useState<string[]>(entry?.allowed_models ?? []);
   const [highRisk, setHighRisk] = useState(entry?.eu_ai_act_high_risk ?? false);
   const [active, setActive] = useState(entry?.active ?? true);
+  const [attrs, setAttrs] = useState(attributesToText(entry?.attributes));
   const [approval, setApproval] = useState("");
   const [needsApproval, setNeedsApproval] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -503,6 +505,12 @@ export function EntryModal({
           onChange={setModels}
           placeholder="e.g. gpt-4o, claude-sonnet"
         />
+        <AttributesInput
+          value={attrs}
+          onChange={setAttrs}
+          description="Facts that attribute rules in your policy can test, one per line, e.g. its data classification. Changes are recorded as evidence."
+          placeholder={"data_classification = confidential\nresidency = eu"}
+        />
         <Switch
           label="Counts as high-risk under the EU AI Act (needs Critical or High)"
           checked={highRisk}
@@ -538,6 +546,11 @@ export function EntryModal({
             loading={busy}
             disabled={(isNew && !name.trim()) || !purpose.trim() || !owner}
             onClick={async () => {
+              const parsed = textToAttributes(attrs);
+              if (parsed.error) {
+                notifyError(new Error(parsed.error));
+                return;
+              }
               setBusy(true);
               const id = entry?.id ?? newId(name, taken);
               try {
@@ -555,6 +568,7 @@ export function EntryModal({
                     allowed_tools: entry?.allowed_tools ?? [],
                     eu_ai_act_high_risk: highRisk,
                     active,
+                    attributes: parsed.attributes,
                   },
                   approval_ref: approval.trim() || null,
                 });

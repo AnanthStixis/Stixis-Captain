@@ -45,12 +45,14 @@ def denied_handler(app: FastAPI) -> None:
 class Client:
     """A client company's install: platform endpoints only, with its own Core."""
 
-    def __init__(self, token: str | None) -> None:
+    def __init__(self, token: str | None, version: str | None = None) -> None:
         self.h = CaptainCoreHarness()
         self.org = InMemoryOrganizationStore()
         self.invites = InviteService(InMemoryStateStore(ttl_s=3600), sso_enabled=lambda: False)
         self.app = FastAPI()
         env = {"CAPTAIN_PLATFORM_TOKEN": token} if token else {}
+        if version:
+            env["CAPTAIN_VERSION"] = version  # Helm sets it from the image tag (ADR-013)
         install_platform_routes(self.app, self.h.built, InMemoryAdminQueries(self.h.built.infra),
                                 self.org, self.invites, env)  # fmt: skip
         self.http = TestClient(self.app)
@@ -135,7 +137,8 @@ def test_full_flow() -> None:
     s = view["last_summary"]
     assert s["company_name"] == "ABC Pvt Ltd" and s["org_admins"] == 1 and s["users"] == 1
     allowed = {"company_name", "adopters", "checklist_done", "users", "org_admins",
-               "active_keys", "calls_last_7_days", "profile_updated_at", "checked_at"}  # fmt: skip
+               "active_keys", "calls_last_7_days", "profile_updated_at", "checked_at",
+               "version"}  # fmt: skip
     assert set(s) <= allowed  # counts and settings only, never evidence
 
     # The token never appears in the company list, the Stixis ledger or the client ledger.
@@ -463,3 +466,120 @@ def test_restore_after_a_failed_destroy_only_if_nothing_was_removed(
     assert cp.post("/admin/v1/companies/abc/destroy", json=NAMED).status_code == 502
     r = cp.post(RESTORE)
     assert r.status_code == (200 if restorable else 409), r.text
+
+
+# ------------------------------------------------------------------ releases (ADR-013)
+
+
+def test_release_channels_show_which_installs_need_an_upgrade() -> None:
+    """Stixis sets each channel's version; each install reports the version it runs."""
+    holder: dict[str, Client] = {}
+
+    class Late:  # the install exists only after its token is known
+        def request(self, *a: Any, **kw: Any) -> Any:
+            return holder["c"].http.request(*a, **kw)
+
+    h = CaptainCoreHarness()
+    app = FastAPI()
+    denied_handler(app)
+    secrets = SecretsService(InMemorySecretStore(), LocalKeyWrapper(bytes(range(32))))
+    install_controlplane_routes(app, h.built, lambda: AdminActor("ops@stixis.example",
+                                frozenset({"platform-admin"})), InMemoryCompanyStore(), secrets,
+                                Late())  # type: ignore[arg-type]  # fmt: skip
+    cp = TestClient(app)
+    cp.post("/admin/v1/companies", json=NEW)
+    cp.post("/admin/v1/companies", json={**NEW, "code": "xyz"})
+    token, files = token_from_files(cp)
+    assert "image:" not in files["helm-values-extra.yaml"]  # no version set yet
+    holder["c"] = Client(token, version="0.9.2")
+    cp.put("/admin/v1/companies/abc/install", json={"admin_url": INSTALL})
+
+    def rows() -> dict[str, dict[str, Any]]:
+        return {r["code"]: r for r in cp.get("/admin/v1/releases").json()["companies"]}
+
+    rel = cp.get("/admin/v1/releases").json()
+    assert [(c["name"], c["version"]) for c in rel["channels"]] == [
+        ("stable", None), ("early", None)]  # fmt: skip
+    assert rel["shared_version"] is None  # not a shared Captain
+    assert rows()["abc"]["state"] == "no_target" and rows()["abc"]["channel"] == "stable"
+
+    # Stixis puts 0.9.3 on the stable channel; abc's install has not been checked since.
+    r = cp.put("/admin/v1/releases/stable", json={"version": "0.9.3", "notes": "Fixes"})
+    assert r.status_code == 200 and r.json()["updated_by"] == "ops@stixis.example"
+    assert cp.put("/admin/v1/releases/beta", json={"version": "1.0"}).status_code == 404
+    assert cp.put("/admin/v1/releases/stable", json={"version": "0.9 3"}).status_code == 422
+    assert rows()["abc"]["state"] == "not_reported"
+    assert cp.post("/admin/v1/companies/abc/refresh").json()["last_summary"]["version"] == "0.9.2"
+    abc = rows()["abc"]
+    assert (abc["running"], abc["target"], abc["state"]) == ("0.9.2", "0.9.3", "upgrade_due")
+    assert rows()["xyz"]["state"] == "not_reported"  # never installed
+    counts = cp.get("/admin/v1/releases").json()["counts"]
+    assert counts == {"up_to_date": 0, "upgrade_due": 1, "not_reported": 1, "no_target": 0,
+                      "shared": 0}  # fmt: skip
+    dash = cp.get("/admin/v1/companies/dashboard").json()
+    assert dash["releases"]["upgrade_due"] == 1
+    assert any(a["reason"] == "Runs version 0.9.2; should run 0.9.3"
+               for a in dash["needs_attention"])  # fmt: skip
+    _, files = token_from_files(cp)
+    assert 'tag: "0.9.3"' in files["helm-values-extra.yaml"]
+    assert "--set image.tag=<version>" in files["README.txt"]
+
+    # Pinned while the client tests: the pin is the target, not the channel.
+    url = "/admin/v1/companies/abc/release"
+    r = cp.put(url, json={"channel": "early", "pinned_version": "0.9.2"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["target"], r.json()["state"]) == ("0.9.2", "up_to_date")
+    assert cp.put(url, json={"channel": "nightly"}).status_code == 422
+    assert cp.put(url, json={"channel": "early"}).json()["state"] == "no_target"  # pin removed
+    cp.put("/admin/v1/releases/early", json={"version": "0.9.2"})
+    assert rows()["abc"]["state"] == "up_to_date"
+
+    store = h.built.infra.ledger_store
+    assert isinstance(store, InMemoryLedgerStore)
+    ledger = json.dumps([b for (_p, _t, b) in store.outbox.values()])
+    for action in ("set the release channel to early for", "pinned version 0.9.2 for",
+                   "removed the version pin of", '"version": "0.9.3"'):  # fmt: skip
+        assert action in ledger, action
+    from captain.api.describe import describe
+
+    said = describe({"event_type": "company.changed", "principal_id": "ops@stixis.example",
+                     "details": {"channel": "stable", "version": "0.9.3"}})  # fmt: skip
+    assert "set the stable release channel to version 0.9.3." in said["headline"]
+
+
+def test_companies_on_a_shared_captain_run_its_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CAPTAIN_VERSION", "1.4.0")
+    h = CaptainCoreHarness()
+    app = FastAPI()
+    denied_handler(app)
+    secrets = SecretsService(InMemorySecretStore(), LocalKeyWrapper(bytes(range(32))))
+    install_controlplane_routes(
+        app, h.built, lambda: AdminActor("ops@stixis.example", frozenset({"platform-admin"})),
+        InMemoryCompanyStore(), secrets, provision=lambda code: f"https://{code}.stixis.test",
+    )  # fmt: skip
+    cp = TestClient(app)
+    assert cp.post("/admin/v1/companies", json=NEW).status_code == 200
+    rel = cp.get("/admin/v1/releases").json()
+    assert rel["shared_version"] == "1.4.0"
+    row = rel["companies"][0]
+    assert (row["state"], row["running"], row["target"], row["channel"]) == (
+        "shared", "1.4.0", "1.4.0", None)  # fmt: skip
+    r = cp.put("/admin/v1/companies/abc/release", json={"channel": "early"})
+    assert r.status_code == 409 and r.json()["detail"]["error"] == "SHARED"
+
+
+def test_only_platform_admins_see_or_change_releases() -> None:
+    _, other = stixis(None, frozenset({"org-admin"}))
+    assert other.get("/admin/v1/releases").status_code == 403
+    assert other.put("/admin/v1/releases/stable", json={"version": "1.0"}).status_code == 403
+    r = other.put("/admin/v1/companies/abc/release", json={"channel": "early"})
+    assert r.status_code == 403
+
+
+def test_the_running_version_is_the_image_tag() -> None:
+    from captain.version import running_version
+
+    assert running_version({"CAPTAIN_VERSION": "0.9.3"}) == "0.9.3"
+    assert running_version({"CAPTAIN_VERSION": " 1.2.0-rc.1 "}) == "1.2.0-rc.1"
+    assert running_version({"CAPTAIN_VERSION": "bad tag!"}) != "bad tag!"
+    assert running_version({}) != ""

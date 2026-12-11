@@ -8,7 +8,8 @@ variables by the client's secret store; they are never in code or config files.
 | CAPTAIN_DATABASE_URL              | yes      | postgresql+psycopg://user:pw@host:5432/db       |
 | CAPTAIN_KEY_PEPPER                | yes      | ≥ 32 bytes as hex; HMAC pepper for virtual keys |
 | CAPTAIN_OPA_URL                   |          | default http://127.0.0.1:8181                   |
-| CAPTAIN_LEDGER_KEY                | yes      | pem:<path> (dev) or azurekv:<Key Vault key URL>  |
+| CAPTAIN_LEDGER_KEY                | yes      | pem:<path> (dev), azurekv:<Key Vault key URL> or |
+|                                   |          | awskms:<KMS key ARN> (ECC_NIST_P256, sign)       |
 | CAPTAIN_LEDGER_KEY_ID             |          | default "ledger-1"                              |
 | CAPTAIN_LEDGER_PUBLIC_KEYS_DIR    |          | <key_id>.pem files of retired keys (rotation)   |
 | CAPTAIN_WORM                      | yes      | dir:<path> (dev) · s3:<bucket>[/<prefix>] ·     |
@@ -45,7 +46,8 @@ variables by the client's secret store; they are never in code or config files.
 | CAPTAIN_EVAL_RUBRIC               |          | rubric file (policies/evaluation/rubric.json)    |
 | CAPTAIN_EVAL_SAMPLE_RATE          |          | share of Tier 1-2 calls judged, default 0.05    |
 | CAPTAIN_SECRETS_KEY               |          | AI keys entered on screen: hex:<64 hex> (dev) or |
-|                                   |          | azurekv:<Key Vault RSA key URL>; unset = off     |
+|                                   |          | azurekv:<Key Vault RSA key URL> or awskms:<KMS   |
+|                                   |          | symmetric key ARN>; unset = off                  |
 | CAPTAIN_EVAL_RATES                |          | JSON {"<register_id>": rate} per-entry overrides|
 """
 
@@ -69,7 +71,13 @@ from captain.core.guardrails.personal_use_model import HttpPersonalUseModel
 from captain.core.identity.oidc import HttpJwks, IssuerConfig, WorkloadAuthenticator
 from captain.core.ledger.chain import KeyRingVerifier, PublicKey, Signer, load_public_key_pem
 from captain.core.ledger.service import DirectoryWormStore, WormStore
-from captain.core.ledger.signers import AzureKeyVaultSigner, PemFileSigner, parse_key_url
+from captain.core.ledger.signers import (
+    AwsKmsSigner,
+    AzureKeyVaultSigner,
+    PemFileSigner,
+    parse_key_url,
+    parse_kms_key_arn,
+)
 from captain.core.ledger.worm_cloud import AzureImmutableBlobWormStore, S3ObjectLockWormStore
 from captain.core.models import ApprovalTicket, GovernanceRequest
 from captain.core.policy.opa import OpaPolicyEngine
@@ -112,7 +120,7 @@ class Settings:
     pepper: bytes
     opa_url: str
     ledger_key_path: Path
-    ledger_key_spec: str  # pem:<path> | azurekv:<key URL>
+    ledger_key_spec: str  # pem:<path> | azurekv:<key URL> | awskms:<key ARN>
     ledger_key_id: str
     public_keys_dir: Path | None
     worm: str  # dir:<path> | s3:<bucket>[/<prefix>] | azure:<account_url>|<container>
@@ -169,15 +177,18 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     if len(pepper) < 32:
         raise ConfigError("CAPTAIN_KEY_PEPPER must be at least 32 bytes")
     signer = need("CAPTAIN_LEDGER_KEY")
-    if not signer.startswith(("pem:", "azurekv:")):
+    if not signer.startswith(("pem:", "azurekv:", "awskms:")):
         raise ConfigError(
-            "CAPTAIN_LEDGER_KEY must be pem:<path> (development) or azurekv:<Key Vault key URL>"
+            "CAPTAIN_LEDGER_KEY must be pem:<path> (development), azurekv:<Key Vault key URL> "
+            "or awskms:<KMS key ARN>"
         )
-    if signer.startswith("azurekv:"):
-        try:
+    try:
+        if signer.startswith("azurekv:"):
             parse_key_url(signer[len("azurekv:") :])
-        except ValueError as e:
-            raise ConfigError(f"CAPTAIN_LEDGER_KEY: {e}") from e
+        if signer.startswith("awskms:"):
+            parse_kms_key_arn(signer[len("awskms:") :])
+    except ValueError as e:
+        raise ConfigError(f"CAPTAIN_LEDGER_KEY: {e}") from e
     approvers_raw = json.loads(env.get("CAPTAIN_APPROVERS", "{}"))
     issuers = json.loads(env.get("CAPTAIN_OIDC_ISSUERS", "[]"))
     pk_dir = env.get("CAPTAIN_LEDGER_PUBLIC_KEYS_DIR")
@@ -334,6 +345,8 @@ def build_from_settings(s: Settings) -> BuiltCore:
     signer: Signer
     if s.ledger_key_spec.startswith("azurekv:"):
         signer, public = AzureKeyVaultSigner.from_key_url(s.ledger_key_spec[len("azurekv:") :])
+    elif s.ledger_key_spec.startswith("awskms:"):
+        signer, public = AwsKmsSigner.from_key_arn(s.ledger_key_spec[len("awskms:") :])
     else:
         pem = PemFileSigner(s.ledger_key_id, s.ledger_key_path)
         signer, public = pem, pem.public_key()

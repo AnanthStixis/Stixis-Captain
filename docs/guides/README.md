@@ -14,3 +14,4 @@ One guide per way of using AI through Captain ("adopter"). The Captain dashboard
 | [sdk-python](sdk-python.md), [sdk-js](sdk-js.md), [sdk-dotnet](sdk-dotnet.md) | Your own applications |
 | [api](api.md) | Any tool whose AI address can be changed |
 | [desktop-agent](desktop-agent.md) | Visibility of AI desktop apps on Windows |
+| [attribute-rules](attribute-rules.md) | Administrators: stopping AI use by department, location or data classification |

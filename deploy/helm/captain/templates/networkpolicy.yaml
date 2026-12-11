@@ -86,4 +86,21 @@ spec:
     - to: {{ toYaml .Values.networkPolicy.azureEgress | nindent 8 }}
       ports: [{ port: 443 }]
 {{- end }}
+{{- if .Values.aws.enabled }}
+---
+# AWS: every Captain pod signs ledger entries with KMS and writes anchors to S3 (HTTPS),
+# and gets its credentials from the node's EKS Pod Identity agent.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: captain-aws
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: captain } }
+  policyTypes: [Egress]
+  egress:
+    - to: {{ toYaml .Values.networkPolicy.awsEgress | nindent 8 }}
+      ports: [{ port: 443 }]
+    - to: [{ ipBlock: { cidr: 169.254.170.23/32 } }]
+      ports: [{ port: 80, protocol: TCP }]
+{{- end }}
 {{- end }}

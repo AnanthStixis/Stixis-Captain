@@ -32,6 +32,8 @@ REASONS: dict[str, str] = {
     ),
     ReasonCode.MODEL_NOT_ALLOWED: "This AI model is not approved for this system.",
     ReasonCode.TOOL_NOT_ALLOWED: "This tool is not approved for this system.",
+    ReasonCode.ATTRIBUTE_RULE_BLOCKED: "An attribute rule stops this person, AI system or "
+    "request (for example a department or data classification rule).",
     ReasonCode.TOOL_ARGUMENTS_INVALID: "The tool was called with input that does not match "
     "what the tool accepts.",
     ReasonCode.BUDGET_EXHAUSTED: "The spending limit (budget) has been reached.",
@@ -288,6 +290,7 @@ SHORT_REFUSAL: dict[str, str] = {
     ReasonCode.MODEL_NOT_REGISTERED: "this model is not registered",
     ReasonCode.MODEL_NOT_PRICED: "this model has no price set",
     ReasonCode.TOOL_NOT_ALLOWED: "this tool is not allowed",
+    ReasonCode.ATTRIBUTE_RULE_BLOCKED: "an attribute rule stops it",
     ReasonCode.TOOL_NOT_REGISTERED: "this tool is not registered",
     ReasonCode.TOOL_ARGUMENTS_INVALID: "the tool request was not valid",
     ReasonCode.BUDGET_EXHAUSTED: "the budget is used up",
@@ -693,6 +696,8 @@ def _settings(et: str, v: dict[str, Any], d: dict[str, Any], who: str, cat: str)
         roles = d.get("roles")
         extra = f" Roles: {roles}." if roles and action != "deactivated" else ""
         text = f"{who} {action} the user {user}.{extra}"
+    elif et == EventType.COMPANY_CHANGED and d.get("channel"):  # ADR-013
+        text = f"{who} set the {d['channel']} release channel to version {d.get('version')}."
     elif et == EventType.COMPANY_CHANGED:
         company = d.get("company") or "a company"
         action = str(d.get("action") or "updated")

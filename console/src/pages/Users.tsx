@@ -28,6 +28,12 @@ import {
 } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import {
+  AttributeBadges,
+  AttributesInput,
+  attributesToText,
+  textToAttributes,
+} from "../components/Attributes";
 
 import { api, type UserView } from "../api";
 import { SafeDeleteModal } from "../components/SafeDelete";
@@ -120,8 +126,19 @@ export function UsersPage() {
   const all = q.data ?? [];
   const test = VIEWS.find((v) => v.value === view)!.test;
   const rows = all.filter(
-    (u) => test(u) && matches(search, u.name, u.email, u.team, u.job_title),
+    (u) =>
+      test(u) &&
+      matches(
+        search,
+        u.name,
+        u.email,
+        u.team,
+        u.job_title,
+        ...Object.entries(u.attributes ?? {}).map(([k, v]) => `${k} ${v}`),
+      ),
   );
+  // The column shows only once someone has attributes, to keep the table short.
+  const withAttributes = all.some((u) => Object.keys(u.attributes ?? {}).length > 0);
   const filtered = !!search.trim() || view !== "all";
   const noun = stixis ? "staff" : "people";
 
@@ -254,6 +271,7 @@ export function UsersPage() {
                       <Table.Th>Person</Table.Th>
                       <Table.Th>Job title</Table.Th>
                       <Table.Th>Team</Table.Th>
+                      {withAttributes && <Table.Th>Attributes</Table.Th>}
                       <Table.Th>Console access</Table.Th>
                       <Table.Th>Status</Table.Th>
                       <Table.Th w={56}>
@@ -269,6 +287,11 @@ export function UsersPage() {
                         </Table.Td>
                         <Table.Td>{u.job_title || <Dash />}</Table.Td>
                         <Table.Td>{u.team || <Dash />}</Table.Td>
+                        {withAttributes && (
+                          <Table.Td maw={260}>
+                            <AttributeBadges attributes={u.attributes} />
+                          </Table.Td>
+                        )}
                         <Table.Td>
                           {u.roles.length ? (
                             <Group gap={6}>
@@ -372,6 +395,7 @@ function UserModal({
   const [team, setTeam] = useState(existing?.team ?? "");
   const [jobTitle, setJobTitle] = useState(existing?.job_title ?? "");
   const [roles, setRoles] = useState<string[]>(existing?.roles ?? []);
+  const [attrs, setAttrs] = useState(attributesToText(existing?.attributes));
   const [busy, setBusy] = useState(false);
   return (
     <Modal
@@ -383,6 +407,11 @@ function UserModal({
       <form
         onSubmit={async (e) => {
           e.preventDefault();
+          const parsed = textToAttributes(attrs);
+          if (parsed.error) {
+            notifyError(new Error(parsed.error));
+            return;
+          }
           setBusy(true);
           try {
             if (isNew)
@@ -392,6 +421,7 @@ function UserModal({
                 team: team || null,
                 job_title: jobTitle || null,
                 roles,
+                attributes: parsed.attributes,
               });
             else if (existing)
               await api.put(`/users/${encodeURIComponent(existing.id)}`, {
@@ -399,6 +429,7 @@ function UserModal({
                 team,
                 job_title: jobTitle,
                 roles,
+                attributes: parsed.attributes,
               });
             notifyOk(isNew ? "User added" : "User updated");
             await qc.invalidateQueries({ queryKey: ["users"] });
@@ -439,6 +470,12 @@ function UserModal({
             />
             <TeamInput value={team} onChange={setTeam} />
           </SimpleGrid>
+          <AttributesInput
+            value={attrs}
+            onChange={setAttrs}
+            description="Facts that attribute rules in your policy can test, one per line. Changes are recorded as evidence."
+            placeholder={"department = HR\nlocation = DE"}
+          />
           <Checkbox.Group
             label="Access to the Captain console"
             description="Leave all unticked for people who only use AI (most developers, trainees, HR...)."

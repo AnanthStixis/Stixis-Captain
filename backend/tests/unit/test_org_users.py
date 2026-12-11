@@ -143,6 +143,7 @@ def test_add_list_and_update_users(env: Env) -> None:
         "job_title": None,
         "roles": ["finops"],
         "active": True,
+        "attributes": {},
     }
     assert env.c.post("/admin/v1/users", json=new, headers=H()).status_code == 409
     assert env.c.get("/admin/v1/users", headers=H(VIEWER)).status_code == 403
@@ -154,6 +155,36 @@ def test_add_list_and_update_users(env: Env) -> None:
     assert r.json()["roles"] == ["auditor"] and r.json()["team"] is None
     assert [e["action"] for e in env.events("user.changed")] == ["created", "updated"]
     assert env.c.put("/admin/v1/users/nobody@x.example", json={}, headers=H()).status_code == 404
+
+
+def test_people_carry_attributes_for_attribute_rules(env: Env) -> None:
+    new = {
+        "email": "hr@corp.example",
+        "name": "Hana",
+        "attributes": {"Department": " HR ", "location": "DE", "empty": " "},
+    }
+    r = env.c.post("/admin/v1/users", json=new, headers=H())
+    assert r.status_code == 200, r.text
+    assert r.json()["attributes"] == {"department": "HR", "location": "DE"}
+    assert env.events("user.changed")[-1]["attributes"] == "department=HR; location=DE"
+    # Other changes keep them; sending attributes replaces them all, and that is evidence.
+    r = env.c.put("/admin/v1/users/hr@corp.example", json={"name": "Hana K"}, headers=H())
+    assert r.json()["attributes"] == {"department": "HR", "location": "DE"}
+    assert "attributes" not in env.events("user.changed")[-1]
+    r = env.c.put(
+        "/admin/v1/users/hr@corp.example",
+        json={"attributes": {"department": "Finance"}},
+        headers=H(),
+    )
+    assert r.json()["attributes"] == {"department": "Finance"}
+    assert env.events("user.changed")[-1]["attributes"] == "department=Finance"
+    r = env.c.put("/admin/v1/users/hr@corp.example", json={"attributes": {}}, headers=H())
+    assert r.json()["attributes"] == {}
+    assert env.events("user.changed")[-1]["attributes"] == "(none)"
+    too_many = {f"k{i}": "v" for i in range(21)}
+    for bad in ({"role": "x"}, {"9lives": "x"}, {"a": "x" * 101}, {"a": 1}, too_many):
+        r = env.c.put("/admin/v1/users/hr@corp.example", json={"attributes": bad}, headers=H())
+        assert r.status_code in (400, 422), bad
 
 
 def test_unknown_roles_and_bad_email_are_refused(env: Env) -> None:

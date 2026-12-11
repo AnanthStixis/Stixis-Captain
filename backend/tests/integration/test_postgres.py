@@ -885,3 +885,10 @@ def test_pg_company_store_round_trip(pg: Engine) -> None:
     assert got is not None and got["status"] == "active"
     assert got["details"]["company_name"] == "ABC Pvt Ltd"
     assert [d["code"] for d in st.all()] == ["abc", "xyz"] and st.get("nope") is None
+    # Release channels (ADR-013).
+    assert st.channels() == {}
+    st.put_channel("stable", {"version": "0.9.2"})
+    st.put_channel("stable", {"version": "0.9.3"})
+    st.put_channel("early", {"version": "1.0.0"})
+    assert st.channels() == {"stable": {"version": "0.9.3"}, "early": {"version": "1.0.0"}}
+    assert [d["code"] for d in st.all()] == ["abc", "xyz"]  # channels are not companies

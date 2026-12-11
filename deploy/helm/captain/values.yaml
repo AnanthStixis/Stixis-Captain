@@ -50,6 +50,17 @@ azure:
     CAPTAIN_DATABASE_URL: captain-database-url
     CAPTAIN_KEY_PEPPER: captain-key-pepper
 
+# AWS (ADR-014; deploy/opentofu/aws). Pods get AWS credentials from EKS Pod Identity (no
+# annotation needed). Needs the Secrets Store CSI driver (syncSecret.enabled=true) and its
+# AWS provider on the cluster. Enable azure or aws, not both.
+aws:
+  enabled: false
+  region: ""
+  # Kubernetes Secret key -> Secrets Manager secret name, synced into `existingSecret`.
+  # OpenTofu creates the first two (see `tofu output helm_values`); add provider keys, the
+  # SSO client secret and the session secret to Secrets Manager yourself and list them here.
+  secrets: {}
+
 # Policy decision point. Runs ONLY a signed bundle (ADR-003): build it with
 #   python -m captain.policy_bundle --policies ../policies --key signing.pem --out bundle.tar.gz
 # then: kubectl create configmap captain-policy-bundle --from-file=bundle.tar.gz
@@ -81,6 +92,10 @@ networkPolicy:
   # from Entra ID. NetworkPolicy cannot name FQDNs, so narrow this at your egress firewall
   # (Azure Firewall FQDN tags AzureKeyVault, Storage, AzureActiveDirectory).
   azureEgress:
+    - ipBlock: { cidr: 0.0.0.0/0, except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] } # CHANGE
+  # AWS only: every pod signs with KMS and writes anchors to S3 (HTTPS). Narrow this at your
+  # egress firewall, or with VPC interface endpoints for KMS, STS and Secrets Manager.
+  awsEgress:
     - ipBlock: { cidr: 0.0.0.0/0, except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] } # CHANGE
   # MCP proxy: the upstream MCP servers it may call (registered in Models & tools).
   mcpUpstreamEgress:

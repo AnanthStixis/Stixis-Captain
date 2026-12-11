@@ -145,3 +145,61 @@ def test_config_accepts_a_key_vault_ledger_key_and_rejects_others() -> None:
     for bad in ("kms:arn:aws:kms:x", "azurekv:https://captain-kv.vault.azure.net/keys/ledger"):
         with pytest.raises(ConfigError):
             load_settings({**base, "CAPTAIN_LEDGER_KEY": bad})
+
+
+# ---------------------------------------------------------------- AWS KMS wiring (second cloud)
+
+KEY_ARN = "arn:aws:kms:eu-central-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+
+
+class FakeKmsWithKey(FakeKms):
+    def __init__(self, spec: str = "ECC_NIST_P256", usage: str = "SIGN_VERIFY") -> None:
+        super().__init__()
+        self.spec, self.usage = spec, usage
+
+    def get_public_key(self, KeyId: str) -> dict[str, Any]:  # noqa: N803 - boto3 names
+        from cryptography.hazmat.primitives import serialization
+
+        der = EC.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        return {"KeyId": KeyId, "KeySpec": self.spec, "KeyUsage": self.usage, "PublicKey": der}
+
+
+def test_a_kms_key_must_be_named_by_its_key_arn_not_an_alias() -> None:
+    from captain.core.ledger.signers import parse_kms_key_arn
+
+    assert parse_kms_key_arn(KEY_ARN) == ("eu-central-1", "1234abcd-12ab-34cd-56ef-1234567890ab")
+    mrk = "arn:aws:kms:us-east-1:123456789012:key/mrk-" + "a" * 32
+    assert parse_kms_key_arn(mrk)[1] == "mrk-" + "a" * 32
+    for bad in (
+        "arn:aws:kms:eu-central-1:123456789012:alias/captain-ledger",  # can be moved
+        "arn:aws:s3:::bucket",
+        "1234abcd-12ab-34cd-56ef-1234567890ab",
+    ):
+        with pytest.raises(ValueError):
+            parse_kms_key_arn(bad)
+
+
+def test_public_key_from_kms_verifies_kms_signatures() -> None:
+    signer, public = AwsKmsSigner.from_key_arn(KEY_ARN, FakeKmsWithKey())
+    assert signer.key_id == "awskms-1234abcd-12ab-34cd-56ef-1234567890ab"
+    sig = signer.sign(b"entry")
+    assert KeyRingVerifier({signer.key_id: public}).verify(signer.key_id, b"entry", sig)
+    for wrong in (FakeKmsWithKey(spec="RSA_3072"), FakeKmsWithKey(usage="ENCRYPT_DECRYPT")):
+        with pytest.raises(ValueError):
+            AwsKmsSigner.from_key_arn(KEY_ARN, wrong)
+
+
+def test_config_accepts_a_kms_ledger_key_and_rejects_an_alias() -> None:
+    from captain.config import ConfigError, load_settings
+
+    base = {
+        "CAPTAIN_DATABASE_URL": "postgresql+psycopg://x",
+        "CAPTAIN_KEY_PEPPER": "00" * 32,
+        "CAPTAIN_WORM": "s3:captain-anchors",
+    }
+    spec = "awskms:" + KEY_ARN
+    assert load_settings({**base, "CAPTAIN_LEDGER_KEY": spec}).ledger_key_spec == spec
+    with pytest.raises(ConfigError):
+        load_settings({**base, "CAPTAIN_LEDGER_KEY": "awskms:alias/captain-ledger"})

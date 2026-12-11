@@ -1,0 +1,13 @@
+{
+  "vendor": "chatgpt_enterprise",
+  "day": "period_start",
+  "actor": "email",
+  "id_columns": ["cadence", "period_start", "period_end", "account_id", "public_id"],
+  "only_with": "messages",
+  "facts": {
+    "messages": "messages",
+    "gpt_messages": "gpt_messages",
+    "tool_messages": "tool_messages",
+    "project_messages": "project_messages"
+  }
+}

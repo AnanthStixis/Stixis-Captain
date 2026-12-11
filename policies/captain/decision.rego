@@ -79,6 +79,86 @@ output_capped if {
 	input.request.max_output_tokens > tier.max_output_tokens
 }
 
+# ----------------------------------------------------------------- attribute rules
+# Attribute rules (ADR-011) are written by the client in data.captain.attribute_rules and
+# reviewed, signed and deployed like any other policy change. A rule applies when ALL its
+# conditions hold; when several apply, the first in the list wins. Values are compared
+# without regard to case. A fact that is missing has no value: `any_of` never matches it
+# and `none_of` always does, so "only EU staff" also stops people with no location.
+default attribute_rules := []
+
+attribute_rules := data.captain.attribute_rules
+
+in_principal := object.get(input, "principal", {})
+
+in_register := object.get(input, "register", {})
+
+in_request := object.get(input, "request", {})
+
+builtin_facts := {
+	"principal.id": object.get(in_principal, "id", null),
+	"principal.type": object.get(in_principal, "type", null),
+	"principal.role": object.get(in_principal, "roles", []),
+	"principal.team": object.get(in_principal, "team_id", null),
+	"register.id": object.get(in_register, "id", null),
+	"register.tier": object.get(in_register, "tier", null),
+	"register.autonomy": object.get(in_register, "autonomy", null),
+	"request.channel": object.get(in_request, "channel", null),
+	"request.action": object.get(in_request, "action", null),
+	"request.model": object.get(in_request, "model", null),
+	"request.tool": object.get(in_request, "tool", null),
+	"environment": object.get(input, "environment", null),
+	"project": object.get(input, "project_id", null),
+	"application": object.get(input, "application_id", null),
+}
+
+as_list(v) := v if {
+	is_array(v)
+} else := [v]
+
+lowered(vs) := {lower(v) | some v in as_list(vs); is_string(v)}
+
+# The values a rule sees for a fact name, lower-cased; empty when the fact is missing.
+values_of(name) := lowered(builtin_facts[name]) if {
+	builtin_facts[name] != false
+} else := lowered(object.get(object.get(in_principal, "attributes", {}), trim_prefix(name, "principal."), null)) if {
+	startswith(name, "principal.")
+} else := lowered(object.get(object.get(in_register, "attributes", {}), trim_prefix(name, "register."), null)) if {
+	startswith(name, "register.")
+} else := set()
+
+condition_holds(c) if {
+	is_array(c.any_of)
+	count(values_of(c.attr) & lowered(c.any_of)) > 0
+}
+
+condition_holds(c) if {
+	is_array(c.none_of)
+	count(values_of(c.attr) & lowered(c.none_of)) == 0
+}
+
+rule_applies(rule) if {
+	count(rule.when) > 0
+	every c in rule.when {
+		condition_holds(c)
+	}
+}
+
+attribute_blocks := [rule |
+	some rule in attribute_rules
+	rule.effect == "block"
+	rule_applies(rule)
+]
+
+# Approval holds a tool call until someone approves it; a model call cannot wait, so an
+# approval rule never applies to one.
+attribute_approvals := [rule |
+	some rule in attribute_rules
+	rule.effect == "require_approval"
+	in_request.action == "TOOL_CALL"
+	rule_applies(rule)
+]
+
 limits := {"max_output_tokens": tier.max_output_tokens, "streaming": tier.streaming}
 
 tier_id := sprintf("captain.tier.%s", [input.register.tier])
@@ -101,6 +181,8 @@ result := out("OBSERVE_ONLY", "OBSERVED_ONLY", "Event was observed, not routed t
 } else := out("BLOCK", "MODEL_NOT_ALLOWED", sprintf("Model '%s' is not approved for %s.", [input.request.model, input.register.id]), "model_allowlist") if {
 	input.request.action == "MODEL_CALL"
 	not input.request.model in input.register.allowed_models
+} else := out("BLOCK", "ATTRIBUTE_RULE_BLOCKED", attribute_blocks[0].message, sprintf("attr.%s", [attribute_blocks[0].id])) if {
+	count(attribute_blocks) > 0
 } else := out("BLOCK", "SECRET_DETECTED", sprintf("A secret or credential was detected; %s blocks secrets.", [input.register.tier]), "secrets") if {
 	secret_found
 	tier.secrets == "block"
@@ -111,6 +193,8 @@ result := out("OBSERVE_ONLY", "OBSERVED_ONLY", "Event was observed, not routed t
 	personal_use_found
 } else := out("BLOCK", "NOT_WORK_RELATED_BLOCKED", "Request blocked due to company policies.", "work_only") if {
 	not_work_found
+} else := out("REQUIRE_APPROVAL", "APPROVAL_REQUIRED", attribute_approvals[0].message, sprintf("attr.%s", [attribute_approvals[0].id])) if {
+	count(attribute_approvals) > 0
 } else := out("REQUIRE_APPROVAL", "APPROVAL_REQUIRED", sprintf("%s actions on %s tools require human approval.", [input.register.autonomy, tool_impact]), "approval") if {
 	needs_approval
 } else := out("ALLOW_WITH_REDACTION", "PII_REDACTED", "Personal data will be masked before the request leaves Captain.", "pii_mask") if {

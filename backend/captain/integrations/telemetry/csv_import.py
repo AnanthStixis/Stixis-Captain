@@ -12,6 +12,7 @@ mapping = {
   "cost_usd": "Cost",                 # optional, dollars
   "id_columns": ["Date", "Email", "Model"],   # columns that make a row unique
   "facts": {"requests": "Requests"},          # optional extra counters (numbers)
+  "only_with": "Requests",                    # optional: skip rows where this is 0 or empty
 }
 Rows whose id columns repeat are the same record: importing again changes nothing.
 """
@@ -54,7 +55,12 @@ def read_csv(text: str, mapping: Mapping[str, Any]) -> Iterator[ObservedRecord]:
     missing = [c for c in [day_col, *ids] if c not in (reader.fieldnames or [])]
     if missing:
         raise ImportFailure(f"columns not found in the file: {', '.join(missing)}")
+    only = mapping.get("only_with")
+    if only and only not in (reader.fieldnames or []):
+        raise ImportFailure(f"columns not found in the file: {only}")
     for row in reader:
+        if only and not _int(row.get(only)):
+            continue
         facts: Facts = {k: _int(row.get(col)) for k, col in (mapping.get("facts") or {}).items()}
         tokens = None
         if mapping.get("input_tokens") or mapping.get("output_tokens"):

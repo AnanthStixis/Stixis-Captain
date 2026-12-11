@@ -16,7 +16,8 @@ Configuration (environment), parsed by `jobs_from_env`:
 
     CAPTAIN_IMPORTS='[{"source": "claude-code", "every_hours": 6, "lookback_days": 3},
                       {"source": "copilot", "org": "acme"}]'
-    ANTHROPIC_ADMIN_KEY / GITHUB_TOKEN      credentials, never inside CAPTAIN_IMPORTS
+    ANTHROPIC_ADMIN_KEY / ANTHROPIC_ANALYTICS_KEY / CURSOR_API_KEY / GITHUB_TOKEN
+                                            credentials, never inside CAPTAIN_IMPORTS
     CAPTAIN_ACTOR_MAP_FILE                  JSON: vendor identity -> Captain principal id
 """
 
@@ -38,7 +39,9 @@ from captain.integrations.telemetry.base import (
     import_records,
 )
 from captain.integrations.telemetry.claude_code import ClaudeCodeAnalytics
+from captain.integrations.telemetry.claude_enterprise import ClaudeEnterpriseAnalytics
 from captain.integrations.telemetry.copilot import CopilotUsers
+from captain.integrations.telemetry.cursor import CursorUsage
 
 log = logging.getLogger("captain.imports")
 
@@ -146,6 +149,11 @@ class ScheduledImport:
 # ------------------------------------------------------------------ configuration
 
 
+# Claude Enterprise analytics has a day's data about 13:30 UTC the next day, and answers 400
+# before that.
+SETTLE_HOURS = {"claude-work": 14.0}
+
+
 def jobs_from_env(
     env: Mapping[str, str],
     core: CoreDecisionAPI,
@@ -188,7 +196,7 @@ def jobs_from_env(
                     notify,
                     every_s=float(item.get("every_hours", 6)) * 3600,
                     lookback_days=int(item.get("lookback_days", 3)),
-                    settle_hours=float(item.get("settle_hours", 3)),
+                    settle_hours=float(item.get("settle_hours", SETTLE_HOURS.get(name, 3))),
                     clock=clock,
                 )  # fmt: skip
             )
@@ -205,9 +213,21 @@ def _source(item: dict[str, Any], env: Mapping[str, str]) -> tuple[RecordSource,
             raise ValueError("claude-code needs ANTHROPIC_ADMIN_KEY in the environment")
         kwargs = {"base_url": item["base_url"]} if "base_url" in item else {}
         return ClaudeCodeAnalytics(key, **kwargs), "claude-code"
+    if kind == "claude-work":
+        key = env.get("ANTHROPIC_ANALYTICS_KEY")
+        if not key:
+            raise ValueError("claude-work needs ANTHROPIC_ANALYTICS_KEY in the environment")
+        kwargs = {"base_url": item["base_url"]} if "base_url" in item else {}
+        return ClaudeEnterpriseAnalytics(key, **kwargs), "claude-work"
+    if kind == "cursor":
+        key = env.get("CURSOR_API_KEY")
+        if not key:
+            raise ValueError("cursor needs CURSOR_API_KEY in the environment")
+        kwargs = {"base_url": item["base_url"]} if "base_url" in item else {}
+        return CursorUsage(key, **kwargs), "cursor"
     if kind == "copilot":
         token, org = env.get("GITHUB_TOKEN"), item.get("org")
         if not token or not org:
             raise ValueError("copilot needs GITHUB_TOKEN in the environment and an 'org'")
         return CopilotUsers(str(org), token), f"copilot:{org}"
-    raise ValueError(f"unknown source {kind!r} (use claude-code or copilot)")
+    raise ValueError(f"unknown source {kind!r} (use claude-code, claude-work, copilot or cursor)")

@@ -25,7 +25,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from captain.api.admin_adopters import install_adopter_routes
 from captain.api.admin_aikeys import install_aikey_routes
@@ -52,6 +52,12 @@ from captain.api.signin_mail import SignInMailer
 from captain.api.sso_live import LiveSso
 from captain.api.state import InMemoryStateStore
 from captain.core.admin import AdminActor, AdminService
+from captain.core.attributes import (
+    RESERVED_PERSON_KEYS,
+    RESERVED_SYSTEM_KEYS,
+    clean_attributes,
+    describe_rule,
+)
 from captain.core.budget.model import BudgetDefinition, Period, RateLimitDefinition
 from captain.core.context.service import Application, ControlDowngradeError, Project
 from captain.core.decision_api import AuthenticationError, CoreError
@@ -149,6 +155,9 @@ class PriceBody(_Body):
     input_usd_per_m: float = Field(ge=0, le=10_000)
     output_usd_per_m: float = Field(ge=0, le=10_000)
     cached_input_usd_per_m: float | None = Field(default=None, ge=0, le=10_000)
+    # Media (ADR-012): image models without token usage, and speech.
+    usd_per_image: float | None = Field(default=None, ge=0, le=100)
+    usd_per_m_chars: float | None = Field(default=None, ge=0, le=10_000)
 
 
 class ReasonBody(_Body):
@@ -207,6 +216,20 @@ class SimulateBody(_Body):
     streaming: bool = False
     high_risk: bool = False
     findings: list[SimFinding] = Field(default_factory=list, max_length=20)
+    # For attribute rules (ADR-011): who is asking and which AI system.
+    roles: list[str] = Field(default_factory=list, max_length=10)
+    person_attributes: dict[str, str] = Field(default_factory=dict)
+    system_attributes: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("person_attributes")
+    @classmethod
+    def _person(cls, v: dict[str, str]) -> dict[str, str]:
+        return clean_attributes(v, RESERVED_PERSON_KEYS)
+
+    @field_validator("system_attributes")
+    @classmethod
+    def _system(cls, v: dict[str, str]) -> dict[str, str]:
+        return clean_attributes(v, RESERVED_SYSTEM_KEYS)
 
 
 class RegisterBody(_Body):
@@ -660,7 +683,15 @@ def create_admin_app(
                 501, {"error": "NOT_IMPLEMENTED", "message": "policy engine cannot be read"}
             )
         try:
-            return {"bundle": reader("bundle"), "tiers": reader("tiers"), "tools": reader("tools")}
+            rules = reader("attribute_rules") or []
+            return {
+                "bundle": reader("bundle"),
+                "tiers": reader("tiers"),
+                "tools": reader("tools"),
+                "attribute_rules": [
+                    {**r, "summary": describe_rule(r)} for r in rules if isinstance(r, dict)
+                ],
+            }
         except Exception as e:  # noqa: BLE001 - surface "OPA unreachable" plainly
             raise HTTPException(
                 503, {"error": "POLICY_UNAVAILABLE", "message": str(e)[:200]}
@@ -682,11 +713,15 @@ def create_admin_app(
                 "coverage": "GOVERNED", "model": body.model, "tool": body.tool,
                 "max_output_tokens": None, "streaming": body.streaming,
             },
-            "principal": {"id": "simulation", "type": "USER", "roles": [], "team_id": None},
+            "principal": {
+                "id": "simulation", "type": "USER", "roles": sorted(set(body.roles)),
+                "team_id": None, "attributes": body.person_attributes,
+            },
             "register": {
                 "id": "SIMULATION", "tier": body.tier.value, "autonomy": body.autonomy.value,
                 "allowed_models": sorted(body.allowed_models),
                 "allowed_tools": sorted(body.allowed_tools), "high_risk": body.high_risk,
+                "attributes": body.system_attributes,
             },
             "project_id": "simulation", "application_id": "simulation",
             "environment": body.environment.value,
@@ -1390,6 +1425,8 @@ def create_admin_app(
              "output_usd_per_m": x.output_per_m / 1e6,
              "cached_input_usd_per_m": None if x.cached_input_per_m is None
              else x.cached_input_per_m / 1e6,
+             "usd_per_image": None if x.per_image is None else x.per_image / 1e6,
+             "usd_per_m_chars": None if x.per_m_chars is None else x.per_m_chars / 1e6,
              "since": x.effective_from.isoformat(), "version": x.version}
             for x in (cat.latest() if cat else [])
         ]  # fmt: skip
@@ -1411,10 +1448,15 @@ def create_admin_app(
             now - timedelta(seconds=1), micro(body.input_usd_per_m) or 0,
             micro(body.output_usd_per_m) or 0,
             cached_input_per_m=micro(body.cached_input_usd_per_m),
+            per_image=micro(body.usd_per_image), per_m_chars=micro(body.usd_per_m_chars),
         )  # fmt: skip
-        core.record(admin_event(EventType.REGISTRY_CHANGED, a.id, {
+        details: dict[str, Any] = {
             "kind": "price", "key": alias, "input_usd_per_m": body.input_usd_per_m,
-            "output_usd_per_m": body.output_usd_per_m}))  # fmt: skip
+            "output_usd_per_m": body.output_usd_per_m}  # fmt: skip
+        for k in ("usd_per_image", "usd_per_m_chars"):
+            if getattr(body, k) is not None:
+                details[k] = getattr(body, k)
+        core.record(admin_event(EventType.REGISTRY_CHANGED, a.id, details))
         cat.publish(price)
         return {"status": "saved"}
 

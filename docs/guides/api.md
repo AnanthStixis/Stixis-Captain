@@ -5,8 +5,11 @@
 | Format | Address to use |
 |---|---|
 | OpenAI chat completions / responses / embeddings | `{{GATEWAY_URL}}/v1` |
+| OpenAI image generation / text to speech | `{{GATEWAY_URL}}/v1` (`images.generate`, `audio.speech.create`) |
 | Anthropic messages | `{{GATEWAY_URL}}` (Anthropic SDK `base_url`) |
 | Gemini | `{{GATEWAY_URL}}` (google-genai `http_options.base_url`) |
+
+Image generation and text to speech need the model allowed for your AI system and a price per image or per 1M characters (or token prices, for image models that report tokens). Transcription and image edits are not offered: Captain cannot check audio or image input before it reaches the provider.
 
 ## Test it
 ```powershell

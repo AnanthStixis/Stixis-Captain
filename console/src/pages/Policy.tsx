@@ -1,10 +1,11 @@
-import { Alert, Box, Button, Checkbox, Group, MultiSelect, ScrollArea, Select, SimpleGrid, Stack, Table, Text, TextInput } from "@mantine/core";
-import { IconFlask, IconInfoCircle, IconShieldCheck } from "@tabler/icons-react";
+import { Alert, Box, Button, Checkbox, Group, MultiSelect, ScrollArea, Select, SimpleGrid, Stack, Table, TagsInput, Text, TextInput } from "@mantine/core";
+import { IconFlask, IconInfoCircle, IconListCheck, IconShieldCheck } from "@tabler/icons-react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { api, type PolicyInfo, type SimulationResult } from "../api";
 import { DecisionBadge, PageHeader, QueryState, TierBadge, notifyError } from "../components/common";
+import { AttributesInput, textToAttributes } from "../components/Attributes";
 import { Code, EmptyState, Section, StatusBadge } from "../components/ui";
 import { C } from "../theme";
 import { AUTONOMY_NAME } from "./Register";
@@ -45,9 +46,15 @@ export function PolicyPage() {
   const [impact, setImpact] = useState<string | null>(null);
   const [findings, setFindings] = useState<string[]>([]);
   const [highRisk, setHighRisk] = useState(false);
+  const [roles, setRoles] = useState<string[]>([]);
+  const [personAttrs, setPersonAttrs] = useState("");
+  const [systemAttrs, setSystemAttrs] = useState("");
   const sim = useMutation({
     mutationFn: () =>
       api.post<SimulationResult>("/policy/simulate", {
+        roles,
+        person_attributes: textToAttributes(personAttrs).attributes,
+        system_attributes: textToAttributes(systemAttrs).attributes,
         tier,
         autonomy,
         channel,
@@ -65,6 +72,7 @@ export function PolicyPage() {
   const tiers = q.data?.tiers ?? {};
   const columns = Array.from(new Set(Object.values(tiers).flatMap((t) => Object.keys(t))));
   const bundle = q.data?.bundle;
+  const rules = q.data?.attribute_rules ?? [];
 
   return (
     <>
@@ -121,6 +129,57 @@ export function PolicyPage() {
             )}
           </QueryState>
         </Section>
+        <Section
+          flush
+          title="Attribute rules"
+          description="Rules on who is asking, which AI system and what is asked, for example a department, location or data classification. They are checked after the model and tool lists; the first rule that matches decides."
+        >
+          <QueryState isLoading={q.isLoading} error={q.error}>
+            {rules.length === 0 ? (
+              <EmptyState title="No attribute rules" icon={IconListCheck}>
+                Add them to the policy repository (attribute_rules in policies/captain/data.json), then give people and AI systems the attributes they test on the Users and AI register pages.
+              </EmptyState>
+            ) : (
+              <ScrollArea>
+                <Table highlightOnHover miw={760}>
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>Rule</Table.Th>
+                      <Table.Th>When</Table.Th>
+                      <Table.Th>Then</Table.Th>
+                      <Table.Th>Message people see</Table.Th>
+                    </Table.Tr>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {rules.map((r) => (
+                      <Table.Tr key={r.id}>
+                        <Table.Td>
+                          <Code>{r.id}</Code>
+                          {r.description && (
+                            <Text fz={12} c="dimmed" mt={4}>
+                              {r.description}
+                            </Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          <Text size="sm">{r.summary}</Text>
+                        </Table.Td>
+                        <Table.Td style={{ whiteSpace: "nowrap" }}>
+                          <StatusBadge tone={r.effect === "block" ? "crit" : "warn"} size="sm">
+                            {r.effect === "block" ? "Block" : "Hold tool calls for approval"}
+                          </StatusBadge>
+                        </Table.Td>
+                        <Table.Td>
+                          <Text size="sm">{r.message}</Text>
+                        </Table.Td>
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </ScrollArea>
+            )}
+          </QueryState>
+        </Section>
         <Section title="What would the policy decide?" description="Describe a request and see the decision. Nothing is executed, charged or recorded.">
           <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing="md" verticalSpacing="md">
             <Select label="Risk level" data={TIERS} value={tier} onChange={(v) => setTier(v ?? "TIER_3")} allowDeselect={false} />
@@ -141,6 +200,23 @@ export function PolicyPage() {
             <MultiSelect label="Content findings" description="What the guardrails found" data={FINDINGS} value={findings} onChange={setFindings} />
             <Checkbox label="EU AI Act high-risk system" mt={{ base: 0, sm: 34 }} checked={highRisk} onChange={(e) => setHighRisk(e.currentTarget.checked)} />
           </SimpleGrid>
+          {rules.length > 0 && (
+            <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="md" mt="md">
+              <AttributesInput
+                value={personAttrs}
+                onChange={setPersonAttrs}
+                description="The person asking"
+                placeholder={"department = HR\nlocation = DE"}
+              />
+              <AttributesInput
+                value={systemAttrs}
+                onChange={setSystemAttrs}
+                description="The AI system"
+                placeholder="data_classification = restricted"
+              />
+              <TagsInput label="Roles of the person" description="Press Enter after each" value={roles} onChange={setRoles} />
+            </SimpleGrid>
+          )}
           <Group mt="lg">
             <Button leftSection={<IconFlask size={16} />} onClick={() => sim.mutate()} loading={sim.isPending}>
               Ask the policy

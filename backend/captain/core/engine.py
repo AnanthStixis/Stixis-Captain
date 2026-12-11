@@ -80,7 +80,7 @@ from captain.core.models import (
 from captain.core.policy.opa import PolicyEngine, PolicyUnavailableError, build_input
 from captain.core.registry.service import RegistryService
 from captain.core.risk import RiskAssessment, ToolFacts, assess
-from captain.core.usage.normalize import normalize
+from captain.core.usage.normalize import from_tokens, normalize
 
 if TYPE_CHECKING:
     from captain.core.evaluation.service import EvaluationService
@@ -91,6 +91,8 @@ from captain.core.usage.pricing import (
     cost_of,
     estimate_cost,
     estimate_input_tokens,
+    estimate_media,
+    price_media,
 )
 
 CORE_BUNDLE = "captain-core"
@@ -290,6 +292,38 @@ class CaptainCore:
             cost=cost_of(usage, price, cache_writes),
             price_version=price.version,
             source=source,
+        )
+
+    def estimate_media_cost(
+        self, decision: Decision, kind: str, units: int, input_chars: int
+    ) -> CostEstimate:
+        """Upper-bound cost of an image or speech call (ADR-012), for budget reservation.
+        Refused (ModelNotPricedError) when the model has no price for this kind of call."""
+        if not decision.model:
+            raise ModelNotPricedError("decision has no model")
+        try:
+            return estimate_media(self._price(decision.model), kind, units, input_chars)
+        except PriceNotFoundError as e:
+            raise ModelNotPricedError(f"{e}; budget cannot be reserved") from e
+
+    def price_media(
+        self,
+        target: ProviderTarget,
+        kind: str,
+        units: int,
+        input_chars: int,
+        raw_usage: dict[str, object] | None,
+    ) -> PricedUsage:
+        """Cost a finished image or speech call: per image, per provider-reported token, or
+        per character, whichever the model's price uses (ADR-012)."""
+        price = self._price(target.alias)
+        reported = from_tokens(raw_usage) if raw_usage else None
+        usage, cost, exact = price_media(price, kind, units, input_chars, reported)
+        return PricedUsage(
+            usage=usage,
+            cost=cost,
+            price_version=price.version,
+            source=UsageSource.PROVIDER_REPORTED if exact else UsageSource.ESTIMATED,
         )
 
     def output_guard(self, decision: Decision) -> StreamGuard:

@@ -314,6 +314,8 @@ export interface RegisterEntry {
   active: boolean;
   eu_ai_act_high_risk: boolean;
   version: number;
+  /** Facts for attribute rules (ADR-011), e.g. { data_classification: "restricted" }. */
+  attributes?: Record<string, string>;
 }
 
 export interface Budget {
@@ -395,10 +397,20 @@ export interface AgentRow {
   eval_failed: number;
 }
 
+export interface AttributeRule {
+  id: string;
+  effect: "block" | "require_approval";
+  message: string;
+  description?: string;
+  when: { attr: string; any_of?: string[]; none_of?: string[] }[];
+  /** The conditions in words, e.g. "principal.department is HR and ...". */
+  summary: string;
+}
 export interface PolicyInfo {
   bundle: { name?: string; version?: string } | null;
   tiers: Record<string, Record<string, unknown>> | null;
   tools: Record<string, unknown> | null;
+  attribute_rules?: AttributeRule[];
 }
 export interface SimulationResult {
   decision: string;
@@ -427,6 +439,8 @@ export interface UserView {
   roles: string[];
   active: boolean;
   keys_revoked?: number;
+  /** Facts for attribute rules (ADR-011), e.g. { department: "HR" }. */
+  attributes?: Record<string, string>;
 }
 
 export interface Contact {

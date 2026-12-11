@@ -69,6 +69,8 @@ Run locally (in addition to OPA and the worker), each in its own terminal from `
 ```powershell
 .venv\Scripts\python.exe -m uvicorn --factory captain.api.gateway_main:create_gateway_app_from_env --host 127.0.0.1 --port 8000
 ```
+**Images and speech** (ADR-012): `POST /v1/images/generations` and `POST /v1/audio/speech` are governed like chat. The prompt or the text to speak is inspected and masked before the provider sees it, and the budget is reserved and settled per image, per token or per 1M characters (prices set on **Models & tools**). Transcription, image edits and variations answer `501 NOT_SUPPORTED`, because Captain cannot inspect audio or image input first.
+
 `captain.devprovider` is a deterministic mock model (no real spend). For real providers, register a provider whose `base_url` points at a LiteLLM proxy (or OpenAI directly) with `credential_ref=env:<VAR>`.
 
 ## Central Control Dashboard (Phase 2)
@@ -170,13 +172,25 @@ $env:GITHUB_TOKEN = "<token>"; .venv\Scripts\python -m captain.integrations.tele
 ```powershell
 .venv\Scripts\python -m captain.integrations.telemetry csv --file export.csv --mapping mapping.json
 ```
+```powershell
+$env:CURSOR_API_KEY = "<team admin key>"; .venv\Scripts\python -m captain.integrations.telemetry cursor --day 2026-10-19
+```
+```powershell
+$env:ANTHROPIC_ANALYTICS_KEY = "<analytics key>"; .venv\Scripts\python -m captain.integrations.telemetry claude-work --day 2026-10-19
+```
+```powershell
+.venv\Scripts\python -m captain.integrations.telemetry csv --file chatgpt-users.csv --mapping ..\docs\guides\chatgpt-enterprise-mapping.json
+```
 Run it from `backend` with the ledger worker running (it seals the events). Credentials come from the environment, never from arguments.
 
 - **Claude Code** (Anthropic Admin API `usage_report/claude_code`): per-user daily sessions, lines, tool accept counts, and per-model tokens and estimated cost (the API reports cents; stored as Captain money units). Covers Console-organisation usage only, not Claude subscription seats; data lags up to an hour.
 - **GitHub Copilot** (Copilot usage metrics `users-1-day` report): per-user daily activity counts. Copilot reports counts, not tokens or cost. The report file format behind GitHub's download links is not documented, so the reader accepts a JSON array, an object holding a list, or JSON lines and refuses anything else; check it against a real report first. The GitHub token is never sent to the signed download links.
-- **CSV** (Cursor, ChatGPT Enterprise, anything else): no vendor export format is assumed; an administrator supplies the column mapping (see the module docstring in `csv_import.py`).
+- **Cursor** (`cursor`, team Admin API `filtered-usage-events`, `CURSOR_API_KEY`): usage events summed per person and model per day, with tokens and the charged cost. Cursor's documentation now redirects from cursor.com to docs.grok.com; whether the usage endpoints need an Enterprise plan is not stated there.
+- **Claude for Work** (`claude-work`, Claude Enterprise Analytics API `analytics/users`, `ANTHROPIC_ANALYTICS_KEY` with `read:analytics`): per-person daily activity counts (chat, Claude Code, Cowork, Office, web searches), no tokens or cost. Enterprise plans only: Claude Team has no such API. A day arrives about 13:30 UTC the next day, so its scheduled import waits for that; later revisions by the vendor are not re-read.
+- **ChatGPT Enterprise**: no per-person usage API could be confirmed (the Admin API reference was not readable). Download the Workspace analytics user report and import it with `docs/guides/chatgpt-enterprise-mapping.json`. Export one day at a time: a longer period is recorded on its first day.
+- **CSV** (anything else): no vendor export format is assumed; an administrator supplies the column mapping (see the module docstring in `csv_import.py`).
 
-Built from the vendors' documentation and tested with responses shaped like it; no live vendor account was used. Not done: scheduling, Cursor and ChatGPT Enterprise API adapters, Claude for Work analytics, the Anthropic Messages usage report (per key and workspace), and showing observed usage on the dashboard beyond the existing observed-event count.
+Built from the vendors' documentation and tested with responses shaped like it; no live vendor account was used. Not done: a ChatGPT Enterprise API adapter, the Anthropic usage and cost reports (per key and workspace), and showing observed usage on the dashboard beyond the existing observed-event count.
 
 ### Observed usage on the dashboard
 The console has an **Observed usage** page (permission `usage:read`) backed by `GET /admin/v1/observed?days=`. It shows vendor imports and coding-tool hook reports separately from governed activity: events per day, a per-source table (how it arrives, events, people or keys, tokens, vendor-reported cost, days covered) and the top people and keys, with identities that are not in the actor map marked "not matched" and shown only as a short hash. Vendor-reported cost is never added to governed spend; governed spend for the same period is shown beside it for comparison and the page says the two may overlap. Vendor imports are placed by the usage day they report, hook events by when they were recorded.
@@ -267,7 +281,11 @@ SDK: `captain.chat(model, messages, retrieved=[...])` adds retrieved documents a
 
 `sdk/dotnet` (`Stixis.Captain.Sdk`, net8.0, no dependencies beyond the framework): `CaptainClient` with `ChatAsync`, `StreamAsync` (async enumerable), `EmbedAsync`, `ModelsAsync`, `StatusAsync`, `UsageAsync`, typed exceptions with Captain's reason code, an idempotency key on every call, retrieved documents fenced as untrusted data; model calls are never retried, only failed connections; plain http only to this machine. `dotnet test sdk/dotnet/Stixis.Captain.Sdk.Tests`. Checked live against the gateway.
 
-**Policy** page (`/admin/v1/policy`, `/admin/v1/policy/simulate`): shows the bundle and tier rules ACTIVE in OPA, and answers "what would the policy decide for this kind of request?" without executing, charging or recording anything. Policy changes themselves stay in git, review and signed bundles (ADR-003). Live evaluation and erasure are built (see below; decisions in `docs/adr/0005-erasure-and-live-evaluation.md`).
+**Policy** page (`/admin/v1/policy`, `/admin/v1/policy/simulate`): shows the bundle and tier rules ACTIVE in OPA, and answers "what would the policy decide for this kind of request?" without executing, charging or recording anything. Policy changes themselves stay in git, review and signed bundles (ADR-003).
+
+**Attribute rules** (policy 0.6.0, ADR-011): people and AI systems carry attributes (`department = HR`, `data_classification = restricted`), set on the Users and AI register pages and recorded as evidence. Rules in `attribute_rules` of `policies/captain/data.json` block a request, or hold an agent's tool call for approval, when all their conditions match; the bundle builder refuses malformed rules. The Policy page lists the active rules and the simulator takes attributes. How to write them: `docs/guides/attribute-rules.md`.
+
+Live evaluation and erasure are built (see below; decisions in `docs/adr/0005-erasure-and-live-evaluation.md`).
 
 ## Browser extension
 
@@ -360,6 +378,7 @@ Stixis runs one control plane; each company keeps its own isolated Captain. Deci
 - **Stixis control plane** (Stixis's own install with `CAPTAIN_CONTROL_PLANE=1`, role `platform-admin`): **Companies** page to add a company, download its install files (OpenTofu settings, Helm values, platform token), record its install address, **Bootstrap** it (company details + first org admin + one-time sign-in link) and check its health. Only counts and settings come back; never evidence. Guide: `docs/guides/stixis-super-admin.md`.
 - **Each company's install:** the org admin signs in with the link, connects SSO on **Setup**, adds **Users** (roles org-admin, approver, finops, auditor), enters the company's **AI keys** (stored encrypted, never shown again; `CAPTAIN_SECRETS_KEY`), issues **Captain keys**, and picks tools on **Connect your tools** (VS Code, Claude Code, Continue, browser, MCP, SDKs, API, desktop agent), each with downloads preset with the install's addresses and an install-and-test guide.
 - **Plain language everywhere:** Activity, Audit and Alerts read as sentences ("ravi@abc.com's request to claude-sonnet was blocked. The spending limit has been reached."), with raw codes under "Technical details".
+- **Releases** (ADR-013): Stixis sets a version for the **stable** and **early** channels; each dedicated install follows one or is pinned to a version, reports the version it runs (`CAPTAIN_VERSION`, set by Helm from the image tag), and shows **Upgrade due** when it differs. Nothing is pushed: whoever runs the install upgrades it with Helm. Guide: `docs/guides/stixis-super-admin.md` §5.
 - Settings: `CAPTAIN_PLATFORM_TOKEN` (install side), `CAPTAIN_PUBLIC_GATEWAY_URL` / `_MCP_URL` / `_CORE_URL` / `_CONSOLE_URL` (addresses used in downloads and guides), `CAPTAIN_ARTIFACTS_DIR` / `CAPTAIN_GUIDES_DIR` (built by `backend/scripts/build_artifacts.ps1`).
 
 

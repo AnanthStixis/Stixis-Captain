@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +84,28 @@ class AwsKmsSigner:
         self._kms_key = kms_key_id
         self.key_id = key_id or kms_key_id
 
+    @staticmethod
+    def from_key_arn(arn: str, kms_client: Any = None) -> tuple[AwsKmsSigner, PublicKey]:
+        """`arn:aws:kms:<region>:<account>:key/<key id>` -> a signer and its public key (for
+        the verifier). Signs as the pod's AWS identity (EKS Pod Identity); needs the `aws`
+        extra. The ledger key id is `awskms-<key id>`. KMS does not rotate asymmetric keys:
+        a rotation is a new key with a new id; keep each retired key's public key as
+        `<key id>.pem` in CAPTAIN_LEDGER_PUBLIC_KEYS_DIR."""
+        from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePublicKey
+
+        region, key = parse_kms_key_arn(arn)
+        if kms_client is None:
+            import boto3
+
+            kms_client = boto3.client("kms", region_name=region)
+        info = kms_client.get_public_key(KeyId=arn)
+        if info.get("KeySpec") != "ECC_NIST_P256" or info.get("KeyUsage") != "SIGN_VERIFY":
+            raise ValueError("the ledger key must be a KMS ECC_NIST_P256 key for SIGN_VERIFY")
+        public = serialization.load_der_public_key(bytes(info["PublicKey"]))
+        if not isinstance(public, EllipticCurvePublicKey) or public.curve.name != "secp256r1":
+            raise ValueError("the ledger key must be an EC P-256 key")
+        return AwsKmsSigner(kms_client, arn, f"awskms-{key}"), public
+
     def sign(self, message: bytes) -> bytes:
         resp = self._kms.sign(
             KeyId=self._kms_key,
@@ -126,6 +149,24 @@ class AzureKeyVaultSigner:
             raise ValueError("unexpected ES256 signature length from Key Vault")
         r, s = int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big")
         return encode_dss_signature(r, s)
+
+
+_KMS_KEY_ARN = re.compile(
+    r"^arn:aws[a-z-]*:kms:([a-z0-9-]+):\d{12}:key/"
+    r"(mrk-[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+)
+
+
+def parse_kms_key_arn(arn: str) -> tuple[str, str]:
+    """`arn:aws:kms:<region>:<account>:key/<key id>` -> (region, key id). A key ARN, never
+    an alias: an alias can be moved to another key under the verifier."""
+    m = _KMS_KEY_ARN.match(arn)
+    if not m:
+        raise ValueError(
+            "the KMS key must be a key ARN, arn:aws:kms:<region>:<account>:key/<key id> "
+            "(not an alias)"
+        )
+    return m.group(1), m.group(2)
 
 
 def parse_key_url(key_url: str) -> tuple[str, str, str]:

@@ -361,6 +361,7 @@ class PgAdminQueries:
                     frozenset(r.roles or ()),
                     r.active,
                     r.job_title,
+                    dict(r.attributes or {}),
                 )
                 for r in c.execute(select(s.principals).order_by(s.principals.c.id))
             ]

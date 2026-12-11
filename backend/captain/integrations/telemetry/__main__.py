@@ -2,6 +2,8 @@
 
     claude-code   Anthropic Claude Code analytics   (env ANTHROPIC_ADMIN_KEY)
     copilot       GitHub Copilot per-user usage     (env GITHUB_TOKEN; --org ORG)
+    cursor        Cursor team usage events          (env CURSOR_API_KEY)
+    claude-work   Claude Enterprise analytics       (env ANTHROPIC_ANALYTICS_KEY)
     csv           a vendor export plus a column mapping (--file F --mapping M.json)
     discovery     a proxy / DNS / IdP log export plus a mapping: records BYPASS_DETECTED
     desktop-mcp   MCP config files of desktop AI apps (--mcp-config F, --captain-host H):
@@ -33,10 +35,14 @@ from captain.integrations.telemetry.base import (
     import_records,
 )
 from captain.integrations.telemetry.claude_code import ClaudeCodeAnalytics
+from captain.integrations.telemetry.claude_enterprise import ClaudeEnterpriseAnalytics
 from captain.integrations.telemetry.copilot import CopilotUsers
 from captain.integrations.telemetry.csv_import import read_csv
+from captain.integrations.telemetry.cursor import CursorUsage
 from captain.integrations.telemetry.desktop_mcp import scan_configs
 from captain.integrations.telemetry.discovery import read_discovery
+
+SOURCES = ["claude-code", "claude-work", "copilot", "cursor", "csv", "discovery", "desktop-mcp"]
 
 
 def _days(end: date, n: int) -> list[date]:
@@ -45,7 +51,7 @@ def _days(end: date, n: int) -> list[date]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="captain-import", description=__doc__)
-    ap.add_argument("source", choices=["claude-code", "copilot", "csv", "discovery", "desktop-mcp"])
+    ap.add_argument("source", choices=SOURCES)
     ap.add_argument("--day", type=date.fromisoformat)
     ap.add_argument("--days", type=int, default=1)
     ap.add_argument("--org")
@@ -90,6 +96,14 @@ def main(argv: list[str] | None = None) -> int:
                 if not env.get("ANTHROPIC_ADMIN_KEY"):
                     ap.error("set ANTHROPIC_ADMIN_KEY in the environment")
                 src = ClaudeCodeAnalytics(env["ANTHROPIC_ADMIN_KEY"])
+            elif a.source == "claude-work":
+                if not env.get("ANTHROPIC_ANALYTICS_KEY"):
+                    ap.error("set ANTHROPIC_ANALYTICS_KEY in the environment")
+                src = ClaudeEnterpriseAnalytics(env["ANTHROPIC_ANALYTICS_KEY"])
+            elif a.source == "cursor":
+                if not env.get("CURSOR_API_KEY"):
+                    ap.error("set CURSOR_API_KEY in the environment")
+                src = CursorUsage(env["CURSOR_API_KEY"])
             else:
                 if not a.org or not env.get("GITHUB_TOKEN"):
                     ap.error("copilot needs --org and GITHUB_TOKEN in the environment")

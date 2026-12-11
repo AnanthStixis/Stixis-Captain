@@ -33,6 +33,15 @@ def from_openai(usage: Mapping[str, object]) -> TokenUsage:
     )
 
 
+def from_tokens(usage: Mapping[str, object]) -> TokenUsage:
+    """`usage` with input_tokens / output_tokens, as image models that report token usage
+    send it (gpt-image-1: input_tokens covers text and image input)."""
+    return TokenUsage(
+        input_tokens=_int(usage.get("input_tokens")),
+        output_tokens=_int(usage.get("output_tokens")),
+    )
+
+
 def from_anthropic(usage: Mapping[str, object]) -> tuple[TokenUsage, int]:
     """Anthropic Messages `usage`: input_tokens excludes cache reads/writes, which are
     reported as cache_read_input_tokens / cache_creation_input_tokens.

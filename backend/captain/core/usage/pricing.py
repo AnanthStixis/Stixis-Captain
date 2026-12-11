@@ -35,6 +35,10 @@ class ModelPrice:
     cached_input_per_m: int | None = None  # None → billed as normal input
     cache_write_per_m: int | None = None
     currency: str = "USD"
+    # Media (ADR-012). Image models that report no token usage are priced per image;
+    # speech is priced per 1M characters of input text (the provider reports no usage).
+    per_image: int | None = None  # micro-units per generated image
+    per_m_chars: int | None = None  # micro-units per 1M characters
 
 
 def _ceil_div(a: int, b: int) -> int:
@@ -122,6 +126,69 @@ def estimate_input_tokens(text_chars: int) -> int:
     ~1 token per 3 characters (real tokenizers average ~4). Over-estimating is the
     safe direction for budget reservation."""
     return math.ceil(text_chars / 3) + 8  # + message framing overhead
+
+
+# The most output tokens one image costs on token-priced image models (the largest size
+# at the highest quality); used to reserve budget before the image exists.
+IMAGE_OUTPUT_TOKENS_MAX = 6240
+MEDIA_KINDS = ("image", "speech")
+
+
+def media_cost_basis(price: ModelPrice, kind: str) -> str | None:
+    """How a media call is priced: "per_image", "tokens", "per_m_chars", or None when the
+    model has no price that fits (the call is refused before the provider is called)."""
+    if kind == "image":
+        if price.per_image is not None:
+            return "per_image"
+        return "tokens" if price.output_per_m > 0 else None
+    if kind == "speech":
+        return "per_m_chars" if price.per_m_chars is not None else None
+    return None
+
+
+def estimate_media(price: ModelPrice, kind: str, units: int, input_chars: int) -> CostEstimate:
+    """Upper-bound cost of a media call, for budget reservation. Raises PriceNotFoundError
+    when the model has no price for this kind of call."""
+    basis = media_cost_basis(price, kind)
+    tokens_in = estimate_input_tokens(input_chars)
+    if basis == "per_image":
+        amount = units * (price.per_image or 0)
+    elif basis == "tokens":
+        return estimate_cost(price, tokens_in, units * IMAGE_OUTPUT_TOKENS_MAX)
+    elif basis == "per_m_chars":
+        amount = _ceil_div(input_chars * (price.per_m_chars or 0), PER_MILLION)
+    else:
+        what = "per image" if kind == "image" else "per 1M characters"
+        raise PriceNotFoundError(f"no price {what} for '{price.model}'")
+    return CostEstimate(
+        input_tokens=tokens_in, max_output_tokens=0, amount=amount, price_version=price.version
+    )
+
+
+def price_media(
+    price: ModelPrice,
+    kind: str,
+    units: int,
+    input_chars: int,
+    reported: TokenUsage | None,
+) -> tuple[TokenUsage, int, bool]:
+    """Actual cost of a finished media call: (usage, cost, provider_reported).
+    - per image: the number of images the provider returned × the price per image;
+    - tokens: the provider's token usage when it reports it, else a worst-case estimate;
+    - speech: characters sent × the price per 1M characters (computed, not reported)."""
+    basis = media_cost_basis(price, kind)
+    tokens_in = estimate_input_tokens(input_chars)
+    if basis == "per_image":
+        return TokenUsage(input_tokens=tokens_in), units * (price.per_image or 0), True
+    if basis == "tokens":
+        if reported is not None and reported.total_tokens > 0:
+            return reported, cost_of(reported, price), True
+        worst = TokenUsage(input_tokens=tokens_in, output_tokens=units * IMAGE_OUTPUT_TOKENS_MAX)
+        return worst, cost_of(worst, price), False
+    if basis == "per_m_chars":
+        cost = _ceil_div(input_chars * (price.per_m_chars or 0), PER_MILLION)
+        return TokenUsage(input_tokens=tokens_in), cost, False
+    raise PriceNotFoundError(f"no media price for '{price.model}'")
 
 
 def estimate_cost(price: ModelPrice, input_tokens: int, max_output_tokens: int) -> CostEstimate:
