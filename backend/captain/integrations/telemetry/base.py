@@ -25,6 +25,7 @@ from captain.core.decision_api import CoreDecisionAPI
 from captain.core.models import (
     ActualUsage,
     Channel,
+    CostBasis,
     CoverageClass,
     EventType,
     TokenUsage,
@@ -90,6 +91,8 @@ def to_event(rec: ObservedRecord, actors: ActorMap) -> UsageEvent:
             cost=rec.cost_micro or 0,
             price_version="vendor-reported",
             provider=rec.vendor,
+            # An unreported cost is stored as 0 but is NOT a zero: say so, so no page shows $0.
+            cost_basis=CostBasis.UNAVAILABLE if rec.cost_micro is None else None,
         )
     details: Facts = {
         "vendor": rec.vendor,

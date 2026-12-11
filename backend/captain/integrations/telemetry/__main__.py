@@ -2,6 +2,8 @@
 
     claude-code   Anthropic Claude Code analytics   (env ANTHROPIC_ADMIN_KEY)
     claude-enterprise  Claude Enterprise tokens and cost (env ANTHROPIC_ANALYTICS_KEY)
+    chatgpt-enterprise  ChatGPT Enterprise tokens and cost; OFF until its API contract is
+                  verified (see chatgpt_enterprise.py for the switch and the key settings)
     copilot       GitHub Copilot per-user usage     (env GITHUB_TOKEN; --org ORG)
     csv           a vendor export plus a column mapping (--file F --mapping M.json)
     discovery     a proxy / DNS / IdP log export plus a mapping: records BYPASS_DETECTED
@@ -34,6 +36,7 @@ from captain.integrations.telemetry.base import (
     RecordSource,
     import_records,
 )
+from captain.integrations.telemetry.chatgpt_enterprise import from_settings as chatgpt_source
 from captain.integrations.telemetry.claude_analytics import ClaudeEnterpriseAnalytics
 from captain.integrations.telemetry.claude_code import ClaudeCodeAnalytics
 from captain.integrations.telemetry.copilot import CopilotUsers
@@ -59,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=[
             "claude-code",
             "claude-enterprise",
+            "chatgpt-enterprise",
             "copilot",
             "csv",
             "discovery",
@@ -113,6 +117,11 @@ def main(argv: list[str] | None = None) -> int:
                 if not env.get("ANTHROPIC_ANALYTICS_KEY"):
                     ap.error("set ANTHROPIC_ANALYTICS_KEY in the environment")
                 src = ClaudeEnterpriseAnalytics(env["ANTHROPIC_ANALYTICS_KEY"])
+            elif a.source == "chatgpt-enterprise":
+                try:
+                    src = chatgpt_source(env, {})
+                except ValueError as e:
+                    ap.error(str(e))
             else:
                 if not a.org or not env.get("GITHUB_TOKEN"):
                     ap.error("copilot needs --org and GITHUB_TOKEN in the environment")

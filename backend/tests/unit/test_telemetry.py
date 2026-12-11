@@ -316,3 +316,13 @@ def test_csv_mapping_errors_are_clear() -> None:
         list(read_csv(EXPORT, {"vendor": "x", "day": "Date"}))
     with pytest.raises(ImportFailure, match="vendor"):
         list(read_csv(EXPORT, {**MAPPING, "vendor": "bad vendor!"}))
+
+
+def test_an_unreported_cost_is_marked_unavailable_never_a_plain_zero_for_any_importer() -> None:
+    ev = to_event(rec(model="m1", tokens=TokenUsage(input_tokens=10, output_tokens=5)), ActorMap())
+    assert ev.usage and ev.usage.cost_basis is not None
+    assert ev.usage.cost_basis.value == "UNAVAILABLE"
+    reported = to_event(
+        rec(model="m1", tokens=TokenUsage(input_tokens=1), cost_micro=5), ActorMap()
+    )
+    assert reported.usage and reported.usage.cost_basis is None  # a real figure is untouched

@@ -3,7 +3,7 @@ import { IconBan, IconChevronDown, IconChevronRight, IconDownload } from "@table
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
 
-import { api, type BrowserDetail, type UsageBreakdown, type UserView } from "../api";
+import { api, type BrowserDetail, type UsageBreakdown, type UserView, type VendorUsage, type VendorUsageItem } from "../api";
 import { PageHeader, QueryState, StatCard } from "../components/common";
 import { ConsumptionPanel } from "../components/Consumption";
 import { EmptyState, LineTabs, Meter, Section, StatusBadge } from "../components/ui";
@@ -51,7 +51,22 @@ export function UsageBreakdownPage() {
   const browserRows = (browser.data?.items ?? []).filter((i) =>
     tab === "apps" ? (i.key ?? "").startsWith("app:") : tab === "people" ? !(i.key ?? "").startsWith("app:") : true,
   );
+  // Tokens and cost the AI vendor reported (Claude Enterprise, ChatGPT Enterprise). People and models only; shown as
+  // sub-rows under the same Tokens and Cost columns, never added to the gateway figures.
+  const vendorGroup = tab === "people" ? "employee" : tab === "models" ? "model" : null;
+  const vendor = useQuery({
+    queryKey: ["usage-vendor", vendorGroup, days],
+    enabled: vendorGroup !== null,
+    queryFn: () => api.get<VendorUsage>(`/usage/breakdown?module=vendor&period=all&group=${vendorGroup}&days=${days}`),
+  });
+  const vendorRows = vendorGroup ? (vendor.data?.items ?? []) : [];
+  const byVendor = new Map<string, VendorUsageItem[]>();
+  for (const v of vendorRows) byVendor.set(v.key, [...(byVendor.get(v.key) ?? []), v]);
+  const vendorKind = (t?: string | null) => (t?.includes("service") ? "service account" : t?.includes("api_key") ? "API key" : "user");
+  const vendorName = (k: string) =>
+    k.startsWith("vendor-unmapped:") ? `${(byVendor.get(k)?.[0]?.provider ?? "Vendor").replace(/ Enterprise$/, "")} ${vendorKind(byVendor.get(k)?.[0]?.actor_type)} not mapped (${k.slice(16)})` : label(k);
   const dash = "—"; // unavailable is shown as a dash, never as 0
+  const na = "N/A"; // the vendor did not report it
   const browserLabel = (k: string | null) =>
     k == null ? (tab === "models" ? "Not reported" : "Not attributed") : label(k);
 
@@ -70,10 +85,14 @@ export function UsageBreakdownPage() {
   const browserOnly = [...byKey.entries()]
     .filter(([k]) => !govKeys.has(k))
     .sort(([a, x], [b, y]) => (a === NONE ? 1 : b === NONE ? -1 : sumBrowser(y).prompts - sumBrowser(x).prompts));
+  const shown = new Set([...govKeys, ...byKey.keys()]);
+  const vendorOnly = [...byVendor.keys()].filter((k) => !shown.has(k));
   const merged = [
-    ...(d?.items ?? []).map((i) => ({ key: i.key, gov: i, browser: byKey.get(i.key) ?? [] })),
-    ...browserOnly.map(([k, rs]) => ({ key: k, gov: null, browser: rs })),
+    ...(d?.items ?? []).map((i) => ({ key: i.key, gov: i, browser: byKey.get(i.key) ?? [], vendor: byVendor.get(i.key) ?? [] })),
+    ...browserOnly.map(([k, rs]) => ({ key: k, gov: null, browser: rs, vendor: byVendor.get(k) ?? [] })),
+    ...vendorOnly.map((k) => ({ key: k, gov: null, browser: [] as BrowserDetailRow[], vendor: byVendor.get(k) ?? [] })),
   ];
+  const hasVendor = vendorRows.length > 0;
 
   const hasBrowser = browserRows.length > 0; // no browser usage -> the page is exactly as before
   const bt = hasBrowser ? sumBrowser(browserRows) : null; // prompts only: added to AI calls, nothing else
@@ -132,7 +151,7 @@ export function UsageBreakdownPage() {
               d && (
                 <>
                   <ScrollArea>
-                    <Table miw={hasBrowser ? 1100 : 820} highlightOnHover>
+                    <Table miw={hasBrowser || hasVendor ? 1100 : 820} highlightOnHover>
                       <Table.Thead>
                         <Table.Tr>
                           <Table.Th>{dim.singular}</Table.Th>
@@ -149,17 +168,18 @@ export function UsageBreakdownPage() {
                           const i = r.gov;
                           const b = r.browser.length ? sumBrowser(r.browser) : null;
                           const isOpen = open.has(r.key);
-                          const name = r.key === NONE ? browserLabel(null) : label(r.key);
+                          const name = r.key === NONE ? browserLabel(null) : r.vendor.length && !i && !b ? vendorName(r.key) : label(r.key);
+                          const expandable = !!b || r.vendor.length > 0;
                           return (
                             <Fragment key={r.key}>
                               <Table.Tr>
                                 <Table.Td fw={500} c={C.heading}>
                                   <Group gap={6} wrap="nowrap">
-                                    {b ? (
+                                    {expandable ? (
                                       <ActionIcon
                                         variant="subtle"
                                         size="sm"
-                                        aria-label={`Browser detail for ${name}`}
+                                        aria-label={b ? `Browser detail for ${name}` : `Detail for ${name}`}
                                         aria-expanded={isOpen}
                                         onClick={() => toggle(r.key)}
                                       >
@@ -222,6 +242,56 @@ export function UsageBreakdownPage() {
                                 {hasBrowser && <Table.Td ta="right">{b ? b.prompts.toLocaleString() : dash}</Table.Td>}
                               </Table.Tr>
                               {isOpen &&
+                                r.vendor.map((v) => (
+                                  <Table.Tr key={`${r.key}|vendor|${v.model ?? v.key}`} bg="var(--mantine-color-gray-0)">
+                                    <Table.Td pl={44} c={C.secondary}>
+                                      {tab === "models" ? "All people" : (v.model ?? "Model not reported")}
+                                      <Text span fz={12} c="dimmed">
+                                        {" "}
+                                        reported by {v.provider}
+                                      </Text>
+                                    </Table.Td>
+                                    <Table.Td ta="right">{dash}</Table.Td>
+                                    {by === "principal" && <Table.Td ta="right">{dash}</Table.Td>}
+                                    <Table.Td ta="right" c={C.secondary}>
+                                      {v.input_tokens == null && v.output_tokens == null
+                                        ? na
+                                        : `${(v.input_tokens ?? 0).toLocaleString()} / ${(v.output_tokens ?? 0).toLocaleString()}`}
+                                      {v.cache_read_tokens != null && (
+                                        <Text span fz={12} c="dimmed">
+                                          {" "}
+                                          · cache read {v.cache_read_tokens.toLocaleString()}
+                                        </Text>
+                                      )}
+                                      {v.total_tokens != null && (
+                                        <Text span fz={12} c="dimmed">
+                                          {" "}
+                                          total {v.total_tokens.toLocaleString()}
+                                        </Text>
+                                      )}
+                                      {v.tokens_partial && (
+                                        <Text span fz={12} c="dimmed">
+                                          {" "}
+                                          some not reported
+                                        </Text>
+                                      )}
+                                    </Table.Td>
+                                    <Table.Td ta="right">
+                                      <Text span size="sm" fw={600} c={C.heading}>
+                                        {v.cost_micros == null ? na : money(v.cost_micros)}
+                                      </Text>
+                                      {v.cost_partial && (
+                                        <Text span fz={12} c="dimmed">
+                                          {" "}
+                                          some not reported
+                                        </Text>
+                                      )}
+                                    </Table.Td>
+                                    <Table.Td>{dash}</Table.Td>
+                                    {hasBrowser && <Table.Td ta="right">{dash}</Table.Td>}
+                                  </Table.Tr>
+                                ))}
+                              {isOpen &&
                                 r.browser.map((x) => (
                                   <Table.Tr key={`${r.key}|${x.platform}`} bg="var(--mantine-color-gray-0)">
                                     <Table.Td pl={44} c={C.secondary}>
@@ -241,6 +311,15 @@ export function UsageBreakdownPage() {
                       </Table.Tbody>
                     </Table>
                   </ScrollArea>
+                  {hasVendor && (
+                    <Text size="sm" c="dimmed" px={20} py={10}>
+                      Rows marked &quot;reported by&quot; are the AI vendor&apos;s own figures (input and output tokens, total, and cost),
+                      shown in the same Tokens and Cost columns. They are never added to the gateway figures, Spend or Share of spend.
+                      A figure the vendor did not report shows N/A; Captain does not estimate it.
+                      {vendor.data?.data_refreshed_at && ` Vendor data refreshed ${vendor.data.data_refreshed_at}.`}
+                      {vendor.data?.truncated && " Showing the first 500 rows."}
+                    </Text>
+                  )}
                   {hasBrowser && (
                     <Text size="sm" c="dimmed" px={20} py={10}>
                       Browser prompts are counted by the Captain browser extension and are added to the AI calls card

@@ -674,7 +674,7 @@ def create_admin_app(
         days: int = Query(30, ge=1, le=366),
         module: str | None = Query(None, pattern="^(browser|browser_detail|vendor)$"),
         tz_offset_minutes: int = Query(0, ge=-840, le=840),
-        period: str = Query("day", pattern="^(day|week|month)$"),
+        period: str = Query("day", pattern="^(day|week|month|all)$"),
         group: str = Query("employee", pattern="^(employee|model)$"),
     ) -> dict[str, Any]:
         """Governed usage grouped by person, project, application, cost centre, team or model.
@@ -981,7 +981,16 @@ def create_admin_app(
         actors: dict[tuple[str, str], dict[str, Any]] = {}
         daily: dict[str, dict[str, int]] = defaultdict(lambda: {"events": 0, "cost_micros": 0})
         governed = 0
-        for e in queries.events(since, until):
+        events = list(queries.events(since, until))
+        # A vendor may revise a day it already reported. Every revision stays in the ledger,
+        # so count only the newest revision of each vendor/logical key (never both).
+        newest: dict[tuple[str, str], str] = {}
+        for e in events:
+            d0 = (e.body or {}).get("details") or {}
+            if d0.get("v_logical_key"):
+                k0 = (str(d0.get("vendor")), str(d0["v_logical_key"]))
+                newest[k0] = max(newest.get(k0, ""), str(d0.get("v_data_refreshed_at") or ""))
+        for e in events:
             b = e.body
             u = b.get("usage") or {}
             if e.event_type == "usage.settled" and e.recorded_at.date().isoformat() >= since_day:
@@ -992,6 +1001,10 @@ def create_admin_app(
             ):
                 continue
             d = b.get("details") or {}
+            if d.get("v_logical_key") and str(d.get("v_data_refreshed_at") or "") < newest.get(
+                (str(d.get("vendor")), str(d["v_logical_key"])), ""
+            ):
+                continue  # an older revision of a day the vendor has since revised
             day = str(d.get("period") or e.recorded_at.date().isoformat())
             if day < since_day:
                 continue

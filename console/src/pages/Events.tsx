@@ -50,6 +50,9 @@ function costIsEstimated(e: EventItem): boolean {
   return e.cost_basis ? e.cost_basis !== "CALCULATED" : e.usage_source !== "PROVIDER_REPORTED";
 }
 
+/** The provider or Captain could not give a cost: the stored 0 is not a zero, so show N/A. */
+export const costUnavailable = (e: EventItem): boolean => e.cost_basis === "UNAVAILABLE";
+
 function costBasisLabel(e: EventItem): string {
   const basis = e.cost_basis ?? (e.usage_source === "PROVIDER_REPORTED" ? "CALCULATED" : "ESTIMATED");
   const why = e.cost_caveats?.length ? `: ${e.cost_caveats.join(", ").replace(/_/g, " ")}` : "";
@@ -76,6 +79,12 @@ function Cost({ e }: { e: EventItem }) {
     return (
       <Text size="sm" c="dimmed" style={{ whiteSpace: "nowrap" }}>
         Not charged
+      </Text>
+    );
+  if (costUnavailable(e))
+    return (
+      <Text size="sm" c="dimmed" style={{ whiteSpace: "nowrap" }}>
+        N/A
       </Text>
     );
   if (e.cost_micros == null) return null;
@@ -324,7 +333,7 @@ function RequestDrawer({ id, onClose }: { id: string | null; onClose: () => void
                 {e.why && <Text size="sm">{e.why}</Text>}
                 <Text fz={12} c="dimmed">
                   {when(e.recorded_at)} · {e.category}
-                  {e.cost_micros != null ? ` · ${money(e.cost_micros)}` : ""}
+                  {costUnavailable(e) ? " · cost N/A" : e.cost_micros != null ? ` · ${money(e.cost_micros)}` : ""}
                 </Text>
                 <TechnicalDetails e={e} />
               </Stack>
@@ -364,7 +373,7 @@ export function TechnicalDetails({ e, compact }: { e: EventItem; compact?: boole
       ["Risk", e.risk_level ? `${e.risk_level} (${e.risk_score})` : null],
       ["Tokens in / out", tokensLine(e)],
       ["Cache and reasoning tokens", detailTokensLine(e)],
-      ["Cost", e.cost_micros != null ? `${money(e.cost_micros)} (${costBasisLabel(e)})` : null],
+      ["Cost", costUnavailable(e) ? "N/A (not reported)" : e.cost_micros != null ? `${money(e.cost_micros)} (${costBasisLabel(e)})` : null],
       ["How it ended", e.usage_outcome ?? null],
       ["Latency", e.latency_ms != null ? `${e.latency_ms} ms` : null],
       ["Evidence record", `${e.partition} #${e.seq}${e.anchor_id ? ` · anchored ${e.anchor_id}` : " · not yet anchored"}`],

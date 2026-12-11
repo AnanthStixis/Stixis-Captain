@@ -38,6 +38,7 @@ from captain.integrations.telemetry.base import (
     RecordSource,
     import_records,
 )
+from captain.integrations.telemetry.chatgpt_enterprise import from_settings as chatgpt_source
 from captain.integrations.telemetry.claude_analytics import ClaudeEnterpriseAnalytics
 from captain.integrations.telemetry.claude_code import ClaudeCodeAnalytics
 from captain.integrations.telemetry.copilot import CopilotUsers
@@ -227,9 +228,14 @@ def _source(item: dict[str, Any], env: Mapping[str, str]) -> tuple[RecordSource,
             raise ValueError("claude-enterprise needs ANTHROPIC_ANALYTICS_KEY in the environment")
         kwargs = {"base_url": item["base_url"]} if "base_url" in item else {}
         return ClaudeEnterpriseAnalytics(key, **kwargs), "claude-enterprise"
+    if kind == "chatgpt-enterprise":
+        return chatgpt_source(env, item), "chatgpt-enterprise"
     if kind == "copilot":
         token, org = env.get("GITHUB_TOKEN"), item.get("org")
         if not token or not org:
             raise ValueError("copilot needs GITHUB_TOKEN in the environment and an 'org'")
         return CopilotUsers(str(org), token), f"copilot:{org}"
-    raise ValueError(f"unknown source {kind!r} (use claude-code, claude-enterprise or copilot)")
+    raise ValueError(
+        f"unknown source {kind!r} "
+        "(use claude-code, claude-enterprise, chatgpt-enterprise or copilot)"
+    )

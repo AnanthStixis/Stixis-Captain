@@ -23,9 +23,11 @@ Source: Anthropic's Claude Enterprise Analytics API, endpoints `GET
 
 What this importer guarantees:
 
-- Grouping is by actor and model only. `rbac_group_id` is never requested: a user in
-  several groups could appear in each group's row, and the same usage would be counted
-  twice. Rows are matched on (user, day, model); a repeated key replaces, never adds.
+- Grouping is by actor, model and product only. `rbac_group_id` is never requested: a user
+  in several groups could appear in each group's row, and the same usage would be counted
+  twice. Rows are matched on (actor, day, model, product); a repeated key replaces, never
+  adds. A service account or API key is its own actor: it is never merged into another
+  one and never shown as a person.
 - Not reported is never zero. A usage row without a cost row records `cost_reported`
   False and `cost_micro` None (and the reverse for tokens); the report shows "Not
   Available".
@@ -226,7 +228,9 @@ class ClaudeEnterpriseAnalytics:
             "starting_at": _iso(start),
             "ending_at": _iso(end),
             "time_bucket_width": "1d",
-            "group_by[]": ["actor", "model"],  # never rbac_group_id: groups overlap
+            # Who, which model, which product (chat, Claude Code, Cowork ...). Never
+            # rbac_group_id: groups overlap and the same usage would be counted twice.
+            "group_by[]": ["actor", "model", "product"],
             "limit": 1000,
         }
         usage_rows, mark_u = self._pull(USAGE_PATH, params)
@@ -236,15 +240,37 @@ class ClaudeEnterpriseAnalytics:
         refreshed = _iso(min(mark_u, mark_c))
         usage = self._index(usage_rows, day, "usage")
         cost = self._index(cost_rows, day, "cost")
-        for key in sorted(usage.keys() | cost.keys(), key=lambda k: (k[0], k[1] or "")):
+        for key in sorted(usage.keys() | cost.keys(), key=lambda k: (k[0], k[1] or "", k[2] or "")):
             yield self._record(day, key, usage.get(key), cost.get(key), refreshed)
+
+    @staticmethod
+    def _identity(g: dict[str, Any]) -> tuple[str, str | None, str]:
+        """(stable id, email if the actor is a person, actor type) for one row's group.
+
+        A user is told apart by user id; a service account by its own id; any other actor
+        (API key, federated identity) by whatever id the vendor gives it. Two different
+        actors never share an id, and only a user can carry an email."""
+        actor = g.get("actor") if isinstance(g.get("actor"), dict) else {}
+        kind = str(actor.get("type") or g.get("actor_type") or "unattributed")
+        ident = (
+            actor.get("user_id")
+            or actor.get("service_account_id")
+            or actor.get("api_key_id")
+            or actor.get("id")
+            or actor.get("email_address")
+        )
+        if not ident:
+            ident = g.get("actor_type") or "unattributed"
+        email = actor.get("email_address") if kind == "user_actor" else None
+        return str(ident), (email if isinstance(email, str) else None), kind
 
     @staticmethod
     def _index(
         rows: list[dict[str, Any]], day: date, field: str
-    ) -> dict[tuple[str, str | None], dict[str, Any]]:
-        """(user, model) -> row. A repeated key replaces the earlier row, never adds to it."""
-        out: dict[tuple[str, str | None], dict[str, Any]] = {}
+    ) -> dict[tuple[str, str | None, str | None], dict[str, Any]]:
+        """(actor, model, product) -> row. A repeated key replaces the earlier row, never
+        adds to it."""
+        out: dict[tuple[str, str | None, str | None], dict[str, Any]] = {}
         for row in rows:
             t = _ts(row.get("starting_at"))
             if t is not None and t.date() != day:
@@ -252,28 +278,29 @@ class ClaudeEnterpriseAnalytics:
             if not isinstance(row.get(field), dict):
                 continue
             g = row.get("group") if isinstance(row.get("group"), dict) else {}
-            actor = g.get("actor") if isinstance(g.get("actor"), dict) else {}
-            ident = (
-                actor.get("user_id")
-                or actor.get("email_address")
-                or g.get("actor_type")
-                or "unattributed"
-            )
-            row = {**row, "_email": actor.get("email_address")}
-            out[(str(ident), g.get("model") if isinstance(g.get("model"), str) else None)] = row
+            ident, email, kind = ClaudeEnterpriseAnalytics._identity(g)
+            row = {**row, "_email": email, "_kind": kind}
+            model = g.get("model") if isinstance(g.get("model"), str) else None
+            product = g.get("product") if isinstance(g.get("product"), str) else None
+            out[(ident, model, product)] = row
         return out
 
     def _record(
         self,
         day: date,
-        key: tuple[str, str | None],
+        key: tuple[str, str | None, str | None],
         urow: dict[str, Any] | None,
         crow: dict[str, Any] | None,
         refreshed: str,
     ) -> ObservedRecord:
-        ident, model = key
+        ident, model, product = key
         email = (urow or crow or {}).get("_email")
-        facts: Facts = {"source": "claude_enterprise_analytics", "data_refreshed_at": refreshed}
+        facts: Facts = {
+            "source": "claude_enterprise_analytics",
+            "data_refreshed_at": refreshed,
+            "product": product,
+            "actor_type": (urow or crow or {}).get("_kind"),
+        }
 
         tokens: TokenUsage | None = None
         fig: dict[str, Any] = {}
@@ -314,7 +341,7 @@ class ClaudeEnterpriseAnalytics:
         fig["cost_micro"] = cost_micro
 
         facts.update(fig)
-        logical = f"{day.isoformat()}|{ident}|{model or '-'}"
+        logical = f"{day.isoformat()}|{ident}|{model or '-'}|{product or '-'}"
         facts["logical_key"] = logical
         digest = hashlib.sha256(json.dumps(fig, sort_keys=True, default=str).encode()).hexdigest()[
             :12

@@ -21,6 +21,7 @@ def entry(
     key=None,
     coverage="OBSERVED",
     source="claude_enterprise_analytics",
+    actor_type=None,
 ):
     d = {
         "period": day,
@@ -36,6 +37,7 @@ def entry(
         "v_output_tokens": 500,
         "v_total_tokens": tokens,
         "v_cost_micro": cost,
+        "v_actor_type": actor_type,
     }
     return SimpleNamespace(
         event_type="call.observed",
@@ -127,10 +129,12 @@ def test_a_week_starts_on_monday_and_groups_the_days_of_that_week():
     assert weeks == {"2026-11-02": 12000, "2026-11-09": 6000}
 
 
-def test_only_enterprise_observed_events_in_the_period_are_used():
+def test_only_vendor_usage_observed_events_in_the_period_are_used():
+    copilot_style = entry("2026-11-03", who="p9", source="github_copilot")
+    del copilot_style.body["details"]["v_logical_key"]  # that importer records no usage facts
     es = [
         entry("2026-11-03"),
-        entry("2026-11-03", who="p9", source="github_copilot"),
+        copilot_style,
         entry("2026-11-03", who="p8", coverage="GOVERNED"),
         entry("2026-09-01", who="p7"),
     ]
@@ -148,3 +152,46 @@ def test_a_malformed_event_never_breaks_the_page():
 def test_empty_when_nothing_was_imported():
     out = run([])
     assert out["items"] == [] and out["data_refreshed_at"] is None
+
+
+def test_the_whole_window_is_one_total_per_employee_and_model_across_days_and_products():
+    out = run(
+        [
+            entry("2026-11-03", key="2026-11-03|p1|claude-opus-5-5|chat"),
+            entry(
+                "2026-11-03",
+                key="2026-11-03|p1|claude-opus-5-5|claude_code",
+                tokens=1000,
+                cost=1_000_000,
+            ),
+            entry("2026-11-04", key="2026-11-04|p1|claude-opus-5-5|chat"),
+        ],
+        period="all",
+    )
+    [row] = out["items"]
+    assert row["period_start"] is None and row["key"] == "p1"
+    assert row["total_tokens"] == 6000 + 1000 + 6000  # three different keys all count once
+    assert row["cost_micros"] == 412_800_000 * 2 + 1_000_000
+
+
+def test_an_unreported_figure_stays_none_over_the_whole_window():
+    out = run([entry("2026-11-03", tokens=None, cost=None)], period="all")
+    [row] = out["items"]
+    assert row["total_tokens"] is None and row["cost_micros"] is None
+
+
+def test_the_vendor_actor_type_is_passed_through_so_a_service_account_is_not_called_a_user():
+    items = run(
+        [
+            entry("2026-11-10", who="vendor-unmapped:aaa", actor_type="service_account_actor"),
+            entry("2026-11-10", who="vendor-unmapped:bbb", actor_type="user_actor"),
+            entry("2026-11-10", who="vendor-unmapped:ccc"),
+        ],
+        period="all",
+    )["items"]
+    kinds = {i["key"]: i["actor_type"] for i in items}
+    assert kinds == {
+        "vendor-unmapped:aaa": "service_account_actor",
+        "vendor-unmapped:bbb": "user_actor",
+        "vendor-unmapped:ccc": None,
+    }

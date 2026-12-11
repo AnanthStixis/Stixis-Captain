@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import type { BrowserBreakdownRow, BrowserDetail, BrowserDetailRow, UsageBreakdown } from "../api";
+import type { BrowserBreakdownRow, BrowserDetail, BrowserDetailRow, UsageBreakdown, VendorUsage, VendorUsageItem } from "../api";
 import { money, moneyShort } from "../format";
 import { UsageBreakdownPage } from "./UsageBreakdown";
 
@@ -24,18 +24,30 @@ const detail = (items: Partial<BrowserDetailRow>[]): BrowserDetail => ({
   })),
 });
 
+const vendor = (items: Partial<VendorUsageItem>[]): VendorUsage => ({
+  module: "vendor", source: "Claude Enterprise Analytics API", period_days: 30,
+  data_refreshed_at: "2026-11-04T06:00:00Z", truncated: false,
+  items: items.map((o) => ({
+    period_start: null, key: "dev-app", model: "claude-opus-5-5", provider: "Claude Enterprise",
+    input_tokens: 1500, output_tokens: 500, cache_read_tokens: 4000, cache_creation_tokens: 500,
+    total_tokens: 6000, cost_micros: 412_800, tokens_partial: false, cost_partial: false, rows: 1, ...o,
+  })),
+});
+
 beforeAll(() => {
   window.matchMedia = window.matchMedia || ((q: string) => ({ matches: false, media: q, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }));
   window.ResizeObserver = window.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-function show(body: UsageBreakdown, browser: BrowserDetail = detail([])) {
+function show(body: UsageBreakdown, browser: BrowserDetail = detail([]), vendorBody: VendorUsage = vendor([])) {
   // One answer per endpoint. "Who am I" has no permissions, so the budget panel stays hidden.
   const reply = (url: string) =>
     url.includes("module=browser_detail")
       ? browser
-      : url.includes("/usage/breakdown")
+      : url.includes("module=vendor")
+        ? vendorBody
+        : url.includes("/usage/breakdown")
         ? body
         : url.includes("/users")
           ? []
@@ -134,5 +146,56 @@ describe("Usage by...", () => {
     show(data([]));
     const link = (await screen.findByText("Download CSV")).closest("a");
     expect(link?.getAttribute("href")).toContain("include=browser");
+  });
+});
+
+
+describe("Usage by... provider-reported figures", () => {
+  it("shows the vendor's tokens, total and cost under the same columns, never added to gateway figures", async () => {
+    show(data([]), detail([]), vendor([{ key: "dev-app" }]));
+    expect(await screen.findByText("dev-app")).toBeTruthy();
+    expect(within(rowOf("dev-app")).getByText("1 / 4")).toBeTruthy(); // gateway row unchanged
+    fireEvent.click(await screen.findByLabelText("Detail for dev-app"));
+    const sub = within(screen.getByText(/claude-opus-5-5/).closest("tr") as HTMLElement);
+    expect(sub.getByText(/1,500 \/ 500/)).toBeTruthy();
+    expect(sub.getByText(/total 6,000/)).toBeTruthy();
+    expect(sub.getByText(money(412_800))).toBeTruthy();
+    expect(screen.getByText(/never added to the gateway figures/)).toBeTruthy();
+    expect(cardOf("Spend")).toContain(moneyShort(63)); // the Spend card is gateway-only
+  });
+
+  it("shows N/A, not 0, for a figure the vendor did not report", async () => {
+    show(data([]), detail([]), vendor([{ key: "dev-app", input_tokens: null, output_tokens: null, total_tokens: null, cost_micros: null }]));
+    fireEvent.click(await screen.findByLabelText("Detail for dev-app"));
+    expect(within(screen.getByText(/claude-opus-5-5/).closest("tr") as HTMLElement).getAllByText("N/A").length).toBe(2);
+  });
+
+  it("lists a vendor-only person with a pseudonym when they are not mapped to a Captain person", async () => {
+    show({ ...data([]), items: [], total_cost_micros: 0 }, detail([]), vendor([{ key: "vendor-unmapped:abc123" }]));
+    expect(await screen.findByText("Claude user not mapped (abc123)")).toBeTruthy();
+  });
+
+  it("calls an unmapped service account a service account, not a user", async () => {
+    show({ ...data([]), items: [], total_cost_micros: 0 }, detail([]), vendor([{ key: "vendor-unmapped:svc1", actor_type: "service_account_actor" }]));
+    expect(await screen.findByText("Claude service account not mapped (svc1)")).toBeTruthy();
+  });
+
+  it("shows cache-read tokens so in, out and total can be reconciled, and hides it when not reported", async () => {
+    show(data([]), detail([]), vendor([{ key: "dev-app", cache_read_tokens: 4000 }]));
+    fireEvent.click(await screen.findByLabelText("Detail for dev-app"));
+    expect(screen.getByText(/cache read 4,000/)).toBeTruthy();
+  });
+
+  it("shows no cache-read figure when the vendor did not report it", async () => {
+    show(data([]), detail([]), vendor([{ key: "dev-app", cache_read_tokens: null }]));
+    fireEvent.click(await screen.findByLabelText("Detail for dev-app"));
+    expect(screen.queryByText(/cache read/)).toBeNull();
+  });
+
+  it("adds nothing when the vendor reported nothing", async () => {
+    show(data([]));
+    expect(await screen.findByText("dev-app")).toBeTruthy();
+    expect(screen.queryByText(/reported by/)).toBeNull();
+    expect(screen.queryByLabelText("Detail for dev-app")).toBeNull();
   });
 });

@@ -209,6 +209,32 @@ export interface BrowserDetail {
   truncated: boolean;
   items: BrowserDetailRow[];
 }
+// Tokens and cost the AI vendor itself reported (Claude Enterprise Analytics API). A figure the
+// vendor did not report is null and is shown as N/A, never 0. Kept apart from governed usage.
+export interface VendorUsageItem {
+  period_start: string | null;
+  key: string; // employee (Captain person id) or model
+  model: string | null;
+  provider: string;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_creation_tokens: number | null;
+  total_tokens: number | null;
+  cost_micros: number | null;
+  tokens_partial: boolean;
+  cost_partial: boolean;
+  rows: number;
+  actor_type?: string | null; // user, service account or API key, as the vendor reports it
+}
+export interface VendorUsage {
+  module: "vendor";
+  source: string;
+  period_days: number;
+  data_refreshed_at: string | null;
+  truncated: boolean;
+  items: VendorUsageItem[];
+}
 export type BrowserUsagePlatform = BrowserUsageStats & { platform: string };
 export type BrowserUsageDay = BrowserUsageStats & { date: string; platforms: BrowserUsagePlatform[] };
 export type BrowserUsageEmployee = BrowserUsageStats & {

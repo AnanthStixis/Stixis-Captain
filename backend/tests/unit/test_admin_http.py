@@ -490,6 +490,42 @@ def test_observed_usage_is_separate_from_governed_spend(env: Any) -> None:
     assert c.get("/admin/v1/observed", headers=H(VIEWER)).status_code == 200
 
 
+def test_observed_counts_only_the_newest_revision_of_a_vendor_day(env: Any) -> None:
+    from datetime import date
+
+    from captain.core.models import TokenUsage
+    from captain.integrations.telemetry.base import ActorMap, ObservedRecord, import_records
+
+    h, c = env
+    activity(h)
+    today = date.today()
+
+    def rev(sid: str, refreshed: str, tokens: int, cost: int) -> ObservedRecord:
+        return ObservedRecord(
+            "acme_vendor",
+            sid,
+            today,
+            "a@example.com",
+            model="m",
+            tokens=TokenUsage(input_tokens=tokens, output_tokens=0),
+            cost_micro=cost,
+            facts={"logical_key": "k1", "data_refreshed_at": refreshed},
+        )
+
+    import_records(
+        h.core,
+        [
+            rev("k1#1", "2026-12-01T00:00:00Z", 100, 1_000),
+            rev("k1#2", "2026-12-02T00:00:00Z", 120, 1_200),
+        ],
+        ActorMap({"a@example.com": "alice"}),
+    )
+    h.core.m.ledger.write_pending()
+    o = c.get("/admin/v1/observed?days=30", headers=H()).json()
+    assert o["totals"]["events"] == 1  # the revision replaced the first report
+    assert o["totals"]["tokens_in"] == 120 and o["totals"]["cost_micros"] == 1_200
+
+
 def test_usage_breakdown_groups_by_person_project_application_and_model(env: Any) -> None:
     h, c = env
     activity(h)  # one settled call (120) by principal svc, and one refused call

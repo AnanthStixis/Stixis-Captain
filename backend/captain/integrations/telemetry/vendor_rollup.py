@@ -5,7 +5,8 @@ Used by the Usage page query. Pure functions, no database.
 - A vendor may revise a day after Captain imported it. The ledger keeps every sealed
   revision (they are never edited), so reading takes only the newest revision of each
   `logical_key` and never adds revisions together.
-- Weeks start on Monday; days are UTC days, as the vendor reports them.
+- Weeks start on Monday; days are UTC days, as the vendor reports them. `all` is one total
+  for the whole window.
 - A total is None ("Not Available") when no contributing row reported it. It is never 0
   for a missing figure. `partial` is True when some, not all, contributing rows lacked it.
 """
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Literal
 
-Period = Literal["day", "week", "month"]
+Period = Literal["day", "week", "month", "all"]
 GroupBy = Literal["none", "employee", "model", "employee_model"]
 
 
@@ -38,13 +39,18 @@ class VendorDay:
     cache_creation_tokens: int | None
     total_tokens: int | None  # the vendor's own total
     cost_micro: int | None
+    actor_type: str | None = None  # user / service account / API key, as the vendor says
+    vendor: str = ""  # which importer reported it (details.vendor)
 
 
 def from_event(
     principal: str | None, model: str | None, details: Mapping[str, Any]
 ) -> VendorDay | None:
-    """Build a row from a ledger event's details; None if it is not a Claude Enterprise record."""
-    if details.get("v_source") != "claude_enterprise_analytics" or not details.get("v_logical_key"):
+    """Build a row from a ledger event's details; None if the importer did not record the
+    vendor-usage facts. Any vendor importer qualifies by recording `logical_key` (one id per
+    employee, day and model), `tokens_reported`, `cost_reported`, `data_refreshed_at` and the
+    token and cost facts; nothing here is specific to one vendor."""
+    if not details.get("v_logical_key"):
         return None
     tr, cr = bool(details.get("v_tokens_reported")), bool(details.get("v_cost_reported"))
 
@@ -78,6 +84,8 @@ def from_event(
         cost_micro=(
             int(details["v_cost_micro"]) if cr and details.get("v_cost_micro") is not None else None
         ),
+        actor_type=str(details["v_actor_type"]) if details.get("v_actor_type") else None,
+        vendor=str(details.get("vendor") or details.get("v_source") or ""),
     )
 
 
@@ -92,6 +100,8 @@ def latest_revisions(rows: Iterable[VendorDay]) -> list[VendorDay]:
 
 
 def period_start(d: date, period: Period) -> date:
+    if period == "all":
+        return date.min  # one bucket for the whole window the caller chose
     if period == "day":
         return d
     if period == "week":
@@ -113,6 +123,7 @@ class Totals:
     partial_tokens: bool = False
     partial_cost: bool = False
     rows: int = 0
+    actor_type: str | None = None
 
 
 def rollup(
@@ -134,6 +145,7 @@ def rollup(
         )
         t = out.setdefault((period_start(r.day, period), group), Totals())
         t.rows += 1
+        t.actor_type = t.actor_type or r.actor_type
         if r.total_tokens is not None:
             t.total_tokens = (t.total_tokens or 0) + r.total_tokens
         else:

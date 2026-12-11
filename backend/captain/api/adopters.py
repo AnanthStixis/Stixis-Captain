@@ -93,7 +93,7 @@ CATALOG: tuple[Adopter, ...] = (
         (Download("browser-extension", "Browser extension (Chrome / Edge)", "captain-browser.zip",
                   "Preset with your address. Load unpacked to test, or deploy with Intune / GPO."),
          Download("browser-policy", "Intune / GPO policy", "captain-browser-policy.json",
-                  "Sets the address. Each employee needs their own key, set as a per-user policy.")),
+                  "Sets the address. Each employee needs their own key, set per user.")),
     ),
     Adopter(
         "mcp", "MCP tools for AI agents", "Agents",

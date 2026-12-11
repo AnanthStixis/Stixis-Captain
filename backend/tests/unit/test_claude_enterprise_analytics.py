@@ -47,11 +47,17 @@ def urow(
     total=None,
     email="jane@example.com",
     day=DAY,
+    product="chat",
 ):
     return {
         "starting_at": f"{day}T00:00:00Z",
         "ending_at": f"{day.replace(day=day.day + 1)}T00:00:00Z",
-        "group": {"actor": actor(uid, email), "actor_type": "user_actor", "model": model},
+        "group": {
+            "actor": actor(uid, email),
+            "actor_type": "user_actor",
+            "model": model,
+            "product": product,
+        },
         "usage": {
             "uncached_input_tokens": unc,
             "cache_creation": {"ephemeral_5m_input_tokens": c5, "ephemeral_1h_input_tokens": c1},
@@ -71,11 +77,17 @@ def crow(
     list_amount="51600.000000",
     day=DAY,
     email="jane@example.com",
+    product="chat",
 ):
     return {
         "starting_at": f"{day}T00:00:00Z",
         "ending_at": f"{day.replace(day=day.day + 1)}T00:00:00Z",
-        "group": {"actor": actor(uid, email), "actor_type": "user_actor", "model": model},
+        "group": {
+            "actor": actor(uid, email),
+            "actor_type": "user_actor",
+            "model": model,
+            "product": product,
+        },
         "cost": {"amount": amount, "currency": "USD", "list_amount": list_amount, "requests": 12},
     }
 
@@ -187,9 +199,9 @@ def test_one_record_per_user_day_model_and_users_and_models_stay_separate():
     recs = fetch(api)
     assert len(recs) == 3
     assert {r.facts["logical_key"] for r in recs} == {
-        "2026-11-03|user_A|claude-opus-5-5",
-        "2026-11-03|user_A|claude-sonnet-5-5",
-        "2026-11-03|user_B|claude-opus-5-5",
+        "2026-11-03|user_A|claude-opus-5-5|chat",
+        "2026-11-03|user_A|claude-sonnet-5-5|chat",
+        "2026-11-03|user_B|claude-opus-5-5|chat",
     }
     sonnet = next(r for r in recs if r.model == "claude-sonnet-5-5")
     assert sonnet.cost_micro is None  # no cost row for it: Not Available, not 0
@@ -247,13 +259,13 @@ def test_the_other_documented_form_is_available_by_choice():
     )
 
 
-def test_the_window_is_one_utc_day_grouped_by_actor_and_model_only():
+def test_the_window_is_one_utc_day_grouped_by_actor_model_and_product_only():
     api = Api([urow()], [crow()])
     fetch(api)
     p = api.requests[0].url.params
     assert p["starting_at"] == "2026-11-03T00:00:00Z" and p["ending_at"] == "2026-11-04T00:00:00Z"
     assert p["time_bucket_width"] == "1d" and p["limit"] == "1000"
-    assert p.get_list("group_by[]") == ["actor", "model"]  # no rbac_group_id: groups overlap
+    assert p.get_list("group_by[]") == ["actor", "model", "product"]  # no rbac_group_id
     assert "rbac_group_id" not in str(api.requests[0].url)
 
 
@@ -464,3 +476,38 @@ def test_the_revision_state_is_per_user_day_and_model():
     list(imp.fetch(DAY))
     assert len(store.d) == 2
     assert all(v["n"] == 1 for v in store.d.values())
+
+
+def test_products_stay_separate_and_each_keeps_its_own_cost():
+    api = Api(
+        [urow(product="chat", out=100), urow(product="claude_code", out=900)],
+        [
+            crow(product="chat", amount="10.000000"),
+            crow(product="claude_code", amount="90.000000"),
+        ],
+    )
+    recs = {r.facts["product"]: r for r in fetch(api)}
+    assert set(recs) == {"chat", "claude_code"}
+    assert recs["chat"].facts["output_tokens"] == 100 and recs["chat"].cost_micro == 100_000
+    assert recs["claude_code"].facts["output_tokens"] == 900
+    assert recs["claude_code"].cost_micro == 900_000
+    assert recs["chat"].facts["logical_key"] != recs["claude_code"].facts["logical_key"]
+
+
+def test_a_service_account_is_its_own_actor_and_never_a_person():
+    svc = {
+        "starting_at": f"{DAY}T00:00:00Z",
+        "group": {
+            "actor": {"type": "service_account_actor", "service_account_id": "svac_X"},
+            "actor_type": "service_account_actor",
+            "model": "claude-opus-5-5",
+            "product": "other",
+        },
+        "usage": urow()["usage"],
+    }
+    recs = fetch(Api([urow(), svc], []))
+    person = next(r for r in recs if r.actor == "jane@example.com")
+    bot = next(r for r in recs if r.actor == "svac_X")
+    assert person.facts["actor_type"] == "user_actor"
+    assert bot.facts["actor_type"] == "service_account_actor"
+    assert bot.facts["logical_key"] != person.facts["logical_key"]
