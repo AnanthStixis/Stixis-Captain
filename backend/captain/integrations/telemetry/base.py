@@ -28,6 +28,7 @@ from captain.core.models import (
     CostBasis,
     CoverageClass,
     EventType,
+    TokenBasis,
     TokenUsage,
     UsageEvent,
     UsageSource,
@@ -48,6 +49,42 @@ class ObservedRecord:
     facts: Facts = field(default_factory=dict)  # the vendor's own counters, as numbers
     coverage: CoverageClass = CoverageClass.OBSERVED  # BYPASS_DETECTED for discovery logs
     channel: Channel = Channel.IDE  # DESKTOP for the desktop agent
+
+
+def vendor_tokens(
+    *,
+    uncached: int | None,
+    cache_read: int | None,
+    output: int | None,
+    cache_write: int | None = None,
+    provider_total: int | None = None,
+) -> TokenUsage | None:
+    """The canonical TokenUsage for a vendor's token figures, the same for every importer.
+
+    `input_tokens` is ALL prompt tokens (normal input + cache writes + cache reads);
+    `cached_input_tokens` (reads) and `cache_write_tokens` are subsets of it, so nothing is
+    counted twice and input + output is the vendor's own total. A figure the vendor did not
+    report is marked UNAVAILABLE (0 is only a placeholder), never estimated. Input is only
+    reported when every part of it was: a missing cache count could hide most of it.
+    `cache_write=None` means the vendor has no such figure. None when nothing was reported."""
+    if all(v is None for v in (uncached, cache_read, cache_write, output)):
+        return None
+    R, D, U = TokenBasis.REPORTED, TokenBasis.DERIVED, TokenBasis.UNAVAILABLE  # noqa: N806
+    input_known = uncached is not None and cache_read is not None
+    basis = {
+        "input_tokens": D if input_known else U,
+        "output_tokens": R if output is not None else U,
+        "cached_input_tokens": R if cache_read is not None else U,
+        "cache_write_tokens": D if cache_write is not None else U,
+    }
+    return TokenUsage(
+        input_tokens=(uncached or 0) + (cache_write or 0) + (cache_read or 0) if input_known else 0,
+        output_tokens=output or 0,
+        cached_input_tokens=cache_read or 0,
+        cache_write_tokens=cache_write or 0,
+        provider_total_tokens=provider_total,
+        basis=basis,
+    )
 
 
 class RecordSource(Protocol):

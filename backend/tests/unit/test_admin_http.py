@@ -483,7 +483,9 @@ def test_observed_usage_is_separate_from_governed_spend(env: Any) -> None:
     pseudo = next(x for x in o["actors"] if x["principal"].startswith("vendor-unmapped:"))
     assert pseudo["mapped"] is False
     assert "example.com" not in json.dumps(o)
-    assert o["daily"] == [{"day": today.isoformat(), "events": 2, "cost_micros": 3_000_000}]
+    assert o["daily"] == [
+        {"day": today.isoformat(), "events": 2, "cost_micros": 3_000_000, "cost_partial": False}
+    ]
     assert "not part of governed spend" in o["note"]
     # the same read permission as the overview; anonymous is refused
     assert c.get("/admin/v1/observed").status_code == 401
@@ -856,3 +858,93 @@ def test_vendor_risk_feed_groups_by_vendor_and_model(env: Any) -> None:
     assert (row["input_tokens"], row["output_tokens"], row["output_blocks"]) == (5, 5, 0)
     csv = c.get("/admin/v1/vendor-risk.csv?days=7", headers=H())
     assert csv.text.startswith("provider,provider_kind,region,model")
+
+
+def _vendor_day(vendor: str, sid: str, refreshed: str, **kw: Any) -> Any:
+    from datetime import date
+
+    from captain.integrations.telemetry.base import ObservedRecord
+
+    facts: dict[str, Any] = {
+        "logical_key": sid.split("#")[0],
+        "data_refreshed_at": refreshed,
+        "tokens_reported": True,
+        "cost_reported": kw.pop("cost_reported", True),
+        "uncached_input_tokens": kw.pop("uncached", 100),
+        "cache_read_tokens": kw.pop("cache_read", 400),
+        "output_tokens": kw.pop("output", 50),
+    }
+    return ObservedRecord(vendor, sid, date.today(), "a@example.com", model="m", facts=facts, **kw)
+
+
+def test_observed_equal_refresh_times_are_not_double_counted(env: Any) -> None:
+    from captain.integrations.telemetry.base import ActorMap, import_records
+
+    h, c = env
+    activity(h)
+    import_records(
+        h.core,
+        [
+            _vendor_day("v", "k1#1", "T", cost_micro=1_000),
+            _vendor_day("v", "k1#2", "T", cost_micro=2_000),
+        ],
+        ActorMap({"a@example.com": "alice"}),
+    )
+    h.core.m.ledger.write_pending()
+    o = c.get("/admin/v1/observed?days=30", headers=H()).json()
+    assert o["totals"]["events"] == 1 and o["totals"]["cost_micros"] == 2_000  # the later write
+
+
+def test_observed_tokens_are_canonical_and_cost_na_is_not_zero(env: Any) -> None:
+    from captain.integrations.telemetry.base import ActorMap, import_records
+
+    h, c = env
+    activity(h)
+    import_records(
+        h.core,
+        [
+            _vendor_day("claude", "a#1", "T", cost_reported=False),  # tokens only
+            _vendor_day("chatgpt", "b#1", "T", cost_micro=0),  # a reported zero
+            _vendor_day("mixed", "c#1", "T", cost_micro=700),
+            _vendor_day("mixed", "d#1", "T", cost_reported=False),
+        ],
+        ActorMap({"a@example.com": "alice"}),
+    )
+    h.core.m.ledger.write_pending()
+    o = c.get("/admin/v1/observed?days=30", headers=H()).json()
+    src = {s["source"]: s for s in o["by_source"]}
+    assert src["claude"]["cost_micros"] is None and src["claude"]["cost_partial"] is False
+    assert src["chatgpt"]["cost_micros"] == 0 and src["chatgpt"]["cost_partial"] is False
+    assert src["mixed"]["cost_micros"] == 700 and src["mixed"]["cost_partial"] is True
+    assert all(
+        s["tokens_in"] == 100 + 400 and s["tokens_out"] == 50
+        for s in (src["claude"], src["chatgpt"])
+    )
+    assert o["totals"]["cost_micros"] == 700 and o["totals"]["cost_partial"] is True
+    assert o["daily"][0]["cost_micros"] == 700 and o["daily"][0]["cost_partial"] is True
+
+
+def test_vendor_daily_totals_do_not_count_as_calls_but_other_integrations_do(env: Any) -> None:
+    from captain.integrations.telemetry.base import ActorMap, ObservedRecord, import_records
+
+    h, c = env
+    activity(h)
+    before = c.get("/admin/v1/coverage?days=7", headers=H()).json()
+    adopters_before = c.get("/admin/v1/adopters", headers=H()).json()["items"]
+    import_records(
+        h.core,
+        [
+            _vendor_day("claude", "a#1", "T", cost_micro=1),  # a vendor's daily aggregate
+            ObservedRecord(
+                "github_copilot", "c1", __import__("datetime").date.today(), "a@example.com"
+            ),
+        ],
+        ActorMap({"a@example.com": "alice"}),
+    )
+    h.core.m.ledger.write_pending()
+    after = c.get("/admin/v1/coverage?days=7", headers=H()).json()
+    assert after["total_events"] == before["total_events"] + 1  # Copilot yes, vendor total no
+    # Adopters reads the same counts; the integrations it lists are unaffected
+    assert c.get("/admin/v1/adopters", headers=H()).json()["items"] == adopters_before
+    ide = next(x for x in after["by_channel"] if x["channel"] == "IDE")
+    assert ide["OBSERVED"] == 1  # only the Copilot report, not the vendor's daily total

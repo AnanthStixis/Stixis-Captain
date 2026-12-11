@@ -148,10 +148,13 @@ def test_tokens_cost_and_cache_creation_are_mapped_and_not_double_counted():
     [r] = fetch(Api([urow()], [crow()]))
     assert r.vendor == "anthropic_claude_enterprise" and r.actor == "jane@example.com"
     assert r.model == "claude-opus-5-5"
-    # cache creation (5m 200 + 1h 300) is input; cache reads are kept apart
-    assert r.tokens.input_tokens == 1000 + 200 + 300
+    # canonical TokenUsage: input is ALL prompt tokens (uncached 1000 + cache creation 500 +
+    # cache reads 4000); reads and creation are subsets of it, never added on top
+    assert r.tokens.input_tokens == 1000 + 200 + 300 + 4000
     assert r.tokens.cached_input_tokens == 4000
+    assert r.tokens.cache_write_tokens == 200 + 300
     assert r.tokens.output_tokens == 500
+    assert r.tokens.total_tokens == 6000 == r.tokens.provider_total_tokens
     # the vendor's total is kept as the total (nothing is added on top of it)
     assert r.facts["total_tokens"] == 1000 + 200 + 300 + 4000 + 500 == 6000
     assert r.facts["tokens_consistent"] is True

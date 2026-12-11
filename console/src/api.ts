@@ -296,7 +296,10 @@ export interface ObservedSource {
   principals: number;
   tokens_in: number;
   tokens_out: number;
-  cost_micros: number;
+  /** Null when no event reported a cost (not available, not zero). */
+  cost_micros: number | null;
+  /** True when only some events reported a cost, so the figure is a lower bound. */
+  cost_partial: boolean;
   first_day: string;
   last_day: string;
 }
@@ -308,7 +311,8 @@ export interface ObservedActor {
   events: number;
   tokens_in: number;
   tokens_out: number;
-  cost_micros: number;
+  cost_micros: number | null;
+  cost_partial: boolean;
 }
 
 export interface ObservedUsage {
@@ -320,12 +324,13 @@ export interface ObservedUsage {
     unmapped_events: number;
     tokens_in: number;
     tokens_out: number;
-    cost_micros: number;
+    cost_micros: number | null;
+    cost_partial: boolean;
   };
   governed_spend_micros: number;
   by_source: ObservedSource[];
   actors: ObservedActor[];
-  daily: { day: string; events: number; cost_micros: number }[];
+  daily: { day: string; events: number; cost_micros: number | null; cost_partial: boolean }[];
   note: string;
 }
 

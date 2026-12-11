@@ -20,8 +20,9 @@ What this importer guarantees (the same rules as every vendor importer here):
   (None), never 0, and is never estimated. Credits are kept as a separate fact and are never
   turned into dollars. `estimated_cost_usd` is kept as its own fact and is never used as the
   cost: only `cost_usd` becomes the cost.
-- Cached input tokens are a subset of input tokens, as in Captain's `TokenUsage`; the vendor's
-  own `total_tokens` is kept as the total and nothing is added on top of it.
+- Tokens follow Captain's canonical `TokenUsage` (see `base.vendor_tokens`): cached input
+  is a subset of `input_tokens`, and the vendor's own `total_tokens` is kept as
+  `provider_total_tokens`; nothing is added on top of it.
 - A repeated (employee, model) key in one day replaces, never adds.
 - Only complete UTC days are read. Revisions: every change in a day's figures is a new event
   id with the same `logical_key` (see `_source_id`); readers keep only the newest.
@@ -39,8 +40,12 @@ from typing import Any, Protocol
 
 import httpx
 
-from captain.core.models import TokenUsage
-from captain.integrations.telemetry.base import Facts, ImportFailure, ObservedRecord
+from captain.integrations.telemetry.base import (
+    Facts,
+    ImportFailure,
+    ObservedRecord,
+    vendor_tokens,
+)
 
 VENDOR = "openai_chatgpt_enterprise"
 
@@ -295,14 +300,7 @@ class ChatGptEnterpriseUsage:
         cost_micro = _usd_micro(m.get(M_COST_USD))
         tokens_reported = any(v is not None for v in (unc, cached, out, total))
 
-        tokens: TokenUsage | None = None
-        if any(v is not None for v in (unc, cached, out)):
-            # input_tokens is all prompt tokens, cached ones included (TokenUsage's contract)
-            tokens = TokenUsage(
-                input_tokens=(unc or 0) + (cached or 0),
-                output_tokens=out or 0,
-                cached_input_tokens=cached or 0,
-            )
+        tokens = vendor_tokens(uncached=unc, cache_read=cached, output=out, provider_total=total)
         clients = self._clients(row)
         facts: Facts = {
             "source": "chatgpt_enterprise_daily_usage",

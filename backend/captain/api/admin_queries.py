@@ -30,7 +30,13 @@ from captain.core.ledger.chain import LedgerEntry
 from captain.core.models import ApprovalTicket, RegisterEntry
 from captain.core.registry.service import InMemoryRegistryStore
 from captain.core.subjects import Pseudonymiser
-from captain.core.usage.reports import cost_is_estimated, effective_cost_basis, tokens_estimated
+from captain.core.usage.reports import (
+    cost_is_estimated,
+    cost_unavailable,
+    effective_cost_basis,
+    tokens_estimated,
+)
+from captain.integrations.telemetry.vendor_rollup import LOGICAL_KEY
 
 # What a governed request cost (or that its held budget was returned). On Activity these
 # are shown on the request's own row instead of as rows of their own.
@@ -132,7 +138,11 @@ def _raw_view(e: LedgerEntry) -> dict[str, Any]:
         "input_tokens": (usage.get("usage") or {}).get("input_tokens"),
         "output_tokens": (usage.get("usage") or {}).get("output_tokens"),
         "latency_ms": usage.get("latency_ms"),
-        "cost_basis": effective_cost_basis(usage),
+        # A vendor event with no reported cost reads UNAVAILABLE even if it was stored before
+        # the record said so; the cost shown beside it is a placeholder, never a figure.
+        "cost_basis": "UNAVAILABLE"
+        if usage and cost_unavailable(b)
+        else effective_cost_basis(usage),
         "cost_caveats": list(usage.get("cost_caveats") or []),
         "cached_input_tokens": _count_or_none(tok, "cached_input_tokens"),
         "cache_write_tokens": _count_or_none(tok, "cache_write_tokens"),
@@ -194,6 +204,8 @@ def coverage_from_entries(
         if e.event_type not in types or e.partition in exclude:
             continue
         b = e.body
+        if (b.get("details") or {}).get(LOGICAL_KEY):
+            continue  # a vendor's daily aggregate is not one call on any channel
         k = (str(b.get("coverage") or "GOVERNED"), str(b.get("channel")), b.get("principal_id"))
         counts[k] = counts.get(k, 0) + 1
     return [(c, ch, p, n) for (c, ch, p), n in counts.items()]
@@ -350,7 +362,9 @@ def _browser_fold(into: dict[str, Any], c: dict[str, Any]) -> None:
     _browser_touch(into, c["last_used"])
 
 
-def _browser_requests(entries: list[LedgerEntry]) -> tuple[
+def _browser_requests(
+    entries: list[LedgerEntry],
+) -> tuple[
     dict[str, tuple[str, str, bool, str]],
     dict[str, tuple[str, str, str]],
     dict[str, str],
@@ -879,6 +893,7 @@ class PgAdminQueries:
             select(cov, chan, who, func.count())
             .where(*self._time_conds(since, until), L.c.event_type.in_(sorted(types)))
             .where(L.c.partition.notin_(sorted(exclude)))
+            .where(L.c.body["details"][LOGICAL_KEY].astext.is_(None))  # not a vendor daily total
             .group_by(cov, chan, who)
         )
         with self._e.connect() as c:

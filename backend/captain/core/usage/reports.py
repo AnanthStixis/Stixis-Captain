@@ -39,6 +39,18 @@ def effective_cost_basis(usage: Mapping[str, Any] | None) -> str | None:
     return "CALCULATED" if usage.get("source") == "PROVIDER_REPORTED" else "ESTIMATED"
 
 
+def cost_unavailable(body: Mapping[str, Any] | None) -> bool:
+    """True when an observed event carries NO cost figure: the vendor did not report one
+    (`v_cost_reported` False), the record says UNAVAILABLE, or the event has no usage at all
+    (discovery, desktop, Copilot activity). A reported zero is a figure and is not unavailable.
+    The one rule behind the Observed page and the Activity cost basis."""
+    body = body or {}
+    if (body.get("details") or {}).get("v_cost_reported") is False:
+        return True
+    usage = body.get("usage")
+    return not usage or effective_cost_basis(usage) == "UNAVAILABLE"
+
+
 def cost_is_estimated(usage: Mapping[str, Any] | None) -> bool:
     """The one rule behind every "estimated cost" figure in the dashboards and reports."""
     return effective_cost_basis(usage) not in (None, "CALCULATED")

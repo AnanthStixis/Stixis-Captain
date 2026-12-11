@@ -97,7 +97,13 @@ from captain.core.reporting.monthly import (
 from captain.core.reporting.vendor_risk import FIELDS, vendor_rows
 from captain.core.secrets_store import SecretsService
 from captain.core.usage.pricing import ModelPrice
-from captain.core.usage.reports import chargeback, settled_costs, to_csv
+from captain.core.usage.reports import chargeback, cost_unavailable, settled_costs, to_csv
+from captain.integrations.telemetry.vendor_rollup import (
+    LOGICAL_KEY,
+    canonical_tokens,
+    from_event,
+    newest_revisions,
+)
 
 log = logging.getLogger("captain.admin")
 
@@ -915,7 +921,9 @@ def create_admin_app(
             "note": (
                 "Governed: Captain decided before the call. Observed: reported afterwards by "
                 "a vendor or hook. Bypass detected: seen going around Captain (needs the "
-                "discovery sources; none are connected unless listed on the Observed page)."
+                "discovery sources; none are connected unless listed on the Observed page). "
+                "A vendor's daily usage totals are not individual calls and are counted on the "
+                "Observed page, not here."
             ),
         }
 
@@ -979,32 +987,26 @@ def create_admin_app(
         since, until = _period(366)
         by_source: dict[str, dict[str, Any]] = {}
         actors: dict[tuple[str, str], dict[str, Any]] = {}
-        daily: dict[str, dict[str, int]] = defaultdict(lambda: {"events": 0, "cost_micros": 0})
+        daily: dict[str, dict[str, int]] = defaultdict(
+            lambda: {"events": 0, "cost_micros": 0, "cost_events": 0}
+        )
         governed = 0
-        events = list(queries.events(since, until))
-        # A vendor may revise a day it already reported. Every revision stays in the ledger,
-        # so count only the newest revision of each vendor/logical key (never both).
-        newest: dict[tuple[str, str], str] = {}
+        # A vendor may revise a day it already reported. Every revision stays in the ledger;
+        # the one shared rule keeps only the newest revision of each vendor/logical key.
+        events = newest_revisions(queries.events(since, until))
         for e in events:
-            d0 = (e.body or {}).get("details") or {}
-            if d0.get("v_logical_key"):
-                k0 = (str(d0.get("vendor")), str(d0["v_logical_key"]))
-                newest[k0] = max(newest.get(k0, ""), str(d0.get("v_data_refreshed_at") or ""))
+            u = e.body.get("usage") or {}
+            if e.event_type == "usage.settled" and e.recorded_at.date().isoformat() >= since_day:
+                governed += int(u.get("cost") or 0)
         for e in events:
             b = e.body
             u = b.get("usage") or {}
-            if e.event_type == "usage.settled" and e.recorded_at.date().isoformat() >= since_day:
-                governed += int(u.get("cost") or 0)
             if b.get("coverage") != "OBSERVED" or e.event_type not in (
                 "call.observed",
                 "tool.executed",
             ):
                 continue
             d = b.get("details") or {}
-            if d.get("v_logical_key") and str(d.get("v_data_refreshed_at") or "") < newest.get(
-                (str(d.get("vendor")), str(d["v_logical_key"])), ""
-            ):
-                continue  # an older revision of a day the vendor has since revised
             day = str(d.get("period") or e.recorded_at.date().isoformat())
             if day < since_day:
                 continue
@@ -1014,11 +1016,18 @@ def create_admin_app(
             )
             who = str(b.get("principal_id") or "unattributed")
             tok = u.get("usage") or {}
-            cost, t_in, t_out = (
-                int(u.get("cost") or 0),
-                int(tok.get("input_tokens") or 0),
-                int(tok.get("output_tokens") or 0),
+            no_cost = cost_unavailable(b)
+            cost = 0 if no_cost else int(u.get("cost") or 0)
+            day_row = (
+                from_event(b.get("principal_id"), b.get("model"), d)
+                if d.get(LOGICAL_KEY) and "v_tokens_reported" in d
+                else None
             )
+            if day_row is not None:  # a vendor day: read its facts so every build agrees
+                t_in, t_out = canonical_tokens(day_row)
+            else:
+                t_in, t_out = tok.get("input_tokens"), tok.get("output_tokens")
+            t_in, t_out = int(t_in or 0), int(t_out or 0)
             mapped = d.get("principal_mapped") is not False
             s = by_source.setdefault(
                 source,
@@ -1030,6 +1039,7 @@ def create_admin_app(
                     "tokens_in": 0,
                     "tokens_out": 0,
                     "cost_micros": 0,
+                    "cost_events": 0,
                     "first_day": day,
                     "last_day": day,
                     "_who": set(),
@@ -1040,6 +1050,7 @@ def create_admin_app(
             s["tokens_in"] += t_in
             s["tokens_out"] += t_out
             s["cost_micros"] += cost
+            s["cost_events"] += not no_cost
             s["first_day"], s["last_day"] = min(s["first_day"], day), max(s["last_day"], day)
             s["_who"].add(who)
             x = actors.setdefault(
@@ -1052,18 +1063,34 @@ def create_admin_app(
                     "tokens_in": 0,
                     "tokens_out": 0,
                     "cost_micros": 0,
+                    "cost_events": 0,
                 },
             )
             x["events"] += 1
             x["tokens_in"] += t_in
             x["tokens_out"] += t_out
             x["cost_micros"] += cost
+            x["cost_events"] += not no_cost
             daily[day]["events"] += 1
             daily[day]["cost_micros"] += cost
+            daily[day]["cost_events"] += not no_cost
         sources = sorted(by_source.values(), key=lambda s: -s["events"])
         for s in sources:
             s["principals"] = len(s.pop("_who"))
         top = sorted(actors.values(), key=lambda x: (-x["cost_micros"], -x["events"]))[:25]
+
+        def cost_view(row: dict[str, Any]) -> None:
+            """cost_micros is None when no event reported a cost (N/A, not $0); cost_partial
+            when only some did, so the figure is a lower bound. A reported zero stays 0."""
+            n = row.pop("cost_events")
+            row["cost_partial"] = 0 < n < row["events"]
+            if n == 0:
+                row["cost_micros"] = None
+
+        day_rows = [{"day": k, **v} for k, v in sorted(daily.items())]
+        for row in (*sources, *top, *day_rows):
+            cost_view(row)
+        reported = [r["cost_micros"] for r in sources if r["cost_micros"] is not None]
         return {
             "period_days": days,
             "totals": {
@@ -1073,12 +1100,14 @@ def create_admin_app(
                 "unmapped_events": sum(s["unmapped_events"] for s in sources),
                 "tokens_in": sum(s["tokens_in"] for s in sources),
                 "tokens_out": sum(s["tokens_out"] for s in sources),
-                "cost_micros": sum(s["cost_micros"] for s in sources),
+                "cost_micros": sum(reported) if reported else None,
+                "cost_partial": any(r["cost_partial"] for r in sources)
+                or (bool(reported) and len(reported) < len(sources)),
             },
             "governed_spend_micros": governed,
             "by_source": sources,
             "actors": top,
-            "daily": [{"day": k, **v} for k, v in sorted(daily.items())],
+            "daily": day_rows,
             "note": (
                 "Observed usage is reported by vendors or coding tools after the fact. Captain "
                 "did not route it and could not have stopped it. It is not part of governed spend "

@@ -4,7 +4,10 @@ Used by the Usage page query. Pure functions, no database.
 
 - A vendor may revise a day after Captain imported it. The ledger keeps every sealed
   revision (they are never edited), so reading takes only the newest revision of each
-  `logical_key` and never adds revisions together.
+  (vendor, `logical_key`) and never adds revisions together. `newest_revisions` is the one
+  place that choice is made; the Usage page and the Observed page both use it. "Newest" is
+  the latest `data_refreshed_at`; on an equal timestamp the entry written later to the
+  ledger wins, so the answer never depends on read order.
 - Weeks start on Monday; days are UTC days, as the vendor reports them. `all` is one total
   for the whole window.
 - A total is None ("Not Available") when no contributing row reported it. It is never 0
@@ -13,10 +16,14 @@ Used by the Usage page query. Pure functions, no database.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Literal
+
+# The fact every vendor-usage importer records (one id per employee, day and model). It is
+# what marks an observed event as a vendor's DAILY AGGREGATE rather than one call.
+LOGICAL_KEY = "v_logical_key"
 
 Period = Literal["day", "week", "month", "all"]
 GroupBy = Literal["none", "employee", "model", "employee_model"]
@@ -85,18 +92,70 @@ def from_event(
             int(details["v_cost_micro"]) if cr and details.get("v_cost_micro") is not None else None
         ),
         actor_type=str(details["v_actor_type"]) if details.get("v_actor_type") else None,
-        vendor=str(details.get("vendor") or details.get("v_source") or ""),
+        vendor=vendor_of(details),
     )
 
 
+def vendor_of(details: Mapping[str, Any]) -> str:
+    return str(details.get("vendor") or details.get("v_source") or "")
+
+
+def newest_per_key[T](
+    items: Iterable[T], key: Callable[[T], Any], rank: Callable[[T], Any]
+) -> list[T]:
+    """Keep, for each key, the item with the highest rank; a tie goes to the later item in
+    `items`. The one revision-selection rule behind every vendor-usage report."""
+    best: dict[Any, tuple[Any, int, T]] = {}
+    for i, item in enumerate(items):
+        k, r = key(item), rank(item)
+        cur = best.get(k)
+        if cur is None or (r, i) >= (cur[0], cur[1]):
+            best[k] = (r, i, item)
+    return [item for _r, _i, item in sorted(best.values(), key=lambda t: t[1])]
+
+
 def latest_revisions(rows: Iterable[VendorDay]) -> list[VendorDay]:
-    """Keep the newest revision of each logical key. Revisions are never summed."""
-    best: dict[str, VendorDay] = {}
-    for r in rows:
-        cur = best.get(r.logical_key)
-        if cur is None or r.refreshed_at >= cur.refreshed_at:
-            best[r.logical_key] = r
-    return list(best.values())
+    """Keep the newest revision of each (vendor, logical key). Revisions are never summed."""
+    return newest_per_key(rows, lambda r: (r.vendor, r.logical_key), lambda r: r.refreshed_at)
+
+
+def newest_revisions[T](entries: Iterable[T]) -> list[T]:
+    """Ledger entries with every superseded vendor-usage revision removed. An entry that is
+    not a vendor-usage record passes through untouched. Rank: the vendor's refresh time, then
+    when the entry was written (time, partition, sequence), so equal refresh times resolve the
+    same way on every read."""
+    entries = list(entries)
+
+    def details(e: Any) -> Mapping[str, Any]:
+        return (getattr(e, "body", None) or {}).get("details") or {}
+
+    def written(e: Any) -> tuple[float, str, int]:
+        at = getattr(e, "recorded_at", None)
+        return (
+            at.timestamp() if at else 0.0,
+            str(getattr(e, "partition", "")),
+            int(getattr(e, "seq", 0) or 0),
+        )
+
+    revisioned = [e for e in entries if details(e).get(LOGICAL_KEY)]
+    keep = {
+        id(e)
+        for e in newest_per_key(
+            revisioned,
+            lambda e: (vendor_of(details(e)), str(details(e)[LOGICAL_KEY])),
+            lambda e: (str(details(e).get("v_data_refreshed_at") or ""), written(e)),
+        )
+    }
+    return [e for e in entries if not details(e).get(LOGICAL_KEY) or id(e) in keep]
+
+
+def canonical_tokens(row: VendorDay) -> tuple[int | None, int | None]:
+    """(input, output) tokens in Captain's canonical sense (input includes cache creation and
+    cache reads) from the vendor facts, so an event written by an older importer build reads
+    the same as a new one. None for a figure the vendor did not report."""
+    if row.input_tokens is None and row.cache_read_tokens is None:
+        return None, row.output_tokens
+    return (row.input_tokens or 0) + (row.cache_read_tokens or 0), row.output_tokens
 
 
 def period_start(d: date, period: Period) -> date:

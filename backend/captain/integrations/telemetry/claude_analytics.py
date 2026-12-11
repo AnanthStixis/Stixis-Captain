@@ -31,9 +31,10 @@ What this importer guarantees:
 - Not reported is never zero. A usage row without a cost row records `cost_reported`
   False and `cost_micro` None (and the reverse for tokens); the report shows "Not
   Available".
-- Cache creation tokens are input tokens: `input_tokens` = uncached + 5-minute + 1-hour
-  cache creation. Cache reads go to `cached_input_tokens`. The vendor's own
-  `total_tokens` is kept as the total; nothing is re-added on top of it.
+- Tokens follow Captain's canonical `TokenUsage` (see `base.vendor_tokens`): `input_tokens`
+  is ALL prompt tokens (uncached + cache creation + cache reads), cache reads are the
+  `cached_input_tokens` subset and cache creation the `cache_write_tokens` subset. The
+  vendor's own `total_tokens` is kept as `provider_total_tokens`; nothing is re-added.
 - A day is imported only when `data_refreshed_at` covers the whole day, so a half-filled
   day is never recorded.
 - Revisions: the ledger ignores an event id it has already sealed and sealed entries are
@@ -57,7 +58,12 @@ from typing import Any, Protocol
 import httpx
 
 from captain.core.models import TokenUsage
-from captain.integrations.telemetry.base import Facts, ImportFailure, ObservedRecord
+from captain.integrations.telemetry.base import (
+    Facts,
+    ImportFailure,
+    ObservedRecord,
+    vendor_tokens,
+)
 
 VENDOR = "anthropic_claude_enterprise"
 BETA = "analytics-usage-cost-2026-08-24"
@@ -313,8 +319,12 @@ class ClaudeEnterpriseAnalytics:
             cr = _int(u.get("cache_read_input_tokens")) or 0
             out = _int(u.get("output_tokens")) or 0
             vendor_total = _int(u.get("total_tokens"))
-            tokens = TokenUsage(
-                input_tokens=unc + c5 + c1, output_tokens=out, cached_input_tokens=cr
+            tokens = vendor_tokens(
+                uncached=unc,
+                cache_read=cr,
+                output=out,
+                cache_write=c5 + c1,
+                provider_total=vendor_total,
             )
             tool = u.get("server_tool_use") if isinstance(u.get("server_tool_use"), dict) else {}
             fig.update(
