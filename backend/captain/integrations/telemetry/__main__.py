@@ -2,8 +2,9 @@
 
     claude-code   Anthropic Claude Code analytics   (env ANTHROPIC_ADMIN_KEY)
     claude-enterprise  Claude Enterprise tokens and cost (env ANTHROPIC_ANALYTICS_KEY)
-    chatgpt-enterprise  ChatGPT Enterprise tokens and cost; OFF until its API contract is
-                  verified (see chatgpt_enterprise.py for the switch and the key settings)
+    chatgpt-enterprise  ChatGPT Enterprise tokens and cost; OFF until switched on (see
+                  chatgpt_enterprise.py for the switch and the key settings). Run it once with
+                  --shape --day YYYY-MM-DD first: it prints the answer's structure, no values.
     copilot       GitHub Copilot per-user usage     (env GITHUB_TOKEN; --org ORG)
     csv           a vendor export plus a column mapping (--file F --mapping M.json)
     discovery     a proxy / DNS / IdP log export plus a mapping: records BYPASS_DETECTED
@@ -70,6 +71,12 @@ def main(argv: list[str] | None = None) -> int:
         ],
     )
     ap.add_argument("--day", type=date.fromisoformat)
+    ap.add_argument(
+        "--shape",
+        action="store_true",
+        help="chatgpt-enterprise only: print the structure of the API's answer for --day with "
+        "every value removed, and import nothing",
+    )
     ap.add_argument("--days", type=int, default=1)
     ap.add_argument("--org")
     ap.add_argument("--file", type=Path)
@@ -122,6 +129,9 @@ def main(argv: list[str] | None = None) -> int:
                     src = chatgpt_source(env, {})
                 except ValueError as e:
                     ap.error(str(e))
+                if a.shape:
+                    print(json.dumps(src.shape(end), indent=2))
+                    return 0
             else:
                 if not a.org or not env.get("GITHUB_TOKEN"):
                     ap.error("copilot needs --org and GITHUB_TOKEN in the environment")

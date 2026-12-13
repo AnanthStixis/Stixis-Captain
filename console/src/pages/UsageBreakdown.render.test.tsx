@@ -65,9 +65,23 @@ function show(body: UsageBreakdown, browser: BrowserDetail = detail([]), vendorB
 const rowOf = (name: string) => screen.getByText(name).closest("tr") as HTMLElement;
 // The text of the stat card that holds this label: walk up until we reach the one that includes its period line.
 const cardOf = (label: string, marker = "Last 30 days") => {
-  let el = screen.getByText(label) as HTMLElement | null;
-  while (el && !el.textContent?.includes(marker)) el = el.parentElement;
-  return el?.textContent ?? "";
+  // The label can also appear in a footnote, so try each match and keep the one that sits in a card with the marker.
+  for (const start of screen.getAllByText(label) as HTMLElement[]) {
+    let el: HTMLElement | null = start;
+    while (el && !el.textContent?.includes(marker)) el = el.parentElement;
+    if (el && el.textContent!.length < 200) return el.textContent ?? "";
+  }
+  return "";
+};
+
+// The text of a stat card: the first parent of its label that holds more than the label (the value).
+const statOf = (label: string) => {
+  for (const start of screen.getAllByText(label) as HTMLElement[]) {
+    let el: HTMLElement | null = start;
+    while (el && el.textContent === label) el = el.parentElement;
+    if (el && el.textContent!.length < 120) return el.textContent ?? "";
+  }
+  return "";
 };
 
 describe("Usage by...", () => {
@@ -131,9 +145,10 @@ describe("Usage by...", () => {
     expect(cardOf("Tokens", "In and out")).not.toContain("30");
   });
 
-  it("adds the browser prompts to the AI calls card", async () => {
+  it("keeps browser prompts out of the AI calls card", async () => {
     show(data([]), detail([{ key: "dev-app", prompts: 7 }]));
-    expect(await screen.findByText("8")).toBeTruthy(); // 1 gateway call + 7 browser prompts
+    await screen.findByText("Browser prompts");
+    expect(statOf("AI calls")).toBe("AI calls1"); // the one gateway call, not 1 + 7
   });
 
   it("leaves the Spend card at the gateway cost when there is no browser usage", async () => {
@@ -149,6 +164,65 @@ describe("Usage by...", () => {
   });
 });
 
+
+const row = (o: Partial<UsageBreakdown["items"][number]>): UsageBreakdown["items"][number] => ({
+  key: "x", calls: 1, refused: 0, tokens_in: 1, tokens_out: 1, cost_micros: 10, estimated_cost_micros: 0, share_pct: 0, ...o,
+});
+const mixed = (extra: Partial<UsageBreakdown> = {}): UsageBreakdown => ({
+  by: "principal", period_days: 30, total_cost_micros: 100, browser_items: [],
+  items: [
+    row({ key: "ravi@corp.example", type: "USER", name: "Ravi", calls: 2, cost_micros: 40 }),
+    row({ key: "crm", type: "APPLICATION", name: "CRM", calls: 3, cost_micros: 60 }),
+    row({ key: "quiet@corp.example", type: "USER", name: "Quiet", calls: 0, refused: 4, cost_micros: 0 }),
+  ],
+  ...extra,
+});
+
+describe("Usage by... people, apps and the four cards", () => {
+  it("shows a person under their name and an application under Apps, whatever its id looks like", async () => {
+    show(mixed());
+    expect(await screen.findByText("Ravi")).toBeTruthy();
+    expect(screen.queryByText("CRM")).toBeNull(); // an APPLICATION is not a person
+    fireEvent.click(screen.getByRole("tab", { name: /Apps/ }));
+    expect(await screen.findByText("CRM")).toBeTruthy();
+    expect(screen.queryByText("Ravi")).toBeNull();
+  });
+
+  it("covers everyone in the cards and does not change them when the tab changes", async () => {
+    show(mixed());
+    await screen.findByText("Ravi");
+    const before = [cardOf("Spend"), statOf("AI calls"), cardOf("Tokens", "In and out")];
+    expect(before[0]).toContain(moneyShort(100)); // 40 + 60: the app's spend is in it
+    expect(before[1]).toBe("AI calls5"); // 2 + 3
+    fireEvent.click(screen.getByRole("tab", { name: /Apps/ }));
+    await screen.findByText("CRM");
+    expect([cardOf("Spend"), statOf("AI calls"), cardOf("Tokens", "In and out")]).toEqual(before);
+  });
+
+  it("counts a person with usage only when they made an AI call, and never an application", async () => {
+    show(mixed());
+    await screen.findByText("Ravi");
+    // Ravi made calls; CRM is an app; Quiet was only stopped, so none of those two is a person with usage
+    expect(statOf("People with usage")).toBe("People with usage1");
+  });
+
+  it("says how many stopped calls no row can show", async () => {
+    show(mixed({ unattributed_refused: 4 }));
+    expect(await screen.findByText(/4 stopped calls have no person or app/)).toBeTruthy();
+  });
+
+  it("says nothing about unattributed stops when there are none", async () => {
+    show(mixed({ unattributed_refused: 0 }));
+    await screen.findByText("Ravi");
+    expect(screen.queryByText(/have no person or app/)).toBeNull();
+  });
+
+  it("states the days the Spend card covers", async () => {
+    show(mixed());
+    await screen.findByText("Ravi");
+    expect(cardOf("Spend")).toContain("Last 30 days");
+  });
+});
 
 describe("Usage by... provider-reported figures", () => {
   it("shows the vendor's tokens, total and cost under the same columns, never added to gateway figures", async () => {

@@ -137,6 +137,8 @@ export interface AuthConfig {
 export interface Overview {
   period_days: number;
   governed_calls: number;
+  /** AI calls as every page counts them: model calls that went through and were settled. Not stopped calls, not browser prompts. */
+  ai_calls: number;
   observed_events: number;
   decisions: Record<string, number>;
   refusals_by_reason: Record<string, number>;
@@ -149,7 +151,7 @@ export interface Overview {
   browser: BrowserUsageStats;
   latency_ms: { p50: number | null; p95: number | null };
   spend_by_model: Record<string, number>;
-  daily: { day: string; calls: number; refused: number; spend_micros: number }[];
+  daily: { day: string; calls: number; ai_calls: number; refused: number; spend_micros: number }[];
   approvals_pending: number;
   answers_flagged?: number;
   alerts_recent: Alert[];
@@ -161,8 +163,13 @@ export interface UsageBreakdown {
   by: string;
   period_days: number;
   total_cost_micros: number;
+  /** Stopped calls no row can show because nobody could be named for them (a missing or wrong key). */
+  unattributed_refused?: number;
   items: {
     key: string;
+    /** What the principal is (USER, APPLICATION, AGENT, SERVICE_ACCOUNT) and its display name. People grouping only. */
+    type?: string;
+    name?: string;
     calls: number;
     refused: number;
     tokens_in: number;
@@ -195,12 +202,30 @@ export type BrowserBreakdownRow = Omit<BrowserUsageStats, "prompts" | "allowed" 
 // One row per (group, platform). Every figure is a count Captain recorded.
 export interface BrowserDetailRow {
   key: string | null; // null = not attributed
+  type?: string | null; // what the principal is; people grouping only
+  name?: string | null; // its display name
   platform: string;
   module: "browser";
   prompts: number;
   allowed: number;
   blocked: number;
   submitted: number;
+}
+// Governed usage per key and channel: the same calls as the governed rows, split by the channel
+// Core recorded (API, SDK, MCP, IDE, HOOK, DESKTOP). Browser prompts come from BrowserDetail.
+export interface UsageChannelRow {
+  key: string;
+  channel: string;
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+  cost_micros: number;
+}
+export interface UsageChannels {
+  module: "channels";
+  by: string;
+  period_days: number;
+  items: UsageChannelRow[];
 }
 export interface BrowserDetail {
   module: "browser_detail";
@@ -266,6 +291,8 @@ export interface LimitUse {
 
 export interface ConsumptionRow {
   key: string;
+  /** Display name of a person or app; null for the other groups. */
+  name?: string | null;
   calls: number;
   spent_micros: number;
   estimated_micros: number;

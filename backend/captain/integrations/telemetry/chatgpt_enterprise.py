@@ -1,19 +1,31 @@
 """ChatGPT Enterprise Daily Usage importer: per-employee tokens and reported cost.
 
-STATUS: BUILT WITHOUT ACCESS TO THE AUTHENTICATED API REFERENCE. Real imports stay disabled
-until the contract below is checked against it and a workspace key exists (see `ENABLE_ENV`).
+STATUS: THE ROUTE AND THE FIELD NAMES BELOW ARE CONFIRMED BY OPENAI'S OWN MIGRATION GUIDE
+(learn.chatgpt.com/docs/enterprise/analytics-api-migration, checked 2026-12-14). The Admin API
+reference itself is behind a sign-in; two details the guide does not give are still assumed and
+are marked below. Real imports stay off until `ENABLE_ENV` is set, and the first live run is
+checked with `--shape` (see `describe_shape`), which prints the response's structure with every
+value removed.
 
-What OpenAI's own pages confirm (Analytics API guide, checked 2026-12):
-- a unified Daily Usage Analytics API exists for ChatGPT, Codex and Work, scoped to one
-  ChatGPT workspace;
-- it needs a workspace-scoped Admin key with the scope `enterprise.analytics.usage.read`
-  (the Codex-only scope does not work);
-- the Admin API reference is the source of truth for routes, schemas, time semantics and
-  pagination. That reference is behind a sign-in and was NOT available when this was written.
+Confirmed by OpenAI's documentation:
+- base URL https://api.chatgpt.com, route /v1/analytics/workspaces/{workspace_id}/usage, header
+  `Authorization: Bearer <admin key>`;
+- a workspace-scoped Admin key with the scope `enterprise.analytics.usage.read` set to Read (the
+  Codex-only scope does not work), and the endpoint must be enabled for the workspace first;
+- `start_time` / `end_time` (unix seconds at UTC midnight, end exclusive), `limit` (default 1,000,
+  at most 30,000), `page` (the previous `next_page`); `group=workspace` gives one row per day,
+  leaving it out gives one row per user;
+- the envelope `object`, `data`, `has_more`, `next_page`;
+- on a row: `user_id`, `actor` (with `actor.email`), `totals` (with `chats`, `messages`,
+  `credits`, `cost_usd`, `estimated_cost_usd` and the token fields `uncached_text_input_tokens`,
+  `cached_text_input_tokens`, `text_output_tokens`, `text_total_tokens`), `clients` (each with
+  `client_id`) and `models`, both at the row level;
+- a token field may be left out: that means no figure is available, not zero;
+  `estimated_cost_usd` is left out for USD-only usage.
 
-EVERYTHING in the section "ASSUMED CONTRACT" below comes from third-party descriptions of the
-API, not from OpenAI's reference, and must be checked on the first live run. All of it is kept
-in this one file; nothing else in Captain knows these names.
+STILL ASSUMED (check on the first live run): the key that names a model inside `models[]`
+(`MODEL`), and whether the token and cost figures sit in `totals`, in each `models[]` item, or
+both. Both cases are read; a row with no readable model name is recorded once for the day.
 
 What this importer guarantees (the same rules as every vendor importer here):
 - Reported figures only. A token or cost figure the vendor did not send is "not reported"
@@ -51,23 +63,22 @@ VENDOR = "openai_chatgpt_enterprise"
 
 # ---- Confirmed by OpenAI's own documentation -------------------------------------------
 REQUIRED_SCOPE = "enterprise.analytics.usage.read"
-
-# ---- ASSUMED CONTRACT: unconfirmed, from third-party descriptions ------------------------
 BASE_URL = "https://api.chatgpt.com"
 USAGE_PATH = "/v1/analytics/workspaces/{workspace_id}/usage"
 AUTH_HEADER = "Authorization"  # sent as "Bearer <key>"
 PARAM_START, PARAM_END = "start_time", "end_time"  # UTC-midnight unix seconds; end exclusive
 PARAM_LIMIT, PARAM_PAGE = "limit", "page"
-ROWS = "data"  # list of per-user, per-day rows
+MAX_LIMIT = 30_000
+ROWS = "data"  # list of per-user rows (per-day rows when group=workspace, which is not used)
 HAS_MORE, NEXT_PAGE = "has_more", "next_page"
-USER_ID, EMAIL, USER = "user_id", "email", "user"  # identity on a row (or inside `user`)
-ROW_DATE = "date"  # optional YYYY-MM-DD on a row; rows for another day are skipped
-TOTALS, BY_MODEL, BY_CLIENT, MODEL = "totals", "by_model", "by_client", "model"
-CLIENT = "client"
-M_UNCACHED, M_CACHED = "uncached_input_tokens", "cached_input_tokens"
-M_OUTPUT, M_TOTAL = "output_tokens", "total_tokens"
+USER_ID, ACTOR, EMAIL = "user_id", "actor", "email"  # the email is `actor.email`
+TOTALS, MODELS, CLIENTS, CLIENT_ID = "totals", "models", "clients", "client_id"
+M_UNCACHED, M_CACHED = "uncached_text_input_tokens", "cached_text_input_tokens"
+M_OUTPUT, M_TOTAL = "text_output_tokens", "text_total_tokens"
 M_COST_USD, M_CREDITS, M_EST_COST = "cost_usd", "credits", "estimated_cost_usd"
 M_CHATS, M_MESSAGES = "chats", "messages"
+# ---- Still assumed: the guide does not name it -------------------------------------------
+MODEL = "model"  # the key that names a model inside a `models[]` item
 # -------------------------------------------------------------------------------------
 
 # Real imports are off until someone has checked the contract above against OpenAI's
@@ -78,6 +89,34 @@ KEY_ENV = "CHATGPT_ENTERPRISE_ADMIN_KEY"
 WORKSPACE_ENV = "CHATGPT_ENTERPRISE_WORKSPACE_ID"
 
 MICRO = Decimal(1_000_000)  # 1 USD = 1,000,000 Captain money units
+
+
+def _merge(a: Any, b: Any) -> Any:
+    if a is None:
+        return b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return {k: _merge(a.get(k), b.get(k)) for k in sorted(set(a) | set(b))}
+    if a == b:
+        return a
+    return f"{a}|{b}" if isinstance(a, str) and isinstance(b, str) and b not in a.split("|") else a
+
+
+def describe_shape(value: Any) -> Any:
+    """The structure of a JSON value with every value removed: objects keep their keys, lists
+    show the merged shape of their items, and a number or text becomes its type name. Safe to
+    paste anywhere: no email, id, name or figure survives."""
+    if isinstance(value, dict):
+        return {k: describe_shape(value[k]) for k in sorted(value)}
+    if isinstance(value, list):
+        merged: Any = None
+        for item in value[:200]:
+            merged = _merge(merged, describe_shape(item))
+        return [merged] if merged is not None else []
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "bool"
+    return {int: "int", float: "float", str: "str"}.get(type(value), type(value).__name__)
 
 
 class RevisionStore(Protocol):
@@ -143,7 +182,7 @@ class ChatGptEnterpriseUsage:
             raise ValueError("a ChatGPT workspace id is required (letters, digits, - and _)")
         self._url = f"{base_url.rstrip('/')}{USAGE_PATH.format(workspace_id=workspace_id)}"
         self._headers = {AUTH_HEADER: f"Bearer {admin_key}"}
-        self._max_pages, self._page_size = max_pages, page_size
+        self._max_pages, self._page_size = max_pages, min(max(page_size, 1), MAX_LIMIT)
         self._pace, self._retries, self._sleep, self._clock = pace_s, retries, sleep, clock
         self._rev: RevisionStore | None = None
         self._c = httpx.Client(
@@ -229,6 +268,12 @@ class ChatGptEnterpriseUsage:
             params = {**base, PARAM_PAGE: cursor}
         raise ImportFailure("too many pages; stopping")
 
+    def shape(self, day: date) -> dict[str, Any]:
+        """What the API really sends for one finished day, values removed (see describe_shape).
+        The check to run once on a live workspace before trusting an import."""
+        rows = self._pull(day)
+        return {"rows": len(rows), "row_shape": describe_shape(rows)}
+
     # ---------------------------------------------------------------- records
     def fetch(self, day: date) -> Iterator[ObservedRecord]:
         now = self._clock()
@@ -241,10 +286,16 @@ class ChatGptEnterpriseUsage:
             ident, email = self._identity(row)
             if ident is None:
                 continue  # a row nobody can be named for is not recorded
-            if (d := _str(row.get(ROW_DATE))) is not None and d[:10] != day.isoformat():
-                continue
             for model, metrics in self._slices(row):
                 found[(ident, model)] = (email, metrics, row)  # a repeated key replaces
+        if rows and not found:
+            # Rows came back but none names a person: the response is not shaped as expected.
+            # Say so instead of quietly recording nothing (only key names, never values).
+            seen = sorted({k for r in rows for k in r})[:12]
+            raise ImportFailure(
+                f"ChatGPT Enterprise API returned {len(rows)} row(s) but none names a user "
+                f"({USER_ID} or {ACTOR}.{EMAIL}); keys on the rows: {seen}"
+            )
         for (ident, model), (email, metrics, row) in sorted(
             found.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")
         ):
@@ -252,17 +303,18 @@ class ChatGptEnterpriseUsage:
 
     @staticmethod
     def _identity(row: dict[str, Any]) -> tuple[str | None, str | None]:
-        user = row.get(USER) if isinstance(row.get(USER), dict) else {}
-        ident = _str(row.get(USER_ID)) or _str(user.get(USER_ID)) or _str(user.get("id"))
-        email = _str(row.get(EMAIL)) or _str(user.get(EMAIL))
-        ident = ident or email
-        return ident, email
+        """(stable id, email). The stable id keys revisions and ordering, so it is the user id
+        (an email can change); the email is `actor.email` and is what a person is mapped by.
+        A row with only an email is keyed by it."""
+        actor = row.get(ACTOR) if isinstance(row.get(ACTOR), dict) else {}
+        email = _str(actor.get(EMAIL))
+        return (_str(row.get(USER_ID)) or email), email
 
     @staticmethod
     def _slices(row: dict[str, Any]) -> list[tuple[str | None, dict[str, Any]]]:
         """(model, metrics) pairs for one employee-day: one per model when the row breaks
         usage down by model, otherwise one for the day with no model."""
-        models = row.get(BY_MODEL)
+        models = row.get(MODELS)
         out: list[tuple[str | None, dict[str, Any]]] = []
         if isinstance(models, list):
             for m in models:
@@ -276,11 +328,11 @@ class ChatGptEnterpriseUsage:
 
     @staticmethod
     def _clients(row: dict[str, Any]) -> list[str]:
-        raw = row.get(BY_CLIENT)
+        raw = row.get(CLIENTS)
         names = {
             n
             for c in (raw if isinstance(raw, list) else [])
-            if isinstance(c, dict) and (n := _str(c.get(CLIENT)))
+            if isinstance(c, dict) and (n := _str(c.get(CLIENT_ID)))
         }
         return sorted(names)
 

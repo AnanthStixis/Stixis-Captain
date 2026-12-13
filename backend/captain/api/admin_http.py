@@ -45,6 +45,7 @@ from captain.api.admin_queries import (
     key_view,
     principal_view,
     same_team,
+    usage_channels_by_dimension,
 )
 from captain.api.admin_sso import LOGIN_TTL_S, CsrfError, LoginCookie, SsoError, SsoService
 from captain.api.consumption import consumption
@@ -595,9 +596,9 @@ def create_admin_app(
         risk: Counter[Any] = Counter()
         by_model: Counter[str] = Counter()
         daily: dict[str, dict[str, int]] = defaultdict(
-            lambda: {"calls": 0, "refused": 0, "spend_micros": 0}
+            lambda: {"calls": 0, "ai_calls": 0, "refused": 0, "spend_micros": 0}
         )
-        spend = est = tokens_in = tokens_out = answers_flagged = 0
+        spend = est = tokens_in = tokens_out = answers_flagged = ai_calls = 0
         for (
             day,
             etype,
@@ -624,6 +625,8 @@ def create_admin_app(
                 answers_flagged += n
             elif etype == "usage.settled" and cost_basis:
                 # Records without a priced usage (browser prompt counts) are not governed spend.
+                ai_calls += n
+                daily[day]["ai_calls"] += n
                 spend += cost
                 if cost_basis != "CALCULATED":
                     est += cost
@@ -635,7 +638,13 @@ def create_admin_app(
         browser = browser_usage_total(queries.events(since, until))
         return {
             "period_days": days,
+            # Every call Captain decided (allowed, masked, stopped, held): the number behind
+            # the policy and coverage views.
             "governed_calls": coverage.get("GOVERNED", 0),
+            # AI calls as every page counts them: model calls that went through and were
+            # settled. Stopped calls are counted under "Stopped", browser prompts under
+            # "browser"; none of those is in this number.
+            "ai_calls": ai_calls,
             "observed_events": coverage.get("OBSERVED", 0),
             "decisions": {k: v for k, v in decisions.items() if k},
             "refusals_by_reason": dict(refusals.most_common()),
@@ -671,6 +680,15 @@ def create_admin_app(
         }
 
     # ------------------------------------------------------------- breakdown
+    def principal_index() -> dict[str, tuple[str, str]]:
+        """Principal id -> (type, display name): who is a person and who is an app, and the
+        name every page shows for them, so no page has to guess from the id."""
+        return {p.id: (p.type, p.display_name) for p in queries.principals()}
+
+    def shown_names() -> dict[str, str]:
+        """Principal id -> the name to write in a sentence, only where it differs from the id."""
+        return {i: n for i, (_t, n) in principal_index().items() if n and n != i}
+
     @app.get("/admin/v1/usage/breakdown")
     def usage_breakdown(
         a: Actor,
@@ -678,7 +696,7 @@ def create_admin_app(
             "principal", pattern="^(principal|project|app|cost_centre|team|model|provider)$"
         ),
         days: int = Query(30, ge=1, le=366),
-        module: str | None = Query(None, pattern="^(browser|browser_detail|vendor)$"),
+        module: str | None = Query(None, pattern="^(browser|browser_detail|vendor|channels)$"),
         tz_offset_minutes: int = Query(0, ge=-840, le=840),
         period: str = Query("day", pattern="^(day|week|month|all)$"),
         group: str = Query("employee", pattern="^(employee|model)$"),
@@ -711,8 +729,22 @@ def create_admin_app(
                     queries.events(since, until), names, tz_offset_minutes
                 ),
             }
+        if module == "channels":
+            # Which channel each person/team/model's governed usage came through. Same calls
+            # and figures as the governed rows; nothing is added to totals or share.
+            return {
+                "module": "channels",
+                "by": by,
+                "period_days": days,
+                "items": usage_channels_by_dimension(queries.events(since, until), by)[:500],
+            }
         if module == "browser_detail":
             detail = browser_usage_detail(queries.events(since, until), by)
+            if by == "principal":
+                index = principal_index()
+                for row in detail:
+                    kind, name = index.get(str(row["key"]), (None, None))
+                    row["type"], row["name"] = kind, name
             return {
                 "module": "browser_detail",
                 "period_days": days,
@@ -736,18 +768,38 @@ def create_admin_app(
         for r in rows.values():
             r.setdefault("estimated_tokens", 0)
         total = sum(r["cost_micros"] for r in rows.values())
+        index = principal_index() if by == "principal" else {}
         items = [
-            {"key": k, **r, "share_pct": round(100 * r["cost_micros"] / total, 1) if total else 0.0}
+            {
+                "key": k,
+                # What the principal is and what it is called: the console uses these to tell
+                # people from apps, and to show one name for one person on every page.
+                **({"type": index[k][0], "name": index[k][1]} if k in index else {}),
+                **r,
+                "share_pct": round(100 * r["cost_micros"] / total, 1) if total else 0.0,
+            }
             for k, r in sorted(rows.items(), key=lambda kv: (-kv[1]["cost_micros"], kv[0]))
         ][:100]
+        events_in_period = queries.events(since, until)
         return {
             "by": by,
             "period_days": days,
             "total_cost_micros": total,
             "items": items,
+            # Stopped calls that no row can show because Captain could not tell who made them
+            # (a missing or wrong key): they are in Overview's "Stopped", not in any person's.
+            "unattributed_refused": (
+                sum(
+                    1
+                    for e in events_in_period
+                    if e.event_type == "call.refused" and not e.body.get("principal_id")
+                )
+                if by == "principal"
+                else 0
+            ),
             # Browser counts sit beside the governed rows, never inside them: they carry no
             # cost, so they add nothing to cost, share or totals above.
-            "browser_items": browser_usage_by_dimension(queries.events(since, until), by)[:100],
+            "browser_items": browser_usage_by_dimension(events_in_period, by)[:100],
         }
 
     # ----------------------------------------------------------------- policy
@@ -1141,7 +1193,8 @@ def create_admin_app(
         total, rows = queries.events_page(
             since, until, types, decision, principal_id, register_id, limit, offset
         )
-        items = [_iso(event_view(e)) for e in rows]
+        names = shown_names()
+        items = [_iso(event_view(e, names)) for e in rows]
         if kind == "calls":
             ids = {i["request_id"] for i in items if i.get("request_id")}
             _, flagged = queries.events_page(
@@ -1170,7 +1223,8 @@ def create_admin_app(
         ]
         if not rows:
             raise HTTPException(404, {"error": "NOT_FOUND"})
-        return {"request_id": str(request_id), "events": [_iso(event_view(e)) for e in rows]}
+        names = shown_names()
+        return {"request_id": str(request_id), "events": [_iso(event_view(e, names)) for e in rows]}
 
     # ----------------------------------------------------------- principals/keys
     @app.get("/admin/v1/principals")
@@ -1359,6 +1413,7 @@ def create_admin_app(
             [budget_view(d) for d in queries.budget_definitions()],
             lambda by, since: queries.usage_by(by, since, now + timedelta(seconds=1)),
             now,
+            principals=principal_index(),
         )
 
     @app.put("/admin/v1/budgets")

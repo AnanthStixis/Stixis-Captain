@@ -15,6 +15,7 @@ reach the dashboard without it.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from captain.core.guardrails import reliability
@@ -427,8 +428,13 @@ def _result(key: str, headline: str, category: str, who: str, why: str | None) -
     }
 
 
-def describe(v: dict[str, Any]) -> dict[str, Any]:
-    """`v` is an event as the Admin API shows it (event_view): already resolved to people."""
+def describe(v: dict[str, Any], names: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """`v` is an event as the Admin API shows it (event_view): already resolved to people.
+    `names` maps a principal id to the name to write for them; without it the id is written,
+    which for a person is often their email."""
+    shown = (names or {}).get(str(v.get("principal_id") or ""))
+    if shown:
+        v = {**v, "principal_id": shown}
     out = _describe(v)
     out["who"] = who_column(v.get("principal_id"))
     out["summary"] = _summary(v) or out["headline"]
@@ -702,7 +708,7 @@ def _settings(et: str, v: dict[str, Any], d: dict[str, Any], who: str, cat: str)
         else:
             text = f"{who} signed in for the first time with an invitation."
     elif et == EventType.REGISTRY_CHANGED:
-        text = f"{who} changed the {d.get('kind')} \"{d.get('key')}\" in Models & tools."
+        text = f'{who} changed the {d.get("kind")} "{d.get("key")}" in Models & tools.'
     else:
         text = f"{who}: {et.replace('.', ' ')}."
     return _result("change", text, cat, who, reason)

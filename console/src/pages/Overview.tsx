@@ -20,7 +20,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api, download, type Consumption, type EventItem, type KeyView, type Overview, type UsageBreakdown, type UserView } from "../api";
+import { api, download, type Consumption, type ConsumptionRow, type EventItem, type KeyView, type Overview, type UsageBreakdown, type UserView } from "../api";
 import { can, useMe } from "../App";
 import { notifyError, PageHeader, QueryState } from "../components/common";
 import { change, Delta, EmptyState, IconTile, KpiCard, Meter, meterTextColor, RankBar, Section, StatusBadge, toneOf } from "../components/ui";
@@ -59,8 +59,10 @@ export const REASON_SHORT: Record<string, string> = {
   TOOL_ARGUMENTS_INVALID: "Tool input not valid",
   PII_REDACTED: "Personal data hidden",
   PERSONAL_USE_DETECTED: "Personal use",
+  PURPOSE_PERSONAL_USE: "Personal use",
   NOT_WORK_RELATED_BLOCKED: "Not work related",
-  NON_TECHNICAL_BLOCKED: "Not technical",
+  // A retired rule: only old evidence carries it. Kept apart from "Not work related", which is a different rule.
+  NON_TECHNICAL_BLOCKED: "Not technical (retired rule)",
 };
 
 export function reasonShort(code: string): string {
@@ -69,7 +71,7 @@ export function reasonShort(code: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-type Day = { day: string; calls: number; refused: number; spend_micros: number };
+type Day = { day: string; calls: number; ai_calls: number; refused: number; spend_micros: number };
 
 /** One entry per UTC day of the period, with zeros for days without activity. */
 function fillDays(daily: Day[], days: number): Day[] {
@@ -81,7 +83,7 @@ function fillDays(daily: Day[], days: number): Day[] {
   const end = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   while (d.getTime() <= end) {
     const key = d.toISOString().slice(0, 10);
-    out.push(by.get(key) ?? { day: key, calls: 0, refused: 0, spend_micros: 0 });
+    out.push(by.get(key) ?? { day: key, calls: 0, ai_calls: 0, refused: 0, spend_micros: 0 });
     d.setUTCDate(d.getUTCDate() + 1);
   }
   return out;
@@ -187,7 +189,7 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
   const hidden = o.decisions.ALLOW_WITH_REDACTION ?? 0;
   const before = p && {
     spend: p.spend_micros - o.spend_micros,
-    calls: p.governed_calls - o.governed_calls,
+    calls: p.ai_calls - o.ai_calls,
     refused: sum(p.refusals_by_reason) - refused,
     hidden: (p.decisions.ALLOW_WITH_REDACTION ?? 0) - hidden,
   };
@@ -206,10 +208,10 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
       <KpiCard
         label="AI calls"
         icon={IconActivity}
-        value={o.governed_calls.toLocaleString()}
-        spark={filled.map((d) => d.calls)}
+        value={o.ai_calls.toLocaleString()}
+        spark={filled.map((d) => d.ai_calls)}
         sparkLabel="AI calls per day"
-        delta={<Delta pct={change(o.governed_calls, before?.calls)} good={before ? o.governed_calls >= before.calls : null} />}
+        delta={<Delta pct={change(o.ai_calls, before?.calls)} good={before ? o.ai_calls >= before.calls : null} />}
         note={vs}
       />
       <KpiCard
@@ -236,11 +238,11 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
 function SpendChart({ o, days }: { o: Overview; days: number }) {
   const [show, setShow] = useState<"spend" | "calls">("spend");
   const filled = useMemo(() => fillDays(o.daily, days), [o.daily, days]);
-  const data = filled.map((d) => ({ day: dayLabel(d.day), spend: d.spend_micros / 1_000_000, calls: d.calls }));
-  const total = show === "spend" ? o.spend_micros / 1_000_000 : filled.reduce((a, d) => a + d.calls, 0);
+  const data = filled.map((d) => ({ day: dayLabel(d.day), spend: d.spend_micros / 1_000_000, calls: d.ai_calls }));
+  const total = show === "spend" ? o.spend_micros / 1_000_000 : filled.reduce((a, d) => a + d.ai_calls, 0);
   const avg = data.length ? total / data.length : 0;
   const fmt = (v: number) => (show === "spend" ? (v < 1 && v > 0 ? `$${v.toFixed(4)}` : `$${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`) : Math.round(v).toLocaleString());
-  const empty = filled.every((d) => (show === "spend" ? d.spend_micros === 0 : d.calls === 0));
+  const empty = filled.every((d) => (show === "spend" ? d.spend_micros === 0 : d.ai_calls === 0));
   return (
     <Section
       title={show === "spend" ? "Spend per day" : "AI calls per day"}
@@ -304,8 +306,9 @@ function BudgetCard() {
   if (!allowed) return null;
   const d = q.data;
   const when = d?.period === "DAILY" ? "today" : "this month";
-  const name = (group: keyof Consumption["groups"], k: string) =>
-    group === "apps" ? k.slice(4) : group === "people" ? (users.data?.find((u) => u.id === k)?.name ?? k) : group === "tools" ? (TOOL_LABEL[k] ?? k) : k;
+  const name = (group: keyof Consumption["groups"], r: ConsumptionRow) =>
+    r.name ??
+    (group === "apps" ? (r.key.startsWith("app:") ? r.key.slice(4) : r.key) : group === "people" ? (users.data?.find((u) => u.id === r.key)?.name ?? r.key) : group === "tools" ? (TOOL_LABEL[r.key] ?? r.key) : r.key);
   const closest = d
     ? (Object.keys(d.groups) as (keyof Consumption["groups"])[])
         .flatMap((g) => d.groups[g].items.filter((r) => r.own).map((r) => ({ g, r })))
@@ -347,7 +350,7 @@ function BudgetCard() {
                       <Group justify="space-between" gap="sm" wrap="nowrap" mb={6}>
                         <Text size="sm" truncate>
                           <Text span fw={500} c={C.heading}>
-                            {name(g, r.key)}
+                            {name(g, r)}
                           </Text>
                           <Text span c="dimmed" fz={12}>
                             {" "}
@@ -356,10 +359,10 @@ function BudgetCard() {
                         </Text>
                         <Text size="sm" fw={600} className="tnum" c={meterTextColor(r.own!.used_pct)} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                           {r.own!.used_pct >= 80 && <IconAlertTriangle size={14} aria-hidden />}
-                          {pctText(r.own!.used_pct)}
+                          {pctText(r.own!.used_pct, r.own!.spent_micros)}
                         </Text>
                       </Group>
-                      <Meter value={r.own!.used_pct} label={`${name(g, r.key)}: ${pctText(r.own!.used_pct)} of its own limit`} />
+                      <Meter value={r.own!.used_pct} label={`${name(g, r)}: ${pctText(r.own!.used_pct, r.own!.spent_micros)} of its own limit`} />
                     </Box>
                   ))}
                 </Stack>
@@ -412,10 +415,18 @@ function CompanyBudget({ d }: { d: Consumption }) {
 
 // ------------------------------------------------------------- stopped
 function StoppedCard({ o }: { o: Overview }) {
-  const rows = Object.entries(o.refusals_by_reason).sort((a, b) => b[1] - a[1]);
-  const max = rows[0]?.[1] ?? 0;
+  // Reasons that read the same to a person (two checks that both mean "personal use") are one row.
+  // The tooltip lists the codes behind it; Activity has the exact reason of every call.
+  const byLabel = new Map<string, { value: number; codes: string[] }>();
+  for (const [code, n] of Object.entries(o.refusals_by_reason)) {
+    const label = reasonShort(code);
+    const row = byLabel.get(label) ?? { value: 0, codes: [] };
+    byLabel.set(label, { value: row.value + n, codes: [...row.codes, code] });
+  }
+  const rows = [...byLabel.entries()].sort((a, b) => b[1].value - a[1].value);
+  const max = rows[0]?.[1].value ?? 0;
   const shown = rows.slice(0, 6);
-  const rest = rows.slice(6).reduce((a, [, v]) => a + v, 0);
+  const rest = rows.slice(6).reduce((a, [, v]) => a + v.value, 0);
   return (
     <Section
       title="Why calls were stopped"
@@ -431,8 +442,8 @@ function StoppedCard({ o }: { o: Overview }) {
         </EmptyState>
       ) : (
         <Stack gap={14}>
-          {shown.map(([k, v]) => (
-            <RankBar key={k} label={<Tooltip label={k}><span>{reasonShort(k)}</span></Tooltip>} value={v} max={max} />
+          {shown.map(([label, v]) => (
+            <RankBar key={label} label={<Tooltip label={v.codes.join(", ")}><span>{label}</span></Tooltip>} value={v.value} max={max} />
           ))}
           {rest > 0 && <RankBar label="Other reasons" value={rest} max={max} />}
         </Stack>

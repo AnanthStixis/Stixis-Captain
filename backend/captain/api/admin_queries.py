@@ -91,11 +91,12 @@ def alert_view(a: Alert) -> dict[str, Any]:
     }
 
 
-def event_view(e: LedgerEntry) -> dict[str, Any]:
+def event_view(e: LedgerEntry, names: dict[str, str] | None = None) -> dict[str, Any]:
     """An event as the dashboard shows it: the stored facts plus a plain-language
-    description (headline, outcome, why) for people who are not engineers."""
+    description (headline, outcome, why) for people who are not engineers. `names` maps a
+    principal id to the name to write instead of the id (a person's id is often their email)."""
     v = _raw_view(e)
-    return {**v, **describe(v)}
+    return {**v, **describe(v, names)}
 
 
 def _count_or_none(tok: dict[str, Any], field: str) -> Any:
@@ -322,6 +323,41 @@ def usage_from_entries(entries: list[LedgerEntry], by: str) -> list[UsageRow]:
         if cost_is_estimated(u):
             r[4] += _i(u.get("cost"))
     return [(k, *v) for k, v in rows.items()]  # type: ignore[misc]
+
+
+def usage_channels_by_dimension(entries: list[LedgerEntry], by: str) -> list[dict[str, Any]]:
+    """Governed usage per key AND the channel it arrived through: one row per (key, channel).
+
+    Reads the same settled calls as `usage_from_entries` (same key rule, same figures), so for
+    any key the channel rows add up to that key's governed row. The channel is what Core
+    recorded on the call (API, SDK, MCP, IDE, HOOK, DESKTOP). Browser prompts are not here:
+    they carry no tokens or cost and are reported by the browser rows. A vendor's daily total
+    is not one call on any channel and is left out, as in the coverage counts."""
+    cells: dict[tuple[str, str], list[int]] = {}
+    for e in entries:
+        if e.event_type != "usage.settled" or (e.body.get("details") or {}).get(LOGICAL_KEY):
+            continue
+        keys = _keys_of(e.body, by)
+        if not keys:
+            continue
+        u = e.body.get("usage") or {}
+        tok = u.get("usage") or {}
+        c = cells.setdefault((keys[0], str(e.body.get("channel") or "UNKNOWN")), [0, 0, 0, 0])
+        c[0] += 1
+        c[1] += _i(tok.get("input_tokens"))
+        c[2] += _i(tok.get("output_tokens"))
+        c[3] += _i(u.get("cost"))
+    return [
+        {
+            "key": k,
+            "channel": ch,
+            "calls": c[0],
+            "tokens_in": c[1],
+            "tokens_out": c[2],
+            "cost_micros": c[3],
+        }
+        for (k, ch), c in sorted(cells.items(), key=lambda kv: (kv[0][0], -kv[1][3], kv[0][1]))
+    ]
 
 
 _DECIDED = {"call.allowed", "call.masked", "call.refused", "tool.held"}

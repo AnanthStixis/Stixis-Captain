@@ -3,7 +3,7 @@ import { IconBan, IconChevronDown, IconChevronRight, IconDownload } from "@table
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
 
-import { api, type BrowserDetail, type UsageBreakdown, type UserView, type VendorUsage, type VendorUsageItem } from "../api";
+import { api, type BrowserDetail, type UsageBreakdown, type UsageChannelRow, type UsageChannels, type UserView, type VendorUsage, type VendorUsageItem } from "../api";
 import { PageHeader, QueryState, StatCard } from "../components/common";
 import { ConsumptionPanel } from "../components/Consumption";
 import { EmptyState, LineTabs, Meter, Section, StatusBadge } from "../components/ui";
@@ -24,6 +24,12 @@ type BrowserDetailRow = BrowserDetail["items"][number];
 /** Browser rows with no person or team recorded are grouped under this key. */
 const NONE = "__none__";
 
+/** An application, agent or service account owns keys like a person does but is not one: it is an App.
+ * The `app:` id is the older way to say the same thing. The principal type comes from the server. */
+const NON_PERSON = new Set(["APPLICATION", "AGENT", "SERVICE_ACCOUNT"]);
+const isApp = (key: string | null, type?: string | null) => (key ?? "").startsWith("app:") || NON_PERSON.has(type ?? "");
+
+
 /** Sum one key's browser rows over platforms. Every figure is a recorded count. */
 function sumBrowser(rows: BrowserDetailRow[]) {
   return { prompts: rows.reduce((a, r) => a + r.prompts, 0) };
@@ -37,20 +43,41 @@ export function UsageBreakdownPage() {
   const q = useQuery({ queryKey: ["usage-breakdown", by, days], queryFn: () => api.get<UsageBreakdown>(`/usage/breakdown?by=${by}&days=${days}`) });
   const people = useQuery({ queryKey: ["users"], queryFn: () => api.get<UserView[]>("/users") });
   const raw = q.data;
-  const items = (raw?.items ?? []).filter((i) =>
-    tab === "apps" ? i.key.startsWith("app:") : tab === "people" ? !i.key.startsWith("app:") : true,
-  );
+  // The tab only chooses which rows the table shows. People and Apps split the same list by what each principal is.
+  const inTab = (key: string | null, type?: string | null) =>
+    tab === "apps" ? isApp(key, type) : tab === "people" ? !isApp(key, type) : true;
+  const items = (raw?.items ?? []).filter((i) => inTab(i.key, i.type));
   const total = items.reduce((a, i) => a + i.cost_micros, 0);
   const d = raw && { ...raw, total_cost_micros: total, items: items.map((i) => ({ ...i, share_pct: total ? Math.round((i.cost_micros * 1000) / total) / 10 : 0 })) };
-  const label = (k: string) =>
-    tab === "apps" ? k.slice(4) : tab === "people" ? (people.data?.find((u) => u.id === k)?.name ?? k) : k;
   const browser = useQuery({
     queryKey: ["usage-browser-detail", by, days],
     queryFn: () => api.get<BrowserDetail>(`/usage/breakdown?by=${by}&days=${days}&module=browser_detail`),
   });
-  const browserRows = (browser.data?.items ?? []).filter((i) =>
-    tab === "apps" ? (i.key ?? "").startsWith("app:") : tab === "people" ? !(i.key ?? "").startsWith("app:") : true,
-  );
+  const browserRows = (browser.data?.items ?? []).filter((i) => inTab(i.key, i.type));
+  // The name Captain holds for a person or app comes with the row, so a person has one name on every page.
+  const names = new Map<string, string>();
+  for (const i of raw?.items ?? []) if (i.name) names.set(i.key, i.name);
+  for (const r of browser.data?.items ?? []) if (r.key && r.name) names.set(r.key, r.name);
+  const label = (k: string) =>
+    tab === "apps"
+      ? (names.get(k) ?? (k.startsWith("app:") ? k.slice(4) : k))
+      : tab === "people"
+        ? (names.get(k) ?? people.data?.find((u) => u.id === k)?.name ?? k)
+        : k;
+  // The four cards cover everyone, whichever tab is open (the same calls Overview counts, over the same days).
+  // They are read from the by-person list, which holds every call, and are not cut down by the tab.
+  const kpi = useQuery({ queryKey: ["usage-breakdown", "principal", days], queryFn: () => api.get<UsageBreakdown>(`/usage/breakdown?by=principal&days=${days}`) });
+  const dash = "—"; // unavailable is shown as a dash, never as 0
+  // Which channel each row's governed calls came through (API, IDE, ...). Same calls as the gateway columns.
+  const channels = useQuery({
+    queryKey: ["usage-channels", by, days],
+    queryFn: () => api.get<UsageChannels>(`/usage/breakdown?by=${by}&days=${days}&module=channels`),
+  });
+  const byChannel = new Map<string, UsageChannelRow[]>();
+  for (const c of channels.data?.items ?? []) byChannel.set(c.key, [...(byChannel.get(c.key) ?? []), c]);
+  // Governed channels with their call counts. Browser prompts have their own column, so they are not repeated here.
+  const channelText = (key: string) =>
+    (byChannel.get(key) ?? []).map((c) => `${c.channel} ${c.calls.toLocaleString()}`).join(" · ") || dash;
   // Tokens and cost the AI vendor reported (Claude Enterprise, ChatGPT Enterprise). People and models only; shown as
   // sub-rows under the same Tokens and Cost columns, never added to the gateway figures.
   const vendorGroup = tab === "people" ? "employee" : tab === "models" ? "model" : null;
@@ -65,7 +92,6 @@ export function UsageBreakdownPage() {
   const vendorKind = (t?: string | null) => (t?.includes("service") ? "service account" : t?.includes("api_key") ? "API key" : "user");
   const vendorName = (k: string) =>
     k.startsWith("vendor-unmapped:") ? `${(byVendor.get(k)?.[0]?.provider ?? "Vendor").replace(/ Enterprise$/, "")} ${vendorKind(byVendor.get(k)?.[0]?.actor_type)} not mapped (${k.slice(16)})` : label(k);
-  const dash = "—"; // unavailable is shown as a dash, never as 0
   const na = "N/A"; // the vendor did not report it
   const browserLabel = (k: string | null) =>
     k == null ? (tab === "models" ? "Not reported" : "Not attributed") : label(k);
@@ -95,10 +121,11 @@ export function UsageBreakdownPage() {
   const hasVendor = vendorRows.length > 0;
 
   const hasBrowser = browserRows.length > 0; // no browser usage -> the page is exactly as before
-  const bt = hasBrowser ? sumBrowser(browserRows) : null; // prompts only: added to AI calls, nothing else
 
-  const calls = d?.items.reduce((a, i) => a + i.calls, 0) ?? 0;
-  const tokens = d?.items.reduce((a, i) => a + i.tokens_in + i.tokens_out, 0) ?? 0;
+  const k = kpi.data;
+  const calls = k?.items.reduce((a, i) => a + i.calls, 0) ?? 0;
+  const tokens = k?.items.reduce((a, i) => a + i.tokens_in + i.tokens_out, 0) ?? 0;
+  const peopleWithUsage = k?.items.filter((i) => !isApp(i.key, i.type) && i.calls > 0).length ?? 0;
 
   return (
     <>
@@ -126,12 +153,12 @@ export function UsageBreakdownPage() {
         }
       />
       <Stack gap="lg">
-        {d && (
+        {k && (
           <SimpleGrid cols={{ base: 1, xs: 2, lg: 4 }} spacing={20}>
-            <StatCard label="Spend" value={moneyShort(d.total_cost_micros)} hint={`Last ${d.period_days} days`} />
-            <StatCard label="AI calls" value={(calls + (bt?.prompts ?? 0)).toLocaleString()} />
+            <StatCard label="Spend" value={moneyShort(k.total_cost_micros)} hint={`Last ${k.period_days} days`} />
+            <StatCard label="AI calls" value={calls.toLocaleString()} />
             <StatCard label="Tokens" value={tokens.toLocaleString()} hint="In and out" />
-            <StatCard label={`${dim.label} with usage`} value={d.items.length.toLocaleString()} />
+            <StatCard label="People with usage" value={peopleWithUsage.toLocaleString()} />
           </SimpleGrid>
         )}
         {/* The budget period (this month or today), not the period chosen above. */}
@@ -151,7 +178,7 @@ export function UsageBreakdownPage() {
               d && (
                 <>
                   <ScrollArea>
-                    <Table miw={hasBrowser || hasVendor ? 1100 : 820} highlightOnHover>
+                    <Table miw={hasBrowser || hasVendor ? 1300 : 1020} highlightOnHover>
                       <Table.Thead>
                         <Table.Tr>
                           <Table.Th>{dim.singular}</Table.Th>
@@ -160,6 +187,7 @@ export function UsageBreakdownPage() {
                           <Table.Th ta="right">Tokens in / out</Table.Th>
                           <Table.Th ta="right">Cost</Table.Th>
                           <Table.Th w={200}>Share of spend</Table.Th>
+                          <Table.Th>Channels (calls)</Table.Th>
                           {hasBrowser && <Table.Th ta="right">Browser prompts</Table.Th>}
                         </Table.Tr>
                       </Table.Thead>
@@ -239,6 +267,7 @@ export function UsageBreakdownPage() {
                                     dash
                                   )}
                                 </Table.Td>
+                                <Table.Td c={C.secondary}>{channelText(r.key)}</Table.Td>
                                 {hasBrowser && <Table.Td ta="right">{b ? b.prompts.toLocaleString() : dash}</Table.Td>}
                               </Table.Tr>
                               {isOpen &&
@@ -288,6 +317,7 @@ export function UsageBreakdownPage() {
                                       )}
                                     </Table.Td>
                                     <Table.Td>{dash}</Table.Td>
+                                    <Table.Td>{dash}</Table.Td>
                                     {hasBrowser && <Table.Td ta="right">{dash}</Table.Td>}
                                   </Table.Tr>
                                 ))}
@@ -301,7 +331,7 @@ export function UsageBreakdownPage() {
                                         ({x.blocked} blocked, {x.submitted} submitted)
                                       </Text>
                                     </Table.Td>
-                                    <Table.Td colSpan={by === "principal" ? 5 : 4} />
+                                    <Table.Td colSpan={by === "principal" ? 6 : 5} />
                                     <Table.Td ta="right">{x.prompts.toLocaleString()}</Table.Td>
                                   </Table.Tr>
                                 ))}
@@ -320,11 +350,14 @@ export function UsageBreakdownPage() {
                       {vendor.data?.truncated && " Showing the first 500 rows."}
                     </Text>
                   )}
+                  {(d?.unattributed_refused ?? 0) > 0 && (
+                    <Text size="sm" c="dimmed" px={20} py={10}>
+                      {d!.unattributed_refused!.toLocaleString()} stopped {d!.unattributed_refused === 1 ? "call has" : "calls have"} no person or app (missing or wrong key).
+                    </Text>
+                  )}
                   {hasBrowser && (
                     <Text size="sm" c="dimmed" px={20} py={10}>
-                      Browser prompts are counted by the Captain browser extension and are added to the AI calls card
-                      only. Browser use has no token or cost figures (shown as N/A where an employee used only the browser): a
-                      browser does not expose them and Captain never estimates them. Spend, Tokens, Cost and Share of spend are gateway figures. Expand a row for the platform.
+                      Browser prompts come from the Captain browser extension and are not model calls. Browsers expose no tokens or cost.
                       {browser.data?.truncated && " Showing the first 500 browser rows; the CSV has all of them."}
                     </Text>
                   )}

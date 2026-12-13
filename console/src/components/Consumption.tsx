@@ -35,10 +35,10 @@ function OwnUse({ own }: { own: LimitUse }) {
   const I = own.used_pct >= 100 ? IconBan : IconAlertTriangle;
   return (
     <Group gap={10} wrap="nowrap">
-      <Meter value={own.used_pct} width={96} label={`${pctText(own.used_pct)} ${ownText(own)}`} />
+      <Meter value={own.used_pct} width={96} label={`${pctText(own.used_pct, own.spent_micros)} ${ownText(own)}`} />
       <Text size="sm" fw={600} className="tnum" c={meterTextColor(own.used_pct)} style={{ display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}>
         {own.used_pct >= 80 && <I size={14} aria-hidden />}
-        {pctText(own.used_pct)}
+        {pctText(own.used_pct, own.spent_micros)}
       </Text>
       <Text fz={12} c="dimmed" style={{ whiteSpace: "nowrap" }}>
         {ownText(own)}
@@ -76,14 +76,19 @@ export function ConsumptionPanel() {
   const rows = group?.items ?? [];
   const shown = all ? rows : rows.slice(0, FIRST_ROWS);
   const showOwn = rows.some((r) => r.own);
-  const label = (k: string) =>
-    current.value === "apps"
-      ? k.slice(4)
+  // A person or app shows the name Captain holds for it (the server sends it with the row), so the
+  // same person has the same name here, on Usage and in Activity.
+  const label = (r: ConsumptionRow) =>
+    r.name ??
+    (current.value === "apps"
+      ? r.key.startsWith("app:")
+        ? r.key.slice(4)
+        : r.key
       : current.value === "people"
-        ? (users.data?.find((u) => u.id === k)?.name ?? k)
+        ? (users.data?.find((u) => u.id === r.key)?.name ?? r.key)
         : current.value === "tools"
-          ? (TOOL_LABEL[k] ?? k)
-          : k;
+          ? (TOOL_LABEL[r.key] ?? r.key)
+          : r.key);
   const share = (r: ConsumptionRow) => (d?.company ? (r.pct_of_company ?? 0) : r.pct_of_spend);
 
   return (
@@ -192,7 +197,7 @@ export function ConsumptionPanel() {
                     {shown.map((r) => (
                       <Table.Tr key={r.key}>
                         <Table.Td pl={20} fw={500} c={C.heading}>
-                          {label(r.key)}
+                          {label(r)}
                         </Table.Td>
                         <Table.Td ta="right" style={{ whiteSpace: "nowrap" }}>
                           {money(r.spent_micros)}

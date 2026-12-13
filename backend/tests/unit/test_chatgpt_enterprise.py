@@ -1,10 +1,11 @@
 """ChatGPT Enterprise Daily Usage importer.
 
-SYNTHETIC FIXTURES. The authenticated OpenAI Admin API reference was not available when the
-importer was written, so every response below is invented to match the ASSUMED contract in
-`captain/integrations/telemetry/chatgpt_enterprise.py`. These tests prove the importer
-behaves correctly for that shape and that the shared layer treats it correctly. They do NOT
-prove the shape is what OpenAI sends: that needs one live run with a real key.
+SYNTHETIC FIXTURES. Every response below is invented, but its field names are the ones OpenAI's
+migration guide documents (see `captain/integrations/telemetry/chatgpt_enterprise.py`): the
+email is `actor.email`, the tokens are `uncached_text_input_tokens` and friends, and the lists
+are `models` and `clients[].client_id`. The one assumed name is the key that names a model inside
+`models[]`. These tests prove the importer reads that shape; they do NOT prove OpenAI's real
+answer matches it: run `--shape` once against a live workspace for that.
 
 No network, no database, no credentials: httpx.MockTransport answers and nothing is ever
 written to a ledger, so synthetic data cannot reach a development or production system.
@@ -49,10 +50,10 @@ WORKSPACE = "ws_synthetic_1"
 
 def metrics(**kw: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
-        "uncached_input_tokens": 1000,
-        "cached_input_tokens": 4000,
-        "output_tokens": 500,
-        "total_tokens": 5500,
+        "uncached_text_input_tokens": 1000,
+        "cached_text_input_tokens": 4000,
+        "text_output_tokens": 500,
+        "text_total_tokens": 5500,
         "cost_usd": "1.25",
         "credits": 30,
         "estimated_cost_usd": 9.99,
@@ -73,13 +74,13 @@ def row(
 ) -> dict[str, Any]:
     r: dict[str, Any] = {"user_id": uid, "totals": totals if totals is not None else metrics()}
     if email is not None:
-        r["email"] = email
+        r["actor"] = {"email": email}
     if day is not None:
-        r["date"] = day.isoformat()
+        r["start_time"] = int(datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp())
     if models is not None:
-        r["by_model"] = [{"model": n, **m} for n, m in models.items()]
+        r["models"] = [{"model": n, **m} for n, m in models.items()]
     if clients is not None:
-        r["by_client"] = [{"client": c, "messages": 1} for c in clients]
+        r["clients"] = [{"client_id": c, "messages": 1} for c in clients]
     return r
 
 
@@ -154,7 +155,7 @@ def test_tokens_cost_and_credits_are_mapped_without_double_counting() -> None:
 
 
 def test_an_inconsistent_vendor_total_is_flagged_not_hidden() -> None:
-    [rec] = fetch(Api(page([row(totals=metrics(total_tokens=9999))])))
+    [rec] = fetch(Api(page([row(totals=metrics(text_total_tokens=9999))])))
     assert rec.facts["total_tokens"] == 9999 and rec.facts["tokens_consistent"] is False
 
 
@@ -170,8 +171,10 @@ def test_credits_are_never_turned_into_dollars_and_estimates_are_never_the_cost(
 
 def test_missing_and_partial_metrics_stay_not_available_never_zero() -> None:
     nothing = {"chats": 2, "messages": 5}  # activity only: no tokens, no cost, no credits
-    partial = metrics(cached_input_tokens=None, uncached_input_tokens=None, total_tokens=700)
-    only_out = {"output_tokens": 0, "cost_usd": 0}  # a reported zero IS a zero
+    partial = metrics(
+        cached_text_input_tokens=None, uncached_text_input_tokens=None, text_total_tokens=700
+    )
+    only_out = {"text_output_tokens": 0, "cost_usd": 0}  # a reported zero IS a zero
     recs = fetch(
         Api(
             page(
@@ -195,14 +198,16 @@ def test_missing_and_partial_metrics_stay_not_available_never_zero() -> None:
 
 
 def test_garbage_figures_are_not_reported_and_never_become_numbers() -> None:
-    bad = metrics(output_tokens="12", uncached_input_tokens=-5, cost_usd="abc", credits=True)
+    bad = metrics(
+        text_output_tokens="12", uncached_text_input_tokens=-5, cost_usd="abc", credits=True
+    )
     [rec] = fetch(Api(page([row(totals=bad)])))
     assert rec.facts["output_tokens"] is None and rec.facts["uncached_input_tokens"] is None
     assert rec.cost_micro is None and rec.facts["credits"] is None
 
 
 def test_one_record_per_employee_day_and_model() -> None:
-    models = {"model-a": metrics(), "model-b": metrics(cost_usd="0.50", output_tokens=100)}
+    models = {"model-a": metrics(), "model-b": metrics(cost_usd="0.50", text_output_tokens=100)}
     recs = fetch(Api(page([row(models=models), row("user_2", "bob@acme.com", models=models)])))
     assert [(r.actor, r.model) for r in recs] == [  # ordered by vendor user id
         ("jane@acme.com", "model-a"),
@@ -223,17 +228,16 @@ def test_several_clients_make_no_single_product_but_one_client_does() -> None:
 
 
 def test_a_repeated_key_replaces_it_never_adds() -> None:
-    [rec] = fetch(Api(page([row(totals=metrics(output_tokens=1)), row(totals=metrics())])))
+    [rec] = fetch(Api(page([row(totals=metrics(text_output_tokens=1)), row(totals=metrics())])))
     assert rec.facts["output_tokens"] == 500
 
 
 # ------------------------------------------------------------------- identity
 def test_identity_is_the_email_else_the_user_id_and_maps_through_the_actor_map() -> None:
     nomail = row("user_9", None)
-    nested = {"user": {"id": "user_7", "email": "x@acme.com"}, "totals": metrics()}
-    recs = fetch(Api(page([row(), nomail, nested])))
+    recs = fetch(Api(page([row(), nomail])))
     actors = {r.actor for r in recs}
-    assert actors == {"jane@acme.com", "user_9", "x@acme.com"}
+    assert actors == {"jane@acme.com", "user_9"}
     people = ActorMap({"Jane@Acme.com": "emp-1"})
     by = {r.actor: to_event(r, people) for r in recs}
     assert by["jane@acme.com"].principal_id == "emp-1"
@@ -245,13 +249,36 @@ def test_identity_is_the_email_else_the_user_id_and_maps_through_the_actor_map()
 
 def test_a_row_nobody_can_be_named_for_is_not_recorded() -> None:
     nameless = {"totals": metrics()}
-    assert fetch(Api(page([nameless, "junk", 5, None]))) == []
+    recs = fetch(Api(page([nameless, "junk", 5, None, row()])))
+    assert [r.actor for r in recs] == ["jane@acme.com"]  # only the named row is recorded
 
 
-def test_a_row_for_another_day_is_ignored() -> None:
-    other = row("user_2", "o@acme.com", day=date(2026, 11, 2))
-    recs = fetch(Api(page([row(), other])))
-    assert [r.actor for r in recs] == ["jane@acme.com"]
+def test_the_email_is_read_from_actor_email_and_a_top_level_email_is_not_used() -> None:
+    # OpenAI documents the email as `actor.email`; a guess like row["email"] would name nobody.
+    wrong = {"user_id": "user_3", "email": "wrong@acme.com", "totals": metrics()}
+    [rec] = fetch(Api(page([wrong])))
+    assert rec.actor == "user_3"  # no actor.email: the user id is the identity
+
+
+def test_rows_that_name_nobody_are_an_error_not_a_silent_empty_import() -> None:
+    # A shape the importer does not understand must say so, with key names only.
+    rows = [{"account": {"mail": "x@acme.com", "n": 1}, "totals": metrics()}]
+    with pytest.raises(ImportFailure, match=r"none names a user.*account"):
+        fetch(Api(page(rows)))
+    assert "x@acme.com" not in str(
+        pytest.raises(ImportFailure, fetch, Api(page(rows))).value
+    )
+
+
+def test_the_shape_probe_shows_structure_and_no_values() -> None:
+    api = Api(page([row(models={"m1": metrics()}, clients=["chatgpt-web"])]))
+    out = importer(api).shape(DAY)
+    flat = str(out)
+    assert out["rows"] == 1
+    for secret in ("jane@acme.com", "user_1", "m1", "chatgpt-web", "1.25"):
+        assert secret not in flat
+    assert out["row_shape"][0]["actor"] == {"email": "str"}
+    assert out["row_shape"][0]["totals"]["text_total_tokens"] == "int"
 
 
 # ------------------------------------------------- same employee, two vendors
@@ -358,7 +385,7 @@ def test_an_unchanged_day_repeats_the_same_event_id_so_the_ledger_ignores_it() -
 
 def test_a_revised_day_is_a_new_event_with_the_same_logical_key() -> None:
     [a] = fetch(Api(page([row()])))
-    [b] = fetch(Api(page([row(totals=metrics(output_tokens=900, total_tokens=5900))])))
+    [b] = fetch(Api(page([row(totals=metrics(text_output_tokens=900, text_total_tokens=5900))])))
     assert event_id(a) != event_id(b)
     assert a.facts["logical_key"] == b.facts["logical_key"]
 
@@ -373,7 +400,7 @@ def _vd(rec: ObservedRecord, refreshed: str) -> Any:
 
 def test_only_the_newest_revision_is_counted_never_the_sum() -> None:
     [a] = fetch(Api(page([row()])))
-    [b] = fetch(Api(page([row(totals=metrics(output_tokens=900, total_tokens=5900))])))
+    [b] = fetch(Api(page([row(totals=metrics(text_output_tokens=900, text_total_tokens=5900))])))
     rows = [_vd(a, "2026-11-05T09:00:00.000000Z"), _vd(b, "2026-11-06T09:00:00.000000Z")]
     assert len(latest_revisions(rows)) == 1
     (t,) = rollup(rows, "all", "employee").values()
@@ -385,12 +412,12 @@ def test_a_value_that_returns_to_an_earlier_figure_is_a_new_event_not_an_ignored
     figs = [500, 900, 500]
     ids = []
     for out in figs:
-        api = Api(page([row(totals=metrics(output_tokens=out))]))
+        api = Api(page([row(totals=metrics(text_output_tokens=out))]))
         imp = importer(api)
         imp.bind_revisions(store)
         ids.append(event_id(next(iter(imp.fetch(DAY)))))
     assert len(set(ids)) == 3  # A, B, A again are three revisions
-    again = importer(Api(page([row(totals=metrics(output_tokens=500))])))
+    again = importer(Api(page([row(totals=metrics(text_output_tokens=500))])))
     again.bind_revisions(store)
     assert event_id(next(iter(again.fetch(DAY)))) == ids[2]  # unchanged: the same id
 
