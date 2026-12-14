@@ -180,6 +180,9 @@ result := out("OBSERVE_ONLY", "OBSERVED_ONLY", "Event was observed, not routed t
 	purpose_unclear_blocked
 } else := out("REQUIRE_APPROVAL", "APPROVAL_REQUIRED", sprintf("%s actions on %s tools require human approval.", [input.register.autonomy, tool_impact]), "approval") if {
 	needs_approval
+} else := out("ALLOW_WITH_REDACTION", "SECRET_REDACTED", "A secret or credential will be masked before the request leaves Captain.", "secret_mask") if {
+	secret_found
+	tier.secrets == "mask"
 } else := out("ALLOW_WITH_REDACTION", "PII_REDACTED", "Personal data will be masked before the request leaves Captain.", "pii_mask") if {
 	pii_found
 	tier.pii == "mask"

@@ -126,7 +126,15 @@ class SecretDetector:
     name = "regex:secrets"
     RULES = (
         _Rule("AWS_ACCESS_KEY", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-        _Rule("PRIVATE_KEY", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----")),
+        # The whole key: header, body and footer. A key pasted without its footer is masked up
+        # to the end of its base64 lines, so the body never stays in the text.
+        _Rule(
+            "PRIVATE_KEY",
+            re.compile(
+                r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+                r"(?:[\s\S]{0,12000}?-----END [A-Z ]*PRIVATE KEY-----|[A-Za-z0-9+/=\r\n]*)"
+            ),
+        ),
         _Rule("GITHUB_TOKEN", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
         _Rule("OPENAI_KEY", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b")),
         _Rule("ANTHROPIC_KEY", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")),
@@ -153,6 +161,27 @@ class SecretDetector:
             "URL_PASSWORD", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:/@]+:(?P<v>[^\s/@<>${}*]{3,})@")
         ),
         _Rule("PASSWORD", _PASSWORD),
+        # api_key = "...", access_token: ..., client_secret=...: a named credential with a long
+        # value that has a digit in it (so "api_key = YOUR_API_KEY" is left alone). Value only.
+        _Rule(
+            "API_CREDENTIAL",
+            re.compile(
+                r"(?<![A-Za-z])(?:api|access|auth|secret|private|client)[ _-]?(?:key|token|secret)"
+                r"\b[\"']?\s*[:=]\s*[\"']?"
+                r"(?P<v>(?=[A-Za-z0-9_./+=-]*\d)[A-Za-z0-9_./+=-]{16,})",
+                re.IGNORECASE,
+            ),
+        ),
+        # An AWS secret access key is 40 base64 characters with no prefix of its own, so it is
+        # only recognised after the words "secret key" / "secret_access_key" (value only).
+        _Rule(
+            "AWS_SECRET_KEY",
+            re.compile(
+                r"(?<![A-Za-z])secret[ _-]?(?:access[ _-]?)?key\b[\"']?\s*"
+                r"(?:[:=]|\bis\b|\bwas\b)?\s*[\"']?(?P<v>[A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])",
+                re.IGNORECASE,
+            ),
+        ),
     )
 
     def detect(self, text: str) -> list[Span]:

@@ -238,3 +238,41 @@ def test_ip_rule_finds_addresses_and_skips_versions_and_placeholders() -> None:
     assert ips("version 1.2.3.4 and v2.0.1.9 and release 3.4.5.6") == []
     assert ips("bind 0.0.0.0 or 127.0.0.1") == []
     assert ips("build 1.2.3.4.5 and 1.2.3.45678") == []
+
+
+def test_aws_secret_key_is_found_only_after_the_words_secret_key() -> None:
+    access = "AKIAIOSFODNN7EXAMPLE"
+    secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"  # AWS's documented example key
+    text = f"access key {access} and secret key {secret}. How do I fix this error?"
+    spans = SecretDetector().detect(text)
+    assert {s.entity for s in spans} == {"AWS_ACCESS_KEY", "AWS_SECRET_KEY"}
+    found = next(s for s in spans if s.entity == "AWS_SECRET_KEY")
+    assert text[found.start : found.end] == secret  # the value only, not the words before it
+    for ok in (
+        "aws_secret_access_key = " + secret,
+        'secret_key: "' + secret + '"',
+        "Secret Key is " + secret,
+    ):
+        assert "AWS_SECRET_KEY" in {s.entity for s in SecretDetector().detect(ok)}
+    # a long random string without the words, or a hash, is not flagged
+    assert SecretDetector().detect("checksum " + secret) == []
+    assert SecretDetector().detect("the secret key is a 40 character value you keep private") == []
+
+
+def test_whole_private_key_and_named_credentials_are_marked() -> None:
+    key = (
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAxyz123abc\nghijkLMNOP\n"
+        "-----END RSA PRIVATE KEY-----"
+    )
+    text = "here is my key:\n" + key + "\nwhy does it fail?"
+    (span,) = [s for s in SecretDetector().detect(text) if s.entity == "PRIVATE_KEY"]
+    assert text[span.start : span.end] == key  # header, body and footer
+    cut = "-----BEGIN PRIVATE KEY-----\nMIIEowIBAAKCAQEAxyz123abcdefg\nhijklmnop0123456789"
+    (span,) = [s for s in SecretDetector().detect(cut) if s.entity == "PRIVATE_KEY"]
+    assert "hijklmnop0123456789" in cut[span.start : span.end]  # no footer: body still masked
+    value = "8f14e45fceea167a5a36dedd4bea2543"
+    for line in (f"api_key = {value}", f'"access_token": "{value}"', f"CLIENT_SECRET={value}"):
+        found = [s for s in SecretDetector().detect(line) if s.entity == "API_CREDENTIAL"]
+        assert [line[s.start : s.end] for s in found] == [value]
+    for harmless in ("api_key = YOUR_API_KEY_HERE", "the api key is required", "token = None"):
+        assert SecretDetector().detect(harmless) == []

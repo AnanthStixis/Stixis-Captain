@@ -40,6 +40,7 @@ REASONS: dict[str, str] = {
     "allowed yet.",
     ReasonCode.RATE_LIMITED: "Too many requests in a short time.",
     ReasonCode.PII_REDACTED: "The AI only saw placeholders, never the real personal details.",
+    ReasonCode.SECRET_REDACTED: "The AI only saw placeholders, never the real key or password.",
     ReasonCode.INJECTION_DETECTED: "The text looked like an attempt to trick the AI into "
     "ignoring its rules (prompt injection).",
     ReasonCode.TOOL_NOT_REGISTERED: "This tool is not registered in Captain.",

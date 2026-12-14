@@ -449,6 +449,12 @@ TOPICS: tuple[Topic, ...] = (
             r"\b(?:my\s+)?(?:girlfriend|boyfriend|gf|bf|wife|husband|fianc[eé]e?|ex)\s+"
             r"(?:is\s+)?(?:angry|upset|mad|ignoring\s+me|not\s+talking|cheating|left\s+me"
             r"|broke\s+up)\b",
+            # A relative's or friend's social event ("my sister's wedding", "his birthday party").
+            r"\b(?:my|his|her|our)\s+"
+            + _FAMILY
+            + r"(?:'s|\u2019s)?\s+(?:wedding|engagement|marriage"
+            r"|birthday|housewarming|baby\s+shower|reception|anniversary)\b",
+            r"\b(?:nanny|babysitter|baby-?sitter|au\s+pair|house\s*maid|domestic\s+help)\b",
             r"\b(?:divorce|alimony|child\s+custody|matrimon\w*|marriage\s+proposal"
             r"|arranged\s+marriage|horoscope\s+matching)\b",
             r"\b(?:instagram|insta|facebook|fb|whatsapp|snapchat)\s+(?:caption|captions|bio"
@@ -596,6 +602,26 @@ TOPICS: tuple[Topic, ...] = (
         ),
         _c(r"\b(?:fashion|outfits?|makeup|grooming|hairstyle|skincare|perfume)\b"),
         _purpose(r"\b(?:fashion|beauty|apparel|cosmetic\w*|salon|lifestyle|retail|clothing)"),
+    ),
+    Topic(
+        "CLINICAL",
+        "patient or clinical records",
+        _c(
+            # a named patient and what happened to them ("Patient A. Kumar was diagnosed with ...")
+            r"\bpatients?\s+(?:[\w.'-]+\s+){0,3}?(?:was|were|is|has\s+been|had|presented\s+with"
+            r"|complains?\s+of|reports?)\s+(?:\w+\s+){0,2}?(?:diagnos\w+|prescrib\w+|admitt\w+"
+            r"|treated|discharg\w+|referred|hospitali[sz]ed|symptoms?|history\s+of)\b",
+            # writing a clinical document about someone
+            r"\b(?:write|draft|prepare|generate|create|compose)\s+(?:a\s+|an\s+|the\s+)?(?:\w+\s+){0,2}?"
+            r"(?:clinical|discharge|progress|consultation|referral|doctor'?s)\s+"
+            r"(?:note|notes|summary|letter|report)\b",
+            r"\bmy\s+patients?\b",
+        ),
+        (),
+        _purpose(
+            r"\b(?:clinic\w*|patient\w*|hospital\w*|medical|health\s*care|healthcare|doctor\w*"
+            r"|physician\w*|pharmac\w*|nurs\w*|telehealth|diagnos\w*)"
+        ),
     ),
     Topic(
         "WELLBEING",

@@ -58,6 +58,7 @@ export const REASON_SHORT: Record<string, string> = {
   CONTROL_UNAVAILABLE: "Safety check unavailable",
   TOOL_ARGUMENTS_INVALID: "Tool input not valid",
   PII_REDACTED: "Personal data hidden",
+  SECRET_REDACTED: "Secret hidden",
   PERSONAL_USE_DETECTED: "Personal use",
   PURPOSE_PERSONAL_USE: "Personal use",
   NOT_WORK_RELATED_BLOCKED: "Not work related",

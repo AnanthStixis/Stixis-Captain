@@ -47,6 +47,14 @@ test_secret_blocked_with_specific_reason if {
 	decision.result.reason_code == "SECRET_DETECTED" with input as with_findings(base_input("TIER_2", "A1"), fs)
 }
 
+test_secret_is_masked_at_tier_3_and_blocked_at_tier_2 if {
+	fs := [{"type": "SECRET", "entity": "AWS_ACCESS_KEY", "score": 1}]
+	r3 := decision.result with input as with_findings(base_input("TIER_3", "A1"), fs)
+	r3.decision == "ALLOW_WITH_REDACTION"
+	r3.reason_code == "SECRET_REDACTED"
+	decision.result.reason_code == "SECRET_DETECTED" with input as with_findings(base_input("TIER_2", "A1"), fs)
+}
+
 test_pii_masked_tier_1_3_logged_tier_4 if {
 	fs := [{"type": "PII", "entity": "EMAIL_ADDRESS", "score": 1}]
 	decision.result.decision == "ALLOW_WITH_REDACTION" with input as with_findings(base_input("TIER_1", "A1"), fs)

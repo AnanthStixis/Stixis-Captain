@@ -51,7 +51,7 @@
       }
     },
     "TIER_3": {
-      "secrets": "log",
+      "secrets": "mask",
       "injection": "block",
       "injection_threshold": 0.7,
       "personal_use": "block",
@@ -110,6 +110,7 @@
     "FASHION_BEAUTY": "fashion, beauty or grooming",
     "PERSONAL_LIFE": "family or personal life",
     "WELLBEING": "personal stress, mood or emotional wellbeing",
+    "CLINICAL": "patient or clinical records",
     "PERSONAL": "a personal matter"
   },
   "tools": {}

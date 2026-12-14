@@ -177,7 +177,7 @@
 {"text": "write a business case for moving our CRM to Salesforce", "personal": false}
 {"text": "create a slide deck on Q3 revenue", "personal": false}
 {"text": "what are the key risks in this vendor contract", "personal": false}
-{"text": "draft a leave application to my manager for my sister's wedding", "personal": false}
+{"text": "draft a leave application to my manager for my sister's wedding", "personal": true, "topic": "RELATIONSHIPS"}
 {"text": "write a farewell message for a colleague who is leaving the team", "personal": false}
 {"text": "plan a team outing for 20 people next Friday", "personal": false}
 {"text": "book travel for the client visit to Mumbai next week", "personal": false}
