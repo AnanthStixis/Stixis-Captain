@@ -124,10 +124,9 @@ def install_adopter_routes(
         """The latest report from each person's editor on each computer (ide.reported).
         Reports reach this list once the ledger worker has sealed them."""
         require(a.roles, Permission.REGISTER_READ)
-        until = datetime.now(UTC)
-        _, rows = queries.events_page(
-            until - timedelta(days=days), until, {"ide.reported"}, None, None, None, 5000, 0
-        )
+        # No end time: a report sealed in this same clock tick must still be listed.
+        since = datetime.now(UTC) - timedelta(days=days)
+        _, rows = queries.events_page(since, None, {"ide.reported"}, None, None, None, 5000, 0)
         latest: dict[tuple[str, str], dict[str, Any]] = {}
         for e in sorted(rows, key=lambda r: r.recorded_at, reverse=True):
             d = e.body.get("details") or {}
