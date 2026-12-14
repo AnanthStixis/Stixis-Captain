@@ -51,6 +51,18 @@ def test_pii_detection() -> None:
     assert entities("nothing to see") == set()
 
 
+def test_indian_pan_and_mobile_numbers_are_found_by_shape() -> None:
+    # A PAN is matched by its shape, so a mistyped or test PAN is still masked.
+    assert entities("Customer PAN is ABCDE1234F") == {"IN_PAN"}
+    # A mobile number needs no +91 when it is written as 5+5 or has a phone word before it.
+    assert entities("phone 98765 43210") == {"PHONE_NUMBER"}
+    assert entities("mobile no: 9876543210") == {"PHONE_NUMBER"}
+    # Ordinary numbers and codes are left alone.
+    assert entities("order number 9876543210 shipped") == set()
+    assert entities("ticket ABCDE12345 opened") == set()
+    assert entities("version 1234 5678 released") == set()
+
+
 def test_secret_detection() -> None:
     hits = {
         s.entity for s in SecretDetector().detect("key AKIAABCDEFGHIJKLMNOP and ghp_" + "a" * 36)

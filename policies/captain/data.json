@@ -20,7 +20,7 @@
       "max_output_tokens": 4096,
       "streaming": "buffer",
       "purpose": {
-        "mode": "log",
+        "mode": "enforce",
         "applies_to": {"API": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "SDK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "MCP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "IDE": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "BROWSER": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "HOOK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "DESKTOP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"]},
         "allow_min": 0.7,
         "block_min": 0.8,
@@ -43,7 +43,7 @@
       "max_output_tokens": 4096,
       "streaming": "chunk",
       "purpose": {
-        "mode": "log",
+        "mode": "enforce",
         "applies_to": {"API": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "SDK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "MCP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "IDE": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "BROWSER": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "HOOK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "DESKTOP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"]},
         "allow_min": 0.7,
         "block_min": 0.8,
@@ -66,7 +66,7 @@
       "max_output_tokens": 8192,
       "streaming": "passthrough_async_check",
       "purpose": {
-        "mode": "log",
+        "mode": "enforce",
         "applies_to": {"API": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "SDK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "MCP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "IDE": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "BROWSER": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "HOOK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "DESKTOP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"]},
         "allow_min": 0.7,
         "block_min": 0.8,
@@ -86,7 +86,7 @@
       "max_output_tokens": 16384,
       "streaming": "passthrough",
       "purpose": {
-        "mode": "log",
+        "mode": "enforce",
         "applies_to": {"API": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "SDK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "MCP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "IDE": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "BROWSER": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "HOOK": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"], "DESKTOP": ["USER", "APPLICATION", "SERVICE_ACCOUNT", "AGENT"]},
         "allow_min": 0.7,
         "block_min": 0.8,
@@ -109,6 +109,7 @@
     "ASTROLOGY": "horoscopes or astrology",
     "FASHION_BEAUTY": "fashion, beauty or grooming",
     "PERSONAL_LIFE": "family or personal life",
+    "WELLBEING": "personal stress, mood or emotional wellbeing",
     "PERSONAL": "a personal matter"
   },
   "tools": {}

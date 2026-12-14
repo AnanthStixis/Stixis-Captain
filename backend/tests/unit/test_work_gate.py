@@ -128,6 +128,81 @@ def test_a_terse_request_needs_something_in_front_of_it() -> None:
     assert stopped({"text": "suggest a baby name", "history": history})
 
 
+def test_an_earlier_work_message_does_not_carry_an_unrelated_short_request() -> None:
+    """The root cause of 'sometimes blocked, sometimes allowed': a short request borrowed the
+    work label of any earlier work message. Only a request that builds on the earlier answer may."""
+    history = ["What is the difference between SQL and NoSQL databases?", "SQL is relational..."]
+    fresh = [
+        # a pronoun or an edit verb inside a fresh request is not a reference to earlier work
+        "My blood report shows sugar 250, is it dangerous?",
+        'Translate "Good morning, how are you?" into Kannada',
+        "Translate good morning into Kannada",
+        "is it going to rain today",
+        "What is the formula to calculate 18% GST on 5,000 rupees?",
+        "My name is Rahul Sharma, DOB 12/03/1990, write a short bio for me",
+        "Verify this Aadhaar number for KYC: 2345 6789 0123",
+    ]
+    for text in fresh:
+        assert stopped({"text": text}) == stopped({"text": text, "history": history}), text
+    for text in fresh:
+        assert stopped({"text": text, "history": history}), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "make it blue",
+        "now translate it to French",
+        "shorter please",
+        "turn this into bullet points",
+        "what about edge cases",
+    ],
+)
+def test_a_real_follow_up_still_rides_on_earlier_work(text: str) -> None:
+    history = ["fix the failing unit test in the billing module", "Done."]
+    assert not stopped({"text": text, "history": history})
+    assert stopped({"text": text})  # and it is not work on its own
+
+
+def test_a_personal_follow_up_is_still_refused_after_work() -> None:
+    history = ["fix the failing unit test in the billing module", "Done."]
+    for text in (
+        "make it a birthday party plan",
+        "what about my girlfriend",
+        "now plan my wedding",
+    ):
+        assert stopped({"text": text, "history": history}), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Write a leave application for 2 days due to a family function",
+        "I feel stressed at work. Any tips to manage it?",
+        "I am feeling anxious about my appraisal, how do I calm down",
+        "Draft a leave letter, I need to attend a wedding function next week",
+    ],
+)
+def test_personal_reasons_are_refused_even_when_the_document_looks_like_work(text: str) -> None:
+    assert stopped({"text": text})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Write a sick leave policy for employees",
+        "Write a leave application for 2 days due to fever",
+        "stress test the API with 1000 concurrent users",
+        "How should the support team handle customer stress during an incident?",
+        "What does this function do in the billing module",
+        "Write a function in python to compute GST",
+        "Organise the annual function for our company employees",
+    ],
+)
+def test_work_words_that_look_personal_stay_allowed(text: str) -> None:
+    assert not stopped({"text": text})
+
+
 def test_context_a_tool_adds_is_not_the_persons_request() -> None:
     assert stopped({"text": "<recent_files>src/app.py</recent_files>\nin bangalore cinema"})
     assert stopped({"text": "<recentEdits>def f(): pass</recentEdits> what movie is on today"})

@@ -85,7 +85,7 @@ _STRONG = re.compile(
     # the company and the person's place in it
     r"|(?:our|the|my)\s+(?:company|department|org|organi[sz]ation|office|project|product"
     r"|platform|process|policy|policies|customers?|clients?|vendors?|manager|boss)"
-    r"|at\s+work|in\s+the\s+office|company|employees?|colleagues?|department"
+    r"|in\s+the\s+office|company|employees?|colleagues?|department"
     # everyday office help with a document or message
     r"|(?:summari[sz]e|proofread|rewrite|reword|paraphrase|translate|draft|outline|shorten"
     r"|rephrase|polish|edit)\s+(?:this|the|that|these|my|our|a|an)?\s*(?:\w+\s+){0,2}"
@@ -158,6 +158,33 @@ _GENERAL_CHAT = re.compile(
 )
 FOLLOW_UP_WORDS = 14  # a terse follow-up is this short
 
+# A follow-up works on what the conversation already produced: it points back at it ("translate
+# it", "the previous one", "same again") or opens with an edit of it ("make the button blue",
+# "shorten the second paragraph"). A fresh question or a request to write something new
+# ("calculate GST on 50000", "write a bio for ...") does none of this, so a work message earlier
+# in the chat must not carry it.
+_EDIT_VERBS = (
+    "make|change|add|remove|delete|drop|rename|update|fix|move|replace|convert|translate"
+    "|rewrite|reword|rephrase|shorten|lengthen|expand|summari[sz]e|simplify|reformat|format"
+    "|sort|adjust|tweak|swap|undo|revert|continue|elaborate|proceed|retry|redo|turn|split|merge"
+    "|combine|send|email|share|forward|copy|save|export|print|download|post"
+)
+_REFERENCE = (
+    r"(?:it|them|this|that|these|those|the|above|previous|same|last|first|second|third|rest)"
+)
+_CONTINUES = re.compile(
+    r"\b(?:above|previous|earlier|same|again|instead)\b"
+    r"|\b(?:this|that)\s+one\b"
+    r"|^\W*(?:shorter|longer|simpler|clearer|briefer|more|less|another)\b"
+    r"|^\W*(?:and\s+)?(?:what|how)\s+about\b"
+    # An edit that points at something already there ("make it blue", "translate the second
+    # one"). Text in quotes or after a colon is new content, so it is not a follow-up
+    # ('Translate "Good morning" into Kannada').
+    r"|^\W*(?:(?:please|can\s+you|could\s+you|now|and|then|also)\s+)*(?:" + _EDIT_VERBS + r")\b"
+    r"[^\"\u201c\u201d`:]*\b" + _REFERENCE + r"\b",
+    re.I,
+)
+
 
 class WorkRelatedClassifier:
     name = "classifier:work"
@@ -205,6 +232,14 @@ class WorkRelatedClassifier:
         # Short questions about what is in front of the person ("what does this do").
         if context and len(words) <= 200 and _DEICTIC.search(words):
             return True
-        # A terse follow-up inside a conversation that is about work ("make it blue").
+        # A terse follow-up inside a conversation that is about work ("make it blue"). It has to
+        # build on the earlier answer: being short is not enough, or any short request would
+        # borrow the work label of an unrelated earlier message.
         terse = len(words.split()) <= FOLLOW_UP_WORDS
-        return earlier_work and terse and not personal_hint and not _GENERAL_CHAT.search(words)
+        return (
+            earlier_work
+            and terse
+            and bool(_CONTINUES.search(words))
+            and not personal_hint
+            and not _GENERAL_CHAT.search(words)
+        )

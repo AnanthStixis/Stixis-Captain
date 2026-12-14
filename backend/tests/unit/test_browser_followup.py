@@ -166,6 +166,22 @@ def test_earlier_work_never_lets_a_personal_prompt_through(b: Browser) -> None:
         assert a["history_used"] == 1
 
 
+def test_earlier_work_does_not_unlock_an_unrelated_non_work_prompt(b: Browser) -> None:
+    ctx = [b.released(b.check(WORK))]
+    for fresh in (
+        "My blood report shows sugar 250, is it dangerous?",
+        'Translate "Good morning, how are you?" into Kannada',
+        "What is the formula to calculate 18% GST on 5,000 rupees?",
+        "My name is Rahul Sharma, DOB 12/03/1990, write a short bio for me",
+        "Verify this Aadhaar number for KYC: 2345 6789 0123",
+    ):
+        alone = b.check(fresh)
+        after_work = b.check(fresh, history=ctx)
+        assert alone["allowed"] is False, fresh
+        assert after_work["allowed"] is False, fresh  # same answer with or without history
+        assert after_work["masked_text"] in (None, ""), fresh  # blocked, never masked-and-sent
+
+
 def test_the_latest_prompt_is_always_inspected_even_with_valid_history(b: Browser) -> None:
     ctx = [b.released(b.check(WORK))]
     # (secrets stay log-only on Tier 3 by policy; plain injection is blocked there)
