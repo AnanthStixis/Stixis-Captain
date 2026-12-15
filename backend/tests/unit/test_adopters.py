@@ -261,3 +261,4 @@ def test_every_guide_has_a_video_and_it_is_served() -> None:
     videos = REPO_ROOT / "docs" / "guides" / "videos"
     for item in CATALOG:
         assert (videos / f"{item.guide}.mp4").is_file(), f"{item.guide}: run tools/guide-videos"
+        assert (videos / f"{item.guide}.jpg").is_file(), f"{item.guide}: run posters.py"

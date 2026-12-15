@@ -168,6 +168,17 @@ def install_adopter_routes(
         except KeyError as e:
             raise HTTPException(404, {"error": "NOT_FOUND"}) from e
 
+    @app.get("/admin/v1/guides/{name}/poster")
+    def guide_poster(a: Actor, name: str) -> Response:
+        """The thumbnail shown before a guide's video is played."""
+        require(a.roles, Permission.REGISTER_READ)
+        path = guides / "videos" / f"{name}.jpg"
+        if not re.fullmatch(r"[a-z0-9-]{1,40}", name) or not path.is_file():
+            raise HTTPException(404, {"error": "NOT_FOUND"})
+        return FileResponse(
+            path, media_type="image/jpeg", headers={"X-Content-Type-Options": "nosniff"}
+        )
+
     @app.get("/admin/v1/guides/{name}/video")
     def guide_video(a: Actor, name: str) -> Response:
         """The short narrated video for a guide, if one was built (tools/guide-videos)."""

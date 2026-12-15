@@ -292,7 +292,10 @@ function GuideVideo({ guide }: { guide: string }) {
   const inEditor = guide === "vscode";
   const q = useQuery({ queryKey: ["guide-video", guide], queryFn: () => getBlobUrl(`/guides/${guide}/video`), retry: false, staleTime: Infinity });
   useEffect(() => () => void (q.data && URL.revokeObjectURL(q.data)), [q.data]);
-  if (q.isLoading) return <Loader size="sm" />;
+  // The thumbnail is optional: without it the video simply shows its first frame.
+  const poster = useQuery({ queryKey: ["guide-poster", guide], queryFn: () => getBlobUrl(`/guides/${guide}/poster`), retry: false, staleTime: Infinity });
+  useEffect(() => () => void (poster.data && URL.revokeObjectURL(poster.data)), [poster.data]);
+  if (q.isLoading || poster.isLoading) return <Loader size="sm" />;
   if (!q.data) return null;
   return (
     <Paper withBorder p="md">
@@ -300,7 +303,7 @@ function GuideVideo({ guide }: { guide: string }) {
         Watch the steps (about 2 minutes)
       </Text>
       {/* eslint-disable-next-line jsx-a11y/media-has-caption -- the steps are written out below */}
-      <video src={q.data} controls preload="metadata" style={{ width: "100%", maxWidth: 720, borderRadius: 8, background: "#141b34" }} aria-label="Install video" />
+      <video src={q.data} poster={poster.data} controls preload="metadata" style={{ width: "100%", maxWidth: 720, borderRadius: 8, background: "#141b34" }} aria-label="Install video" />
       <Text fz={12} c="dimmed" mt={6}>
         {inEditor
           ? "A recording of these steps in the Captain console and in VS Code, with a voice-over."
