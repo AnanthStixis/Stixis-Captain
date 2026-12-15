@@ -337,7 +337,8 @@ def create_gateway_app(
             contents=tuple(
                 ContentRef(
                     text=t,
-                    trusted=tr,
+                    # Indexed documents are untrusted: they can carry an injection later.
+                    trusted=tr and not documents,
                     # Text being indexed is not a request someone typed (personal use).
                     role="system" if documents else _ROLES.get(str(messages[i].get("role"))),
                 )

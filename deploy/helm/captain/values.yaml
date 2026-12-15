@@ -8,6 +8,8 @@ image:
 # injector, or `kubectl create secret generic`) with these keys:
 #   CAPTAIN_DATABASE_URL, CAPTAIN_KEY_PEPPER, CAPTAIN_LEDGER_KEY, and the provider keys the
 #   gateway needs (for example OPENAI_API_KEY), plus the SSO client secret for the Admin API.
+#   Optional: CAPTAIN_METRICS_TOKEN (16+ characters, turns on GET /metrics) and
+#   CAPTAIN_TEAMS_WEBHOOK_URL (turns on Teams alerts). Both are secrets: keep them here.
 existingSecret: captain-secrets
 
 env:
@@ -18,6 +20,26 @@ env:
   CAPTAIN_PUBLIC_MCP_URL: https://captain.example.com/mcp # CHANGE
   CAPTAIN_PUBLIC_CORE_URL: https://captain-core.example.com # CHANGE
   CAPTAIN_PUBLIC_CONSOLE_URL: https://captain-admin.example.com # CHANGE
+  # One trace span per request to an OpenTelemetry collector (address without /v1/traces).
+  # Also open the way to it: monitoring.otlpEgress below.
+  # CAPTAIN_OTLP_URL: http://otel-collector.monitoring:4318
+  # Lowest severity sent to Teams (default WARNING).
+  # CAPTAIN_TEAMS_MIN_SEVERITY: WARNING
+
+# Network openings for monitoring and alerts. All closed until you list something.
+monitoring:
+  # Who may scrape /metrics, for example your Prometheus namespace. This opens the whole
+  # service port to them, not only the /metrics path (NetworkPolicy cannot filter paths).
+  metricsFrom: []
+  #  - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }
+  # Where the OpenTelemetry collector is.
+  otlpEgress: []
+  #  - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }
+  otlpPort: 4318
+  # Teams alerts: the worker and every service that raises alerts must reach the webhook over
+  # HTTPS. Only the gateway can do that by default. Prefer your egress proxy's CIDR.
+  alertsEgress: []
+  #  - ipBlock: { cidr: 10.2.0.10/32 }
 
 replicas:
   gateway: 2
@@ -81,6 +103,9 @@ networkPolicy:
   gatewayIngressFrom:
     - ipBlock: { cidr: 10.0.0.0/8 } # CHANGE
   adminIngressFrom:
+    - ipBlock: { cidr: 10.0.0.0/8 } # CHANGE
+  # Who may call the Core API (editor extensions, hooks and adapters that report to it).
+  coreIngressFrom:
     - ipBlock: { cidr: 10.0.0.0/8 } # CHANGE
   # The ONLY places the gateway may send traffic outside the cluster: model providers.
   # Pods outside Captain get no route to providers, which is what makes "no developer-held

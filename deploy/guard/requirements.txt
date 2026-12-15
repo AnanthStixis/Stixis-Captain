@@ -1,0 +1,5 @@
+# torch is installed separately in the Dockerfile (CPU build).
+transformers==5.27.1
+sentencepiece==0.2.3
+fastapi==0.168.1
+uvicorn==0.57.0

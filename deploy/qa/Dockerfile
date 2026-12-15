@@ -28,7 +28,13 @@ FROM python:3.12-slim AS build
 WORKDIR /src
 COPY backend/pyproject.toml ./
 COPY backend/captain ./captain
-RUN pip install --no-cache-dir --prefix=/install .
+# --build-arg PRESIDIO=1 adds names-and-places detection (also set CAPTAIN_PRESIDIO=1 in qa.env).
+ARG PRESIDIO=""
+RUN if [ -n "$PRESIDIO" ]; then \
+      pip install --no-cache-dir --prefix=/install ".[presidio]" \
+      && pip install --no-cache-dir --prefix=/install --no-deps \
+         https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl; \
+    else pip install --no-cache-dir --prefix=/install .; fi
 
 # ---- runtime ------------------------------------------------------------------------------
 FROM python:3.12-slim

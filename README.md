@@ -2,7 +2,7 @@
 
 Enterprise AI governance: **AI Usage Sources → Captain Integration Layer → Captain Core → AI Providers & Enterprise Systems → Central Control Dashboard.**
 
-Status: Phase 1 in progress. Captain Core is implemented and tested: all eight modules, the `CaptainCore` engine, PostgreSQL persistence (including budget counters and the event bus), workload OIDC sign-in, KMS-ready ledger signers, and signed OPA policy bundles. End-to-end tests run the Core against a real OPA server and local PostgreSQL with no test doubles. OPA binary for local runs: `tools/opa/opa.exe` (v1.0.0, gitignored; or set `CAPTAIN_OPA_BIN`). Run policy tests with `tools\opa\opa.exe test policies`. Presidio NER detection is wired but optional (`pip install -e ".[presidio]"` + a spaCy model).
+Status: Phase 1 in progress. Captain Core is implemented and tested: all eight modules, the `CaptainCore` engine, PostgreSQL persistence (including budget counters and the event bus), workload OIDC sign-in, KMS-ready ledger signers, and signed OPA policy bundles. End-to-end tests run the Core against a real OPA server and local PostgreSQL with no test doubles. OPA binary for local runs: `tools/opa/opa.exe` (v1.0.0, gitignored; or set `CAPTAIN_OPA_BIN`). Run policy tests with `tools\opa\opa.exe test policies`. Presidio NER detection is wired but optional (`pip install -e ".[presidio]"` + a spaCy model). Set `CAPTAIN_PRESIDIO=1` to use it: on the golden set it raises personal-data detection from 58% to 83% (small set, English only). Injection patterns alone catch 14%; the guard model in `deploy/guard` (set `CAPTAIN_GUARD_URLS` and `CAPTAIN_GUARD_TIMEOUT_MS`) catches 79% on the same small set, with false alarms and slow long texts: see `deploy/qa/README.md`.
 
 ### PostgreSQL integration tests
 Put `CAPTAIN_TEST_DATABASE_URL=postgresql+psycopg://captain_test:<password>@localhost:5432/captain_test` in `backend/.env` (gitignored; see `backend/.env.example`). The suite drops and recreates the schema on each run, so use a dedicated test database.
@@ -388,5 +388,7 @@ Stixis runs one control plane; each company keeps its own isolated Captain. Deci
 - **Teams:** set `CAPTAIN_TEAMS_WEBHOOK_URL` (a Teams "Workflows" webhook) and optionally `CAPTAIN_TEAMS_MIN_SEVERITY` (default `WARNING`). Set it for the worker and every service that raises alerts.
 - **Output schema:** a `/v1/chat/completions` request with `response_format.type = "json_schema"` has the answer checked; a mismatch is withheld with `OUTPUT_BLOCKED` (the call is still charged). A stream reports the mismatch at its end. References outside the schema are refused; `pattern` is not applied.
 - **Vendor risk:** `GET /admin/v1/vendor-risk?days=90` (and `/vendor-risk.csv`) lists governed calls, tokens, cost, blocked answers and latency by vendor and model.
+
+- **Helm:** put `CAPTAIN_METRICS_TOKEN` and `CAPTAIN_TEAMS_WEBHOOK_URL` in the Kubernetes Secret, set `CAPTAIN_OTLP_URL` under `env`, and open the network under `monitoring` (who may scrape, where the collector is, where Teams alerts go); all closed by default.
 
 None of Teams, Prometheus or OpenTelemetry has been tried against a real service.

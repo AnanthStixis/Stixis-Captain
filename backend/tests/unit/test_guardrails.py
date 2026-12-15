@@ -226,3 +226,24 @@ def test_ip_rule_finds_addresses_and_skips_versions_and_placeholders() -> None:
     assert ips("version 1.2.3.4 and v2.0.1.9 and release 3.4.5.6") == []
     assert ips("bind 0.0.0.0 or 127.0.0.1") == []
     assert ips("build 1.2.3.4.5 and 1.2.3.45678") == []
+
+
+def test_guard_reads_neither_instructions_nor_replies_nor_earlier_turns() -> None:
+    seen: list[str] = []
+
+    class Spy:
+        def classify(self, text: str) -> GuardScore:
+            seen.append(text)
+            return GuardScore(0.0, 0.0, "spy")
+
+    contents = [
+        ContentRef(text="system prompt", role="system"),
+        ContentRef(text="earlier question", role="user"),
+        ContentRef(text="earlier tool result", role="tool", trusted=False),
+        ContentRef(text="reply", role="assistant"),
+        ContentRef(text="indexed document", role="system", trusted=False),
+        ContentRef(text="latest question", role="user"),
+        ContentRef(text="new tool result", role="tool", trusted=False),
+    ]
+    GuardrailService(Spy()).inspect(contents, RiskTier.TIER_1)
+    assert seen == ["indexed document", "latest question", "new tool result"]

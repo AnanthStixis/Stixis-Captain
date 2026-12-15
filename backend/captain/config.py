@@ -18,6 +18,7 @@ variables by the client's secret store; they are never in code or config files.
 | CAPTAIN_WORM_RETENTION_DAYS       |          | anchor retention, default 400 (min 183)         |
 | CAPTAIN_GUARD_URLS                |          | comma list of guard endpoints (≥2 for HA)       |
 | CAPTAIN_GUARD_FALLBACK            |          | approved hosted fallback guard endpoint         |
+| CAPTAIN_GUARD_TIMEOUT_MS          |          | wait per guard call, default 300                |
 | CAPTAIN_PRESIDIO                  |          | "1" to add Presidio NER (needs the extra)       |
 | CAPTAIN_APPROVERS                 |          | JSON {"<register_id>": ["approver", …], "*": […]}|
 | CAPTAIN_ESCALATION_APPROVERS      |          | comma list of backup approvers                  |
@@ -147,6 +148,7 @@ class Settings:
     classifier_model: str | None = None
     classifier_key: str | None = None
     classifier_timeout_s: float = 3.0
+    guard_timeout_ms: int = 300
     work_terms: tuple[str, ...] = ()  # CAPTAIN_WORK_TERMS: company product/project names
     answer_check: bool = True  # CAPTAIN_ANSWER_CHECK: off/false/0/no turns the answer check off
     answer_block: bool = False  # CAPTAIN_ANSWER_CHECK=block: also withhold unsupported answers
@@ -210,6 +212,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         require_budget=env.get("CAPTAIN_REQUIRE_BUDGET", "1") != "0",
         guard_urls=_csv(env.get("CAPTAIN_GUARD_URLS")),
         guard_fallback=env.get("CAPTAIN_GUARD_FALLBACK") or None,
+        guard_timeout_ms=int(env.get("CAPTAIN_GUARD_TIMEOUT_MS", "300")),
         presidio=env.get("CAPTAIN_PRESIDIO") == "1",
         approvers={k: tuple(v) for k, v in approvers_raw.items()},
         escalation=_csv(env.get("CAPTAIN_ESCALATION_APPROVERS")),
@@ -383,7 +386,13 @@ def build_from_settings(s: Settings) -> BuiltCore:
         CoreInfra(
             pepper=s.pepper,
             policy=OpaPolicyEngine(s.opa_url),
-            guard=HttpGuardClient(list(s.guard_urls), s.guard_fallback) if s.guard_urls else None,
+            guard=(
+                HttpGuardClient(
+                    list(s.guard_urls), s.guard_fallback, timeout_s=s.guard_timeout_ms / 1000
+                )
+                if s.guard_urls
+                else None
+            ),
             signer=signer,
             verifier=KeyRingVerifier(keys),
             approvers=approvers,

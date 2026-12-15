@@ -52,6 +52,18 @@ spec:
     - to: [{ ipBlock: { cidr: {{ .Values.networkPolicy.databaseCidr }} } }]
       ports: [{ port: 5432 }]
 ---
+# Core API: callers in. Its way out is in captain-internal above.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: captain-core
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: captain, app.kubernetes.io/component: core } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: {{ toYaml .Values.networkPolicy.coreIngressFrom | nindent 8 }}
+      ports: [{ port: {{ .Values.ports.core }} }]
+---
 # MCP proxy: agents in, registered MCP servers + Core/OPA/database out.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -102,5 +114,50 @@ spec:
       ports: [{ port: 443 }]
     - to: [{ ipBlock: { cidr: 169.254.170.23/32 } }]
       ports: [{ port: 80, protocol: TCP }]
+{{- end }}
+{{- with .Values.monitoring.metricsFrom }}
+---
+# Prometheus in: the services that serve /metrics (the worker has no HTTP port).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: captain-metrics
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/name, operator: In, values: [captain] }
+      - { key: app.kubernetes.io/component, operator: In, values: [gateway, core, admin, mcp] }
+  policyTypes: [Ingress]
+  ingress:
+    - from: {{ toYaml . | nindent 8 }}
+      ports: [{ port: {{ $.Values.ports.gateway }} }, { port: {{ $.Values.ports.core }} }, { port: {{ $.Values.ports.admin }} }, { port: {{ $.Values.ports.mcp }} }]
+{{- end }}
+{{- with .Values.monitoring.otlpEgress }}
+---
+# Traces out, to the OpenTelemetry collector only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: captain-traces
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: captain } }
+  policyTypes: [Egress]
+  egress:
+    - to: {{ toYaml . | nindent 8 }}
+      ports: [{ port: {{ $.Values.monitoring.otlpPort }} }]
+{{- end }}
+{{- with .Values.monitoring.alertsEgress }}
+---
+# Teams alerts out (HTTPS).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: captain-alerts
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: captain } }
+  policyTypes: [Egress]
+  egress:
+    - to: {{ toYaml . | nindent 8 }}
+      ports: [{ port: 443 }]
 {{- end }}
 {{- end }}

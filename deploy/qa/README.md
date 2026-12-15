@@ -94,6 +94,33 @@ spending limit → Captain key (every step opens right there), and SSO if wanted
 VS Code: Settings → `captain.gatewayUrl` = `https://abc.stixis.com`; Copilot custom model URL
 `https://abc.stixis.com/v1/chat/completions` with the Captain key and the model name.
 
+## Optional: Presidio and the guard model
+Without a guard model, Tier 1 and 2 calls are refused (`CONTROL_UNAVAILABLE`).
+
+1. Build the image with Presidio (from the repository root):
+   `docker build --build-arg PRESIDIO=1 -f deploy/qa/Dockerfile -t stixis/captain:qa .`
+2. Add to `deploy/qa/qa.env`:
+   ```
+   CAPTAIN_PRESIDIO=1
+   CAPTAIN_GUARD_URLS=http://guard:8090
+   CAPTAIN_GUARD_TIMEOUT_MS=3000
+   ```
+3. In `deploy/qa`: `docker compose --env-file qa.env --profile guard up -d --build`
+   (add `--profile localdb` too if you use the built-in PostgreSQL). Use `--profile guard`
+   on later `up` and `down` commands.
+
+Building needs internet access (PyPI, download.pytorch.org, huggingface.co, github.com) and
+several GB of disk. **Not built or run on a QA server yet.**
+
+What to expect from the guard model, measured on a developer laptop (CPU):
+- It catches 79% of the attacks in the golden set (patterns alone: 14%), and flagged 2 of
+  its 8 honest rows.
+- It also flagged 16 of 60 ordinary paragraphs from this project's documentation, so tools
+  that send documents will see false refusals on Tier 1-3. Start QA with chat-style use.
+- A short message takes about 0.15 s, one page about 1 s, ten pages longer than 3 s: a
+  call whose text cannot be scored in time is refused on Tier 1 and 2.
+- It judges injection only, not unsafe content.
+
 ## Day-to-day (in `deploy/qa`)
 | Task | Command |
 |---|---|

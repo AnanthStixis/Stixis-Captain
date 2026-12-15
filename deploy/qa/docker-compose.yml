@@ -77,6 +77,12 @@ services:
     <<: *captain
     command: ["worker"]   # one worker process runs every company's worker: keep exactly one
 
+  guard:   # only with --profile guard: the prompt-injection model (deploy/guard)
+    build: ../guard
+    image: stixis/captain-guard:qa
+    profiles: ["guard"]
+    restart: unless-stopped
+
   edge:   # the only published service: routes by address and path
     image: caddy:2.8.4
     restart: unless-stopped
