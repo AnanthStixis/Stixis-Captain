@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
 from captain.core.alerts import Alert, Severity
@@ -185,23 +185,22 @@ class AdminService:
         require(actor.roles, Permission.REGISTER_WRITE)
         old = self._register.get(entry.id)
         downgrade = old is not None and is_control_downgrade(old, entry)
-        self._ledger.enqueue(
-            admin_event(
-                EventType.REGISTER_CHANGED,
-                actor.id,
-                {
-                    "tier": entry.risk_tier.value,
-                    "autonomy": entry.autonomy.value,
-                    "previous_tier": old.risk_tier.value if old else None,
-                    "previous_autonomy": old.autonomy.value if old else None,
-                    "high_risk": entry.eu_ai_act_high_risk,
-                    "downgrade": downgrade,
-                    "approval_ref": approval_ref,
-                    "active": entry.active,
-                },
-                entry.id,
+        details: dict[str, Any] = {
+            "tier": entry.risk_tier.value,
+            "autonomy": entry.autonomy.value,
+            "previous_tier": old.risk_tier.value if old else None,
+            "previous_autonomy": old.autonomy.value if old else None,
+            "high_risk": entry.eu_ai_act_high_risk,
+            "downgrade": downgrade,
+            "approval_ref": approval_ref,
+            "active": entry.active,
+        }
+        if (old.attributes if old else {}) != entry.attributes:
+            # Attributes decide which attribute rules apply (ADR-011): keep every change.
+            details["attributes"] = (
+                "; ".join(f"{k}={v}" for k, v in entry.attributes.items()) or "(none)"
             )
-        )
+        self._ledger.enqueue(admin_event(EventType.REGISTER_CHANGED, actor.id, details, entry.id))
         return self._register.upsert(entry, approval_ref)
 
     # ---------------------------------------------------------------- budget

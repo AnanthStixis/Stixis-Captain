@@ -18,7 +18,9 @@ from enum import StrEnum
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
+
+from captain.core.attributes import RESERVED_SYSTEM_KEYS, clean_attributes
 
 MicroUnits = Annotated[int, Field(ge=0, description="Money in micro-units (1 USD = 1_000_000)")]
 
@@ -173,6 +175,7 @@ class ReasonCode(StrEnum):
     CONTEXT_UNRESOLVED = "CONTEXT_UNRESOLVED"
     MODEL_NOT_ALLOWED = "MODEL_NOT_ALLOWED"
     TOOL_NOT_ALLOWED = "TOOL_NOT_ALLOWED"
+    ATTRIBUTE_RULE_BLOCKED = "ATTRIBUTE_RULE_BLOCKED"  # an attribute rule (ADR-011)
     TOOL_ARGUMENTS_INVALID = "TOOL_ARGUMENTS_INVALID"
     BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
     BUDGET_NOT_CONFIGURED = "BUDGET_NOT_CONFIGURED"
@@ -243,12 +246,14 @@ class EventType(StrEnum):
     EVALUATION_FAILED = "evaluation.failed"
     ANSWER_FLAGGED = "answer.flagged"
     SUBJECT_ERASED = "subject.erased"
+    INPUT_VIEWED = "input.viewed"  # someone read a request's text (ADR-016)
     AIKEY_CHANGED = "aikey.changed"
     COMPANY_CHANGED = "company.changed"
     USER_CHANGED = "user.changed"
     ORG_CHANGED = "org.changed"
     INVITE_CREATED = "invite.created"
     INVITE_REDEEMED = "invite.redeemed"
+    IDE_REPORTED = "ide.reported"  # an editor extension's daily version and setup report
 
 
 # ----------------------------------------------------------------- identity/context
@@ -278,6 +283,8 @@ class Principal(_Frozen):
     org_id: str
     team_id: str | None = None
     roles: frozenset[str] = frozenset()
+    # Facts such as department or location, for attribute rules (ADR-011).
+    attributes: dict[str, str] = Field(default_factory=dict)
 
 
 class RegisterEntry(_Frozen):
@@ -295,6 +302,13 @@ class RegisterEntry(_Frozen):
     active: bool = True
     eu_ai_act_high_risk: bool = False
     version: int = Field(default=1, ge=1)
+    # Facts such as data classification or residency, for attribute rules (ADR-011).
+    attributes: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("attributes")
+    @classmethod
+    def _clean_attributes(cls, v: dict[str, str]) -> dict[str, str]:
+        return clean_attributes(v, RESERVED_SYSTEM_KEYS)
 
     @model_validator(mode="after")
     def _high_risk_floor(self) -> RegisterEntry:
@@ -679,6 +693,15 @@ class ScopeUsage(_Frozen):
     @property
     def remaining(self) -> int:
         return max(self.limit - self.spent - self.reserved, 0)
+
+
+class ActiveStop(_Frozen):
+    """An emergency stop (kill switch) that refuses some or all of a caller's AI calls."""
+
+    scope: str  # org | principal | key | application | project | register | channel | model
+    target: str
+    reason: str
+    since: datetime
 
 
 class PricedUsage(_Frozen):

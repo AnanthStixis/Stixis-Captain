@@ -401,7 +401,18 @@ export function BudgetModal({
           allowDeselect={false}
         />
         )}
-        {!initial && kind !== "org" && (
+        {!initial && kind === "model" && (
+          <Select
+            label="Which model"
+            placeholder="Choose a model"
+            data={options.model}
+            value={target || null}
+            onChange={(v) => setTarget(v ?? "")}
+            searchable
+            nothingFoundMessage="Add it on Models & tools first"
+          />
+        )}
+        {!initial && kind !== "org" && kind !== "model" && (
           <Autocomplete
             label="Which one"
             placeholder="Pick or type"

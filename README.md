@@ -2,7 +2,7 @@
 
 Enterprise AI governance: **AI Usage Sources → Captain Integration Layer → Captain Core → AI Providers & Enterprise Systems → Central Control Dashboard.**
 
-Status: Phase 1 in progress. Captain Core is implemented and tested: all eight modules, the `CaptainCore` engine, PostgreSQL persistence (including budget counters and the event bus), workload OIDC sign-in, KMS-ready ledger signers, and signed OPA policy bundles. End-to-end tests run the Core against a real OPA server and local PostgreSQL with no test doubles. OPA binary for local runs: `tools/opa/opa.exe` (v1.0.0, gitignored; or set `CAPTAIN_OPA_BIN`). Run policy tests with `tools\opa\opa.exe test policies`. Presidio NER detection is wired but optional (`pip install -e ".[presidio]"` + a spaCy model).
+Status: Phase 1 in progress. Captain Core is implemented and tested: all eight modules, the `CaptainCore` engine, PostgreSQL persistence (including budget counters and the event bus), workload OIDC sign-in, KMS-ready ledger signers, and signed OPA policy bundles. End-to-end tests run the Core against a real OPA server and local PostgreSQL with no test doubles. OPA binary for local runs: `tools/opa/opa.exe` (v1.0.0, gitignored; or set `CAPTAIN_OPA_BIN`). Run policy tests with `tools\opa\opa.exe test policies`. Presidio NER detection is wired but optional (`pip install -e ".[presidio]"` + a spaCy model). Set `CAPTAIN_PRESIDIO=1` to use it: on the golden set it raises personal-data detection from 58% to 83% (small set, English only). Injection patterns alone catch 14%; the guard model in `deploy/guard` (set `CAPTAIN_GUARD_URLS` and `CAPTAIN_GUARD_TIMEOUT_MS`) catches 79% on the same small set, with false alarms and slow long texts: see `deploy/qa/README.md`.
 
 ### PostgreSQL integration tests
 Put `CAPTAIN_TEST_DATABASE_URL=postgresql+psycopg://captain_test:<password>@localhost:5432/captain_test` in `backend/.env` (gitignored; see `backend/.env.example`). The suite drops and recreates the schema on each run, so use a dedicated test database.
@@ -69,6 +69,8 @@ Run locally (in addition to OPA and the worker), each in its own terminal from `
 ```powershell
 .venv\Scripts\python.exe -m uvicorn --factory captain.api.gateway_main:create_gateway_app_from_env --host 127.0.0.1 --port 8000
 ```
+**Images and speech** (ADR-012): `POST /v1/images/generations` and `POST /v1/audio/speech` are governed like chat. The prompt or the text to speak is inspected and masked before the provider sees it, and the budget is reserved and settled per image, per token or per 1M characters (prices set on **Models & tools**). Transcription, image edits and variations answer `501 NOT_SUPPORTED`, because Captain cannot inspect audio or image input first.
+
 `captain.devprovider` is a deterministic mock model (no real spend). For real providers, register a provider whose `base_url` points at a LiteLLM proxy (or OpenAI directly) with `credential_ref=env:<VAR>`.
 
 ## Central Control Dashboard (Phase 2)
@@ -119,11 +121,36 @@ Supported: text, system prompts, tools, tool calls and results, streaming, stop 
 Supported: text, instructions, function tools, function calls and their outputs, streaming. Stateless: Captain stores no responses, so `previous_response_id` is refused (send the full input) and `store` is ignored. Refused with 400 rather than dropped: images and files, reasoning items, built-in or custom (freeform) tools, structured output formats. Not yet tried with Codex itself, only the OpenAI SDK and unit tests; Codex versions that send custom tools such as a freeform patch tool will get a 400 until those are mapped. The wire format follows the OpenAI SDK's types, because the reference pages could not be fetched.
 
 ## VS Code companion (`ide/vscode`)
-A small extension that tells a developer whether their editor is connected to Captain and helps set up governed endpoints. The status bar shows the AI Register entry and tier the key belongs to (or "not signed in", "key rejected", "gateway unreachable"), and the tooltip says plainly that it covers calls made with that key, not other AI tools on the machine. Commands: **Captain: Set Key** (kept in the editor's secret storage, sent only as a bearer header, never to a non-https gateway except this machine), **Clear Key**, **Refresh Status**, **Show Status**, and **Open Continue Configuration** (opens the generated config for review; it never writes over your own Continue settings). Setting: `captain.gatewayUrl` (default `http://127.0.0.1:8000`).
+A small extension (0.2.0) that tells a developer whether their editor is connected to Captain, warns when Captain will refuse their AI calls, and helps set up governed endpoints and agent tools. Design and limits: `docs/adr/0010-editor-extension.md`.
+
+- **Status bar.** Shows the AI Register entry and tier of the key, or "not signed in", "key rejected", "access refused" (for example a retired AI system) or "gateway unreachable".
+  - **Red:** an emergency stop covers the key (the person, key, application, project, AI system or organisation) or the API channel that Copilot's Captain model and Continue use, or a budget is used up.
+  - **Yellow:** a stop on Claude Code (IDE channel) or agent tools (MCP channel), a stopped model, a budget 80% used, or an open folder that is for another project.
+  - **Tooltip:** lists each warning, and says plainly that it covers calls made with that key, not other AI tools on the machine.
+- **One key per project.** **Captain: Set Key** checks the key with the gateway and keeps it in the editor's secret storage under its project. A key the gateway rejects is not saved. The most recent key is also the default.
+  - **Captain: Link Folder to Key's Project** writes `captain.project`, `captain.application` and `captain.environment` to the folder's `.vscode/settings.json`; commit that file.
+  - In a linked folder the extension uses the key for that project, and warns when the key in use is for another one. The key still decides what a call is charged to.
+- **Agent tools.** **Captain: Set Up Agent Tools (MCP) for This Folder** adds Captain's tool server to `.vscode/mcp.json`.
+  - VS Code asks for the key the first time it starts the server, so the file never holds a key.
+  - Other servers are kept, and those that bypass Captain are named. An existing file changes only after you agree.
+- **Daily report.** Once a day the extension tells Captain its version, the editor's version and any setup problem. It never sends folder names, files, setting values or the key.
+  - Sent to `POST /v1/ide/report` and recorded as `ide.reported`.
+  - **Connect your tools → VS Code** shows which versions run and who needs attention.
+  - Turn it off with `captain.reportHealth`.
+- **Other commands:** **Clear Key** (removes every key), **Refresh Status**, **Show Status**, and **Open Continue Configuration** (opens the generated config for review; it never writes over your own Continue settings).
+- **Settings:** `captain.gatewayUrl` (default `http://127.0.0.1:8000`), `captain.allowPlainHttp`, `captain.mcpUrl` and `captain.reportHealth` can be set in user settings only, so a repository cannot send the key elsewhere. `captain.project`, `captain.application` and `captain.environment` are set per folder.
+
 ```powershell
 cd ide\vscode; npm ci; npm test; npm run package
 ```
-Install the resulting `captain-vscode-0.1.0.vsix` with **Extensions: Install from VSIX...** in VS Code. The logic is unit-tested and the wiring is tested against a fake `vscode` module, and the client code was run against a live gateway; the extension has not been run inside VS Code itself. It does not detect other AI tools, enforce anything locally, or sign users in with SSO yet.
+Install the resulting `captain-vscode-0.2.0.vsix` with **Extensions: Install from VSIX...** in VS Code.
+
+**Checked so far:** the logic is unit-tested, the wiring is tested against a fake `vscode` module, and the report format is checked against the gateway's validation. The 0.1.0 client code was run against a live gateway. 0.2.0 has not been run inside VS Code itself.
+
+**Limits:**
+- Copilot's custom model and Continue keep their own key. A folder's project changes what the extension checks, not what those tools send.
+- The MCP command writes VS Code's file. Cursor and Windsurf read agent tools from their own files.
+- The extension does not detect other AI tools, enforce anything locally, or sign users in with SSO.
 
 ## Claude Code hook (`ide/claude-code/captain_hook.py`)
 A single standard-library Python file that Claude Code runs for hook events and that talks to the Captain Core API (`/core/v1/*`, port 8080 locally). Print the settings to install with `python ide/claude-code/captain_hook.py --print-settings` (add `--strict` to make Claude Code block when the hook itself fails) and put the result in `~/.claude/settings.json`, a project's `.claude/settings.json`, or the organisation's managed settings. Give it a Captain key with `CAPTAIN_KEY` or a key file (`~/.captain/key`), and the Core URL with `CAPTAIN_CORE_URL`.
@@ -145,13 +172,25 @@ $env:GITHUB_TOKEN = "<token>"; .venv\Scripts\python -m captain.integrations.tele
 ```powershell
 .venv\Scripts\python -m captain.integrations.telemetry csv --file export.csv --mapping mapping.json
 ```
+```powershell
+$env:CURSOR_API_KEY = "<team admin key>"; .venv\Scripts\python -m captain.integrations.telemetry cursor --day 2026-10-19
+```
+```powershell
+$env:ANTHROPIC_ANALYTICS_KEY = "<analytics key>"; .venv\Scripts\python -m captain.integrations.telemetry claude-work --day 2026-10-19
+```
+```powershell
+.venv\Scripts\python -m captain.integrations.telemetry csv --file chatgpt-users.csv --mapping ..\docs\guides\chatgpt-enterprise-mapping.json
+```
 Run it from `backend` with the ledger worker running (it seals the events). Credentials come from the environment, never from arguments.
 
 - **Claude Code** (Anthropic Admin API `usage_report/claude_code`): per-user daily sessions, lines, tool accept counts, and per-model tokens and estimated cost (the API reports cents; stored as Captain money units). Covers Console-organisation usage only, not Claude subscription seats; data lags up to an hour.
 - **GitHub Copilot** (Copilot usage metrics `users-1-day` report): per-user daily activity counts. Copilot reports counts, not tokens or cost. The report file format behind GitHub's download links is not documented, so the reader accepts a JSON array, an object holding a list, or JSON lines and refuses anything else; check it against a real report first. The GitHub token is never sent to the signed download links.
-- **CSV** (Cursor, ChatGPT Enterprise, anything else): no vendor export format is assumed; an administrator supplies the column mapping (see the module docstring in `csv_import.py`).
+- **Cursor** (`cursor`, team Admin API `filtered-usage-events`, `CURSOR_API_KEY`): usage events summed per person and model per day, with tokens and the charged cost. Cursor's documentation now redirects from cursor.com to docs.grok.com; whether the usage endpoints need an Enterprise plan is not stated there.
+- **Claude for Work** (`claude-work`, Claude Enterprise Analytics API `analytics/users`, `ANTHROPIC_ANALYTICS_KEY` with `read:analytics`): per-person daily activity counts (chat, Claude Code, Cowork, Office, web searches), no tokens or cost. Enterprise plans only: Claude Team has no such API. A day arrives about 13:30 UTC the next day, so its scheduled import waits for that; later revisions by the vendor are not re-read.
+- **ChatGPT Enterprise**: no per-person usage API could be confirmed (the Admin API reference was not readable). Download the Workspace analytics user report and import it with `docs/guides/chatgpt-enterprise-mapping.json`. Export one day at a time: a longer period is recorded on its first day.
+- **CSV** (anything else): no vendor export format is assumed; an administrator supplies the column mapping (see the module docstring in `csv_import.py`).
 
-Built from the vendors' documentation and tested with responses shaped like it; no live vendor account was used. Not done: scheduling, Cursor and ChatGPT Enterprise API adapters, Claude for Work analytics, the Anthropic Messages usage report (per key and workspace), and showing observed usage on the dashboard beyond the existing observed-event count.
+Built from the vendors' documentation and tested with responses shaped like it; no live vendor account was used. Not done: a ChatGPT Enterprise API adapter, the Anthropic usage and cost reports (per key and workspace), and showing observed usage on the dashboard beyond the existing observed-event count.
 
 ### Observed usage on the dashboard
 The console has an **Observed usage** page (permission `usage:read`) backed by `GET /admin/v1/observed?days=`. It shows vendor imports and coding-tool hook reports separately from governed activity: events per day, a per-source table (how it arrives, events, people or keys, tokens, vendor-reported cost, days covered) and the top people and keys, with identities that are not in the actor map marked "not matched" and shown only as a short hash. Vendor-reported cost is never added to governed spend; governed spend for the same period is shown beside it for comparison and the page says the two may overlap. Vendor imports are placed by the usage day they report, hook events by when they were recorded.
@@ -242,7 +281,11 @@ SDK: `captain.chat(model, messages, retrieved=[...])` adds retrieved documents a
 
 `sdk/dotnet` (`Stixis.Captain.Sdk`, net8.0, no dependencies beyond the framework): `CaptainClient` with `ChatAsync`, `StreamAsync` (async enumerable), `EmbedAsync`, `ModelsAsync`, `StatusAsync`, `UsageAsync`, typed exceptions with Captain's reason code, an idempotency key on every call, retrieved documents fenced as untrusted data; model calls are never retried, only failed connections; plain http only to this machine. `dotnet test sdk/dotnet/Stixis.Captain.Sdk.Tests`. Checked live against the gateway.
 
-**Policy** page (`/admin/v1/policy`, `/admin/v1/policy/simulate`): shows the bundle and tier rules ACTIVE in OPA, and answers "what would the policy decide for this kind of request?" without executing, charging or recording anything. Policy changes themselves stay in git, review and signed bundles (ADR-003). Live evaluation and erasure are built (see below; decisions in `docs/adr/0005-erasure-and-live-evaluation.md`).
+**Policy** page (`/admin/v1/policy`, `/admin/v1/policy/simulate`): shows the bundle and tier rules ACTIVE in OPA, and answers "what would the policy decide for this kind of request?" without executing, charging or recording anything. Policy changes themselves stay in git, review and signed bundles (ADR-003).
+
+**Attribute rules** (policy 0.6.0, ADR-011): people and AI systems carry attributes (`department = HR`, `data_classification = restricted`), set on the Users and AI register pages and recorded as evidence. Rules in `attribute_rules` of `policies/captain/data.json` block a request, or hold an agent's tool call for approval, when all their conditions match; the bundle builder refuses malformed rules. The Policy page lists the active rules and the simulator takes attributes. How to write them: `docs/guides/attribute-rules.md`.
+
+Live evaluation and erasure are built (see below; decisions in `docs/adr/0005-erasure-and-live-evaluation.md`).
 
 ## Browser extension
 
@@ -332,9 +375,10 @@ People's ids and client IPs never reach the signed evidence ledger in the clear:
 
 Stixis runs one control plane; each company keeps its own isolated Captain. Decisions: `docs/adr/0007-product-model.md`. Guides: `docs/guides/` (also shown in the dashboard).
 
-- **Stixis control plane** (Stixis's own install with `CAPTAIN_CONTROL_PLANE=1`, role `platform-admin`): **Companies** page to add a company, download its install files (OpenTofu settings, Helm values, platform token), record its install address, **Bootstrap** it (company details + first org admin + one-time sign-in link) and check its health. Only counts and settings come back; never evidence. Guide: `docs/guides/stixis-super-admin.md`.
+- **Stixis control plane** (Stixis's own install with `CAPTAIN_CONTROL_PLANE=1`, role `platform-admin`): **Companies** page to add a company, download its install files (OpenTofu settings, Helm values, platform token), record its install address, **Generate URL** (company details + first org admin + one-time sign-in link) and check its health. Only counts and settings come back; never evidence. Guide: `docs/guides/stixis-super-admin.md`.
 - **Each company's install:** the org admin signs in with the link, connects SSO on **Setup**, adds **Users** (roles org-admin, approver, finops, auditor), enters the company's **AI keys** (stored encrypted, never shown again; `CAPTAIN_SECRETS_KEY`), issues **Captain keys**, and picks tools on **Connect your tools** (VS Code, Claude Code, Continue, browser, MCP, SDKs, API, desktop agent), each with downloads preset with the install's addresses and an install-and-test guide.
 - **Plain language everywhere:** Activity, Audit and Alerts read as sentences ("ravi@abc.com's request to claude-sonnet was blocked. The spending limit has been reached."), with raw codes under "Technical details".
+- **Releases** (ADR-013): Stixis sets a version for the **stable** and **early** channels; each dedicated install follows one or is pinned to a version, reports the version it runs (`CAPTAIN_VERSION`, set by Helm from the image tag), and shows **Upgrade due** when it differs. Nothing is pushed: whoever runs the install upgrades it with Helm. Guide: `docs/guides/stixis-super-admin.md` §5.
 - Settings: `CAPTAIN_PLATFORM_TOKEN` (install side), `CAPTAIN_PUBLIC_GATEWAY_URL` / `_MCP_URL` / `_CORE_URL` / `_CONSOLE_URL` (addresses used in downloads and guides), `CAPTAIN_ARTIFACTS_DIR` / `CAPTAIN_GUIDES_DIR` (built by `backend/scripts/build_artifacts.ps1`).
 
 
@@ -344,5 +388,7 @@ Stixis runs one control plane; each company keeps its own isolated Captain. Deci
 - **Teams:** set `CAPTAIN_TEAMS_WEBHOOK_URL` (a Teams "Workflows" webhook) and optionally `CAPTAIN_TEAMS_MIN_SEVERITY` (default `WARNING`). Set it for the worker and every service that raises alerts.
 - **Output schema:** a `/v1/chat/completions` request with `response_format.type = "json_schema"` has the answer checked; a mismatch is withheld with `OUTPUT_BLOCKED` (the call is still charged). A stream reports the mismatch at its end. References outside the schema are refused; `pattern` is not applied.
 - **Vendor risk:** `GET /admin/v1/vendor-risk?days=90` (and `/vendor-risk.csv`) lists governed calls, tokens, cost, blocked answers and latency by vendor and model.
+
+- **Helm:** put `CAPTAIN_METRICS_TOKEN` and `CAPTAIN_TEAMS_WEBHOOK_URL` in the Kubernetes Secret, set `CAPTAIN_OTLP_URL` under `env`, and open the network under `monitoring` (who may scrape, where the collector is, where Teams alerts go); all closed by default.
 
 None of Teams, Prometheus or OpenTelemetry has been tried against a real service.

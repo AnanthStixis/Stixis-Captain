@@ -68,3 +68,5 @@ class PrincipalRecord:
     roles: frozenset[str] = field(default_factory=frozenset)
     active: bool = True
     job_title: str | None = None  # e.g. Developer, Manager, HR: for people, not access
+    # Facts such as department or location, for attribute rules (ADR-011).
+    attributes: dict[str, str] = field(default_factory=dict, hash=False)

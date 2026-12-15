@@ -20,7 +20,7 @@ import {
   type Icon,
 } from "@tabler/icons-react";
 import { useCallback, useEffect, useId, type CSSProperties, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { C, TONES, type Tone } from "../theme";
 
@@ -88,7 +88,7 @@ export function Section({
 }
 
 /** A small rounded square holding an icon (key figures, list items). */
-export function IconTile({ icon: I, tone, size = 32 }: { icon: Icon; tone?: Tone; size?: number }) {
+export function IconTile({ icon: I, tone, size = 32, bg }: { icon: Icon; tone?: Tone; size?: number; bg?: string }) {
   const t = tone ? TONES[tone] : null;
   return (
     <Box
@@ -100,8 +100,8 @@ export function IconTile({ icon: I, tone, size = 32 }: { icon: Icon; tone?: Tone
         flex: "none",
         width: size,
         height: size,
-        borderRadius: 8,
-        background: t ? t.bg : C.page,
+        borderRadius: "50%",
+        background: bg ?? (t ? t.bg : C.page),
         color: t ? t.text : C.secondary,
       }}
     >
@@ -125,6 +125,7 @@ export function Sparkline({ values, label, width = 112, height = 40 }: { values:
   const last = pts[pts.length - 1]!;
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={label} style={{ flex: "none", overflow: "visible" }}>
+      <polyline points={pts.map(s).join(" ")} fill="none" stroke="#fff" strokeOpacity={0.9} strokeWidth={4.5} strokeLinecap="round" strokeLinejoin="round" />
       <polyline points={pts.map(s).join(" ")} fill="none" stroke={C.spark} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
       <polyline points={`${s(pts[pts.length - 2]!)} ${s(last)}`} fill="none" stroke={C.accent} strokeWidth={2} strokeLinecap="round" />
       <circle cx={last[0]} cy={last[1]} r={3.5} fill={C.accent} stroke="#fff" strokeWidth={2} />
@@ -187,6 +188,8 @@ export function KpiCard({
   delta,
   note,
   valueColor,
+  tone,
+  to,
 }: {
   label: string;
   value: ReactNode;
@@ -196,17 +199,21 @@ export function KpiCard({
   delta?: ReactNode;
   note?: ReactNode;
   valueColor?: string;
+  /** Tints the icon circle. */
+  tone?: Tone;
+  /** The page with the detail behind this figure: the whole card opens it. */
+  to?: string;
 }) {
-  return (
-    <Paper withBorder p={20} style={{ display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>
+  const card = (
+    <Paper withBorder p={20} className={`cp-kpi cp-tile ${to ? "cp-tile-linked" : "cp-tile-direct"}`} style={{ display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>
       <Group justify="space-between" wrap="nowrap" gap="xs">
-        <Text fw={500} c={C.secondary} lineClamp={2}>
+        <Text c={C.secondary} lineClamp={2}>
           {label}
         </Text>
-        {icon && <IconTile icon={icon} />}
+        {icon && <IconTile icon={icon} tone={tone} bg="#fff" size={44} />}
       </Group>
-      <Group justify="space-between" align="flex-end" wrap="nowrap" gap="sm">
-        <Text className="tnum" fz={30} lh="38px" fw={600} c={valueColor ?? C.heading} style={{ letterSpacing: "-0.02em", whiteSpace: "nowrap" }}>
+      <Group justify="space-between" align="flex-end" wrap="wrap" gap="xs">
+        <Text className="tnum" fz={30} lh="38px" fw={700} c={valueColor ?? C.heading} style={{ whiteSpace: "nowrap" }}>
           {value}
         </Text>
         {spark && spark.length > 1 && <Sparkline values={spark} label={sparkLabel ?? `${label} trend`} />}
@@ -214,10 +221,16 @@ export function KpiCard({
       {(delta || note) && (
         <Group gap={8} wrap="wrap" fz={13} lh="18px">
           {delta}
-          {note && <Text span fz={13} c="dimmed">{note}</Text>}
+          {note && <Text span fz={13} c={C.secondary}>{note}</Text>}
         </Group>
       )}
     </Paper>
+  );
+  if (!to) return card;
+  return (
+    <Link to={to} className="cp-kpi-link" aria-label={`${label}: see details`}>
+      {card}
+    </Link>
   );
 }
 
@@ -304,8 +317,9 @@ export function Meter({
 }) {
   const tone: Tone = plain ? "neutral" : progress ? (value >= 100 ? "good" : "info") : value >= 100 ? "crit" : value >= warnAt ? "warn" : "info";
   const t = TONES[tone];
-  const fill = plain ? "#7A869A" : t.fill;
-  const track = plain ? C.lineSoft : t.track;
+  // The normal state is the brand green; amber, red and "complete" keep their meaning.
+  const fill = plain ? "#7A869A" : tone === "info" ? C.chart : t.fill;
+  const track = plain ? C.lineSoft : tone === "info" ? C.accentSoft : t.track;
   const w = Math.max(0, Math.min(100, value));
   return (
     <Box

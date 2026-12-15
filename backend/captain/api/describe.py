@@ -33,6 +33,8 @@ REASONS: dict[str, str] = {
     ),
     ReasonCode.MODEL_NOT_ALLOWED: "This AI model is not approved for this system.",
     ReasonCode.TOOL_NOT_ALLOWED: "This tool is not approved for this system.",
+    ReasonCode.ATTRIBUTE_RULE_BLOCKED: "An attribute rule stops this person, AI system or "
+    "request (for example a department or data classification rule).",
     ReasonCode.TOOL_ARGUMENTS_INVALID: "The tool was called with input that does not match "
     "what the tool accepts.",
     ReasonCode.BUDGET_EXHAUSTED: "The spending limit (budget) has been reached.",
@@ -93,6 +95,9 @@ OUTCOMES: dict[str, tuple[str, str]] = {
     "flagged": ("Worth a check", "orange"),
     "failed": ("Failed", "red"),
     "erased": ("Erased", "violet"),
+    "viewed": ("Viewed", "violet"),
+    "connected": ("Connected", "green"),
+    "attention": ("Needs attention", "orange"),
 }
 
 # Wording per event type; only the category, the rest is built in describe().
@@ -121,12 +126,28 @@ CATEGORIES: dict[str, str] = {
     EventType.EVALUATION_FAILED: "Answer quality",
     EventType.ANSWER_FLAGGED: "Answer quality",
     EventType.SUBJECT_ERASED: "Privacy",
+    EventType.INPUT_VIEWED: "Privacy",
     EventType.AIKEY_CHANGED: "Settings change",
     EventType.COMPANY_CHANGED: "Companies",
     "user.changed": "Users",
     "org.changed": "Company settings",
     "invite.created": "Users",
     "invite.redeemed": "Users",
+    EventType.IDE_REPORTED: "Connected tools",
+}
+
+EDITOR_NAMES = {"vscode": "VS Code", "vscode-insiders": "VS Code Insiders", "cursor": "Cursor",
+                "windsurf": "Windsurf", "vscodium": "VSCodium"}  # fmt: skip
+# Setup problems the editor extension reports (ide.reported), in words.
+IDE_PROBLEMS = {
+    "plain_http": "It may send the Captain key over plain http to another computer, so the key "
+    "is not encrypted on the way.",
+    "project_mismatch": "The open folder is marked for a different project than the person's "
+    "key, so AI use there is charged to the key's project.",
+    "application_mismatch": "The open folder is marked for a different application than the "
+    "person's key.",
+    "environment_mismatch": "The open folder is marked for a different environment than the "
+    "person's key.",
 }
 
 # What the guardrails found, in words (detector entity -> phrase).
@@ -277,6 +298,7 @@ SHORT_REFUSAL: dict[str, str] = {
     ReasonCode.MODEL_NOT_REGISTERED: "this model is not registered",
     ReasonCode.MODEL_NOT_PRICED: "this model has no price set",
     ReasonCode.TOOL_NOT_ALLOWED: "this tool is not allowed",
+    ReasonCode.ATTRIBUTE_RULE_BLOCKED: "an attribute rule stops it",
     ReasonCode.TOOL_NOT_REGISTERED: "this tool is not registered",
     ReasonCode.TOOL_ARGUMENTS_INVALID: "the tool request was not valid",
     ReasonCode.BUDGET_EXHAUSTED: "the budget is used up",
@@ -572,13 +594,31 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
             f"The quality judge could not score an answer from {system}.",
             cat, who, "The judge model was unavailable or answered in the wrong format.",
         )  # fmt: skip
+    if et == EventType.IDE_REPORTED:
+        return _ide(d, who, cat)
     if et == EventType.SUBJECT_ERASED:
         return _result(
             "erased",
             f"{who} erased a person's identity from the records (data-protection request).",
             cat, who, d.get("reason"),
         )  # fmt: skip
+    if et == EventType.INPUT_VIEWED:
+        return _result(
+            "viewed", f"{who} read what a request had sent.", cat, who, None
+        )  # fmt: skip
     return _settings(et, v, d, who, cat)
+
+
+def _ide(d: dict[str, Any], who: str, cat: str) -> dict[str, Any]:
+    editor = EDITOR_NAMES.get(str(d.get("editor") or ""), "editor")
+    version = f" {d['editor_version']}" if d.get("editor_version") else ""
+    ext = f" {d['extension_version']}" if d.get("extension_version") else ""
+    head = f"{_possessive(who)} {editor}{version} has the Captain extension{ext}."
+    problems = [p for p in str(d.get("problems") or "").split(",") if p]
+    if not problems:
+        return _result("connected", f"{head} It is set up correctly.", cat, who, None)
+    why = " ".join(IDE_PROBLEMS.get(p, "It reported a setup problem.") for p in problems)
+    return _result("attention", head, cat, who, why)
 
 
 def _observed(v: dict[str, Any], d: dict[str, Any], who: str, cat: str) -> dict[str, Any]:
@@ -680,6 +720,10 @@ def _settings(et: str, v: dict[str, Any], d: dict[str, Any], who: str, cat: str)
         text = (
             f"{who} gave {scope_label(d.get('scope'))} an extra {money(d.get('extra'))} of budget."
         )
+    elif et == EventType.POLICY_CHANGED and d.get("document"):  # ADR-017
+        text = f"{who} {d.get('action')} the policy document {d['document']}."
+    elif et == EventType.POLICY_CHANGED and d.get("change"):
+        text = f"{who} changed the policy (version {d.get('version')}): {d['change']}."
     elif et == EventType.POLICY_CHANGED:
         text = f"Policy version {d.get('version')} was put into use."
     elif et == "user.changed":
@@ -688,6 +732,8 @@ def _settings(et: str, v: dict[str, Any], d: dict[str, Any], who: str, cat: str)
         roles = d.get("roles")
         extra = f" Roles: {roles}." if roles and action != "deactivated" else ""
         text = f"{who} {action} the user {user}.{extra}"
+    elif et == EventType.COMPANY_CHANGED and d.get("channel"):  # ADR-013
+        text = f"{who} set the {d['channel']} release channel to version {d.get('version')}."
     elif et == EventType.COMPANY_CHANGED:
         company = d.get("company") or "a company"
         action = str(d.get("action") or "updated")

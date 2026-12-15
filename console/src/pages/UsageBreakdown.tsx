@@ -2,6 +2,7 @@ import { ActionIcon, Button, Group, ScrollArea, Select, SimpleGrid, Stack, Table
 import { IconBan, IconChevronDown, IconChevronRight, IconDownload } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { api, type BrowserDetail, type UsageBreakdown, type UsageChannelRow, type UsageChannels, type UserView, type VendorUsage, type VendorUsageItem } from "../api";
 import { PageHeader, QueryState, StatCard } from "../components/common";
@@ -37,7 +38,8 @@ function sumBrowser(rows: BrowserDetailRow[]) {
 
 export function UsageBreakdownPage() {
   const [tab, setTab] = useState("people");
-  const [days, setDays] = useState("30");
+  const [params] = useSearchParams();
+  const [days, setDays] = useState(["1", "7", "30", "90"].find((d) => d === params.get("days")) ?? "30");
   const dim = DIMENSIONS.find((x) => x.value === tab) ?? DIMENSIONS[0]!;
   const by = dim.by;
   const q = useQuery({ queryKey: ["usage-breakdown", by, days], queryFn: () => api.get<UsageBreakdown>(`/usage/breakdown?by=${by}&days=${days}`) });
@@ -140,6 +142,7 @@ export function UsageBreakdownPage() {
               onChange={(v) => setDays(v ?? "30")}
               allowDeselect={false}
               data={[
+                { value: "1", label: "Last 24 hours" },
                 { value: "7", label: "Last 7 days" },
                 { value: "30", label: "Last 30 days" },
                 { value: "90", label: "Last 90 days" },

@@ -18,7 +18,7 @@ The key is read from the environment variable `CAPTAIN_AGENT_KEY`. Set it once, 
 
 ## Test it
 1. Ask the agent to use a read-only tool. **Expected:** it runs; **Activity** shows "<agent> ran the tool ...".
-2. Ask for a write action that needs approval. **Expected:** the agent says it needs approval and gives a ticket id; **Approvals** shows the same ticket.
+2. Ask for a write action that needs approval. **Expected:** the agent says it needs approval and gives a ticket id; the **Dashboard**'s attention list links to the same ticket.
 3. An approver approves it; ask the agent to call the tool again with the same input. **Expected:** it runs once. Asking again needs a new approval.
 
 ## If something goes wrong

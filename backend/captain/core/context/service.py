@@ -179,6 +179,7 @@ class ContextService:
                 org_id=principal.org_id,
                 team_id=principal.team_id or project.team_id,
                 roles=principal.roles,
+                attributes=dict(principal.attributes),
             ),
             register_entry=entry,
             project_id=project.id,

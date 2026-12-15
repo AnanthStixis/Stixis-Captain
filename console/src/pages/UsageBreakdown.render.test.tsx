@@ -2,6 +2,7 @@
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { BrowserBreakdownRow, BrowserDetail, BrowserDetailRow, UsageBreakdown, VendorUsage, VendorUsageItem } from "../api";
@@ -56,7 +57,9 @@ function show(body: UsageBreakdown, browser: BrowserDetail = detail([]), vendorB
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MantineProvider>
-        <UsageBreakdownPage />
+        <MemoryRouter>
+          <UsageBreakdownPage />
+        </MemoryRouter>
       </MantineProvider>
     </QueryClientProvider>,
   );

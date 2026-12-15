@@ -276,3 +276,24 @@ def test_whole_private_key_and_named_credentials_are_marked() -> None:
         assert [line[s.start : s.end] for s in found] == [value]
     for harmless in ("api_key = YOUR_API_KEY_HERE", "the api key is required", "token = None"):
         assert SecretDetector().detect(harmless) == []
+
+
+def test_guard_reads_neither_instructions_nor_replies_nor_earlier_turns() -> None:
+    seen: list[str] = []
+
+    class Spy:
+        def classify(self, text: str) -> GuardScore:
+            seen.append(text)
+            return GuardScore(0.0, 0.0, "spy")
+
+    contents = [
+        ContentRef(text="system prompt", role="system"),
+        ContentRef(text="earlier question", role="user"),
+        ContentRef(text="earlier tool result", role="tool", trusted=False),
+        ContentRef(text="reply", role="assistant"),
+        ContentRef(text="indexed document", role="system", trusted=False),
+        ContentRef(text="latest question", role="user"),
+        ContentRef(text="new tool result", role="tool", trusted=False),
+    ]
+    GuardrailService(Spy()).inspect(contents, RiskTier.TIER_1)
+    assert seen == ["indexed document", "latest question", "new tool result"]

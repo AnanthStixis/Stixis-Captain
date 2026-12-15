@@ -4,7 +4,8 @@ Runs on Stixis's own Captain install (CAPTAIN_CONTROL_PLANE=1), so Stixis staff 
 Stixis SSO and every change lands in Stixis's evidence ledger. Role `platform-admin`.
 
     GET  /admin/v1/companies                     the company list (with last health check)
-    POST /admin/v1/companies                     add a company (makes its platform token)
+    POST /admin/v1/companies                     add a company (makes its platform token,
+                                                 and its code from the name if none is given)
     GET  /admin/v1/companies/{code}              one company
     PUT  /admin/v1/companies/{code}              details, status, org admin
     PUT  /admin/v1/companies/{code}/install      where its install is reached
@@ -16,6 +17,10 @@ Stixis SSO and every change lands in Stixis's evidence ledger. Role `platform-ad
     POST /admin/v1/companies/{code}/restore      bring a deleted company back, suspended
     POST /admin/v1/companies/{code}/destroy      shared Captain: destroy a deleted company's
                                                  data for good (name typed again)
+    GET  /admin/v1/releases                      release channels, and which version each
+                                                 install should run and runs (ADR-013)
+    PUT  /admin/v1/releases/{channel}            set a channel's version
+    PUT  /admin/v1/companies/{code}/release      a dedicated install's channel or pinned version
 
 Delete destroys nothing: the record is kept with status "deleted", so it is not listed, a
 shared Captain stops serving its address, and its code can never be given to another
@@ -28,6 +33,11 @@ archived on the server, then its data is removed (captain/tenant_destroy.py).
 
 Each company keeps its own isolated install; nothing of a company's evidence comes here.
 The platform token is stored encrypted (captain.core.secrets_store, CAPTAIN_SECRETS_KEY).
+
+Releases (ADR-013): Stixis sets a version for each channel ("stable", "early"). A dedicated
+install follows a channel, or is pinned to one version; each install reports the version it
+runs. Nothing is pushed: whoever runs an install upgrades it with Helm. Companies on a shared
+Captain run its version and are upgraded with it.
 """
 
 # No `from __future__ import annotations`: FastAPI must resolve the local `Actor` alias.
@@ -36,6 +46,7 @@ import json
 import re
 import secrets as pysecrets
 import threading
+import unicodedata
 import zipfile
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -55,10 +66,15 @@ from captain.core.models import EventType
 from captain.core.secrets_store import SecretsService
 from captain.envfile import current_env
 from captain.tenant_destroy import NothingRemoved
+from captain.version import VERSION_PATTERN, is_version, running_version
 
 CODE = r"^[a-z][a-z0-9]{1,11}$"  # also the OpenTofu `client` code
+# Never generated from a name: these are usual addresses of other things.
+RESERVED_CODES = frozenset({"www", "api", "admin", "captain", "console", "platform"})
 DELETED = "deleted"  # set by delete only, never through an update
 SETTLE = timedelta(minutes=2)  # after delete: every service has let go of the company
+CHANNELS = ("stable", "early")  # ADR-013; a new install follows "stable"
+RELEASE_STATES = ("up_to_date", "upgrade_due", "not_reported", "no_target", "shared")
 
 
 class CompanyDetails(BaseModel):
@@ -79,7 +95,7 @@ class CompanyDetails(BaseModel):
 
 class NewCompany(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    code: str = Field(pattern=CODE)
+    code: str | None = Field(default=None, pattern=CODE)  # None: made from the name
     details: CompanyDetails
     region: str = Field(default="westeurope", max_length=40)
     environment: Literal["pilot", "prod"] = "pilot"
@@ -105,16 +121,40 @@ class InstallBody(BaseModel):
     admin_url: str = Field(max_length=300)  # the install's Admin API / console address
 
 
+class ChannelBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: str = Field(pattern=VERSION_PATTERN)
+    notes: str = Field(default="", max_length=500)
+
+
+class ReleaseBody(BaseModel):
+    """A dedicated install: the channel it follows, or one version it stays on."""
+
+    model_config = ConfigDict(extra="forbid")
+    channel: Literal["stable", "early"] = "stable"
+    pinned_version: str | None = Field(default=None, pattern=VERSION_PATTERN)
+
+
 class CompanyStore(Protocol):
     def all(self) -> list[dict[str, Any]]: ...
     def get(self, code: str) -> dict[str, Any] | None: ...
     def put(self, doc: dict[str, Any]) -> None: ...
+    def channels(self) -> dict[str, dict[str, Any]]: ...
+    def put_channel(self, name: str, doc: dict[str, Any]) -> None: ...
 
 
 class InMemoryCompanyStore:
     def __init__(self) -> None:
         self._d: dict[str, dict[str, Any]] = {}
+        self._channels: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
+
+    def channels(self) -> dict[str, dict[str, Any]]:
+        return {k: dict(v) for k, v in self._channels.items()}
+
+    def put_channel(self, name: str, doc: dict[str, Any]) -> None:
+        with self._lock:
+            self._channels[name] = dict(doc)
 
     def all(self) -> list[dict[str, Any]]:
         return [dict(v) for _, v in sorted(self._d.items())]
@@ -142,6 +182,20 @@ def _check_url(url: str) -> str:
     raise HTTPException(400, {"error": "BAD_URL", "message": "the address must be https://"})
 
 
+def code_from_name(name: str, taken: Callable[[str], bool]) -> str:
+    """A free company code made from the name: "ABC Pvt Ltd" -> "abcpvtltd", then
+    "abcpvtltd2". A deleted company's code counts as taken."""
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    base = re.sub(r"[^a-z0-9]", "", plain).lstrip("0123456789")[:12]
+    if len(base) < 2:  # e.g. a name in a non-Latin script
+        base = "company"
+    code, n = base, 1
+    while code in RESERVED_CODES or taken(code):
+        n += 1
+        code = f"{base[: 12 - len(str(n))]}{n}"
+    return code
+
+
 def _fail(error: str, message: str) -> None:
     raise HTTPException(502, {"error": error, "message": message})
 
@@ -153,7 +207,34 @@ def company_view(doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def install_files(doc: dict[str, Any], token: str) -> bytes:
+def release_of(
+    doc: dict[str, Any], channels: dict[str, dict[str, Any]], shared_version: str
+) -> dict[str, Any]:
+    """Which version a company's install should run, which it last reported, and so whether
+    an upgrade is due (ADR-013). A shared Captain's companies run its own version."""
+    shared = "provisioned" in doc
+    channel = doc.get("release_channel") or "stable"
+    pin = doc.get("pinned_version")
+    reported = (doc.get("last_summary") or {}).get("version")
+    running = shared_version if shared else (reported if is_version(reported) else None)
+    target = shared_version if shared else (pin or (channels.get(channel) or {}).get("version"))
+    if shared:
+        state = "shared"
+    elif not target:
+        state = "no_target"
+    elif not running:
+        state = "not_reported"  # not checked yet, or an install from before versions
+    else:
+        state = "up_to_date" if running == target else "upgrade_due"
+    return {
+        "code": doc["code"], "name": doc["details"]["company_name"], "status": doc["status"],
+        "shared": shared, "channel": None if shared else channel,
+        "pinned_version": None if shared else pin, "target": target, "running": running,
+        "state": state, "last_checked": doc.get("last_checked"),
+    }  # fmt: skip
+
+
+def install_files(doc: dict[str, Any], token: str, version: str | None = None) -> bytes:
     code, env, region = doc["code"], doc["environment"], doc["region"]
     tfvars = (
         f'# Generated by the Stixis control plane for {doc["details"]["company_name"]}.\n'
@@ -179,6 +260,10 @@ def install_files(doc: dict[str, Any], token: str) -> bytes:
         "    CAPTAIN_KEY_PEPPER: captain-key-pepper\n"
         "    CAPTAIN_PLATFORM_TOKEN: captain-platform-token\n"
     )
+    if version:  # ADR-013: the version this install should run
+        values += (
+            "image:\n" f'  tag: "{version}" # set on the Releases page of the Stixis console\n'
+        )
     readme = (
         f"Captain install files for {doc['details']['company_name']} ({code}, {env}).\n\n"
         "1. Copy client.tfvars and client.backend.hcl to deploy/opentofu/azure/clients/\n"
@@ -187,8 +272,11 @@ def install_files(doc: dict[str, Any], token: str) -> bytes:
         "2. Store platform-token.txt in the install's Key Vault as the secret\n"
         "   'captain-platform-token', then DELETE platform-token.txt. Merge\n"
         "   helm-values-extra.yaml into the Helm values so the install reads it.\n"
-        "3. In the Stixis console, set the install's address, then press Bootstrap to\n"
+        "3. In the Stixis console, set the install's address, then press Generate URL to\n"
         "   create the org admin's one-time sign-in link.\n"
+        "4. Upgrades: the Releases page of the Stixis console shows the version this\n"
+        "   install should run. Upgrade with\n"
+        "   helm upgrade captain <chart> -n captain --reuse-values --set image.tag=<version>\n"
     )
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
@@ -219,6 +307,7 @@ def install_controlplane_routes(
 
         destroy = getattr(active().get("tenancy"), "destroy", None)
     destroying = threading.Lock()
+    adding = threading.Lock()
 
     def do_provision(a: AdminActor, doc: dict[str, Any]) -> None:
         assert provision is not None
@@ -255,6 +344,10 @@ def install_controlplane_routes(
 
     def current() -> list[dict[str, Any]]:
         return [d for d in store.all() if d.get("status") != DELETED]
+
+    def shared_version() -> str:
+        """This deployment's version: a shared Captain's companies run on it."""
+        return running_version(current_env())
 
     def call_install(doc: dict[str, Any], method: str, path: str, body: Any = None) -> Any:
         url = doc.get("admin_url")
@@ -302,7 +395,16 @@ def install_controlplane_routes(
         totals = {"users": 0, "org_admins": 0, "active_keys": 0, "calls_last_7_days": 0}
         attention: list[dict[str, Any]] = []
         usage: list[dict[str, Any]] = []
+        channels, here = store.channels(), shared_version()
+        releases = {k: 0 for k in RELEASE_STATES}
+        upgrades: list[dict[str, Any]] = []
         for d in docs:
+            rel = release_of(d, channels, here)
+            releases[rel["state"]] += 1
+            if rel["state"] == "upgrade_due":
+                upgrades.append({"code": d["code"], "name": rel["name"],
+                                 "reason": f"Runs version {rel['running']}; should run "
+                                           f"{rel['target']}"})  # fmt: skip
             name = d["details"]["company_name"]
             status[d["status"]] = status.get(d["status"], 0) + 1
             s = d.get("last_summary")
@@ -328,11 +430,11 @@ def install_controlplane_routes(
                 usage.append({"code": d["code"], "name": name, "calls_last_7_days": calls})
                 if not d.get("bootstrapped_at") and not s.get("org_admins"):
                     attention.append({"code": d["code"], "name": name,
-                                      "reason": "No org admin yet: press Bootstrap"})  # fmt: skip
+                                      "reason": "No org admin: press Generate URL"})  # fmt: skip
             else:
                 health["not_checked"] += 1
                 attention.append({"code": d["code"], "name": name,
-                                  "reason": "Not checked yet: press Check now"})  # fmt: skip
+                                  "reason": "Not checked yet: press Refresh status"})  # fmt: skip
         recent: list[dict[str, Any]] = []
         if queries is not None:
             _, rows = queries.events_page(None, None, {"company.changed"}, None, None, None, 8, 0)
@@ -340,9 +442,10 @@ def install_controlplane_routes(
 
             recent = [{"when": e.recorded_at.isoformat(), "headline": v["headline"]}
                       for e in rows for v in [event_view(e)]]  # fmt: skip
+        attention += upgrades
         return {
             "companies": len(docs), "status": status, "health": health, "pipeline": pipeline,
-            "totals": totals, "needs_attention": attention[:10],
+            "releases": releases, "totals": totals, "needs_attention": attention[:10],
             "top_usage": sorted(usage, key=lambda u: -u["calls_last_7_days"])[:5],
             "recent_changes": recent,
         }  # fmt: skip
@@ -357,28 +460,32 @@ def install_controlplane_routes(
     def add_company(a: Actor, body: NewCompany) -> dict[str, Any]:
         require(a.roles, Permission.COMPANIES_WRITE)
         svc = need_secrets()
-        taken = store.get(body.code)
-        if taken is not None:
-            why = "that code is taken"
-            if taken.get("status") == DELETED:
-                why = "that code belonged to a deleted company and cannot be used again"
-            raise HTTPException(409, {"error": "EXISTS", "message": why})
-        token = pysecrets.token_urlsafe(32)
-        stored = svc.put(f"platform-{body.code}", token, a.id)
-        now = datetime.now(UTC).isoformat()
-        doc: dict[str, Any] = {
-            "code": body.code, "details": body.details.model_dump(), "status": "onboarding",
-            "region": body.region, "environment": body.environment,
-            "org_admin_email": body.org_admin_email.strip().lower(),
-            "org_admin_name": body.org_admin_name.strip(), "admin_url": None,
-            "token_secret_id": stored.id, "created_at": now, "created_by": a.id,
-            "bootstrapped_at": None, "last_summary": None, "last_checked": None,
-            "last_error": None,
-        }  # fmt: skip
-        if provision is not None:
-            doc["provisioned"] = False  # shared Captain: storage is created next
-        record(a, body.code, "added")
-        store.put(doc)
+        with adding:  # two adds at once must not get the same code
+            code = body.code or code_from_name(
+                body.details.company_name, lambda c: store.get(c) is not None
+            )
+            taken = store.get(code)
+            if taken is not None:
+                why = "that code is taken"
+                if taken.get("status") == DELETED:
+                    why = "that code belonged to a deleted company and cannot be used again"
+                raise HTTPException(409, {"error": "EXISTS", "message": why})
+            token = pysecrets.token_urlsafe(32)
+            stored = svc.put(f"platform-{code}", token, a.id)
+            now = datetime.now(UTC).isoformat()
+            doc: dict[str, Any] = {
+                "code": code, "details": body.details.model_dump(), "status": "onboarding",
+                "region": body.region, "environment": body.environment,
+                "org_admin_email": body.org_admin_email.strip().lower(),
+                "org_admin_name": body.org_admin_name.strip(), "admin_url": None,
+                "token_secret_id": stored.id, "created_at": now, "created_by": a.id,
+                "bootstrapped_at": None, "last_summary": None, "last_checked": None,
+                "last_error": None,
+            }  # fmt: skip
+            if provision is not None:
+                doc["provisioned"] = False  # shared Captain: storage is created next
+            record(a, code, "added")
+            store.put(doc)
         if provision is not None:
             do_provision(a, doc)
         return company_view(doc)
@@ -539,9 +646,10 @@ def install_controlplane_routes(
         require(a.roles, Permission.COMPANIES_WRITE)
         doc = load(code)
         token = need_secrets().reveal(doc["token_secret_id"])
+        target = release_of(doc, store.channels(), shared_version())["target"]
         record(a, code, "downloaded the install files (with platform token) of")
         return Response(
-            install_files(doc, token), media_type="application/zip",
+            install_files(doc, token, target), media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="captain-install-{code}.zip"'},
         )  # fmt: skip
 
@@ -562,8 +670,62 @@ def install_controlplane_routes(
             "expires_at": invite.get("expires_at") if invite else None,
             "message": result.get("message")
             or "Send this link to the org admin. It works "
-            "once, for 7 days. The link is not kept: press Bootstrap again for a new one.",
+            "once, for 7 days. The link is not kept: press Generate URL again for a new one.",
         }
+
+    # ------------------------------------------------------------ releases (ADR-013)
+    @app.get("/admin/v1/releases")
+    def releases(a: Actor) -> dict[str, Any]:
+        require(a.roles, Permission.COMPANIES_WRITE)
+        channels, here = store.channels(), shared_version()
+        rows = [release_of(d, channels, here) for d in current()]
+        counts = {k: 0 for k in RELEASE_STATES}
+        for r in rows:
+            counts[r["state"]] += 1
+        empty = {"version": None, "notes": "", "updated_at": None, "updated_by": None}
+        return {
+            "channels": [{"name": n, **empty, **channels.get(n, {})} for n in CHANNELS],
+            "companies": rows,
+            "counts": counts,
+            "shared_version": here if provision is not None else None,
+        }
+
+    @app.put("/admin/v1/releases/{channel}")
+    def set_channel(a: Actor, channel: str, body: ChannelBody) -> dict[str, Any]:
+        """Set the version a channel's installs should run. Nothing is pushed: the
+        Releases page shows each install that now needs an upgrade."""
+        require(a.roles, Permission.COMPANIES_WRITE)
+        if channel not in CHANNELS:
+            raise HTTPException(404, {"error": "NOT_FOUND", "message": "no such channel"})
+        doc = {"version": body.version, "notes": body.notes.strip(),
+               "updated_at": datetime.now(UTC).isoformat(), "updated_by": a.id}  # fmt: skip
+        built.core.record(
+            admin_event(
+                EventType.COMPANY_CHANGED, a.id, {"channel": channel, "version": body.version}
+            )  # fmt: skip
+        )
+        store.put_channel(channel, doc)
+        return {"name": channel, **doc}
+
+    @app.put("/admin/v1/companies/{code}/release")
+    def set_release(a: Actor, code: str, body: ReleaseBody) -> dict[str, Any]:
+        """Move a dedicated install to another channel, or pin it to one version (for
+        example while the client tests an upgrade). Cleared pin: it follows its channel."""
+        require(a.roles, Permission.COMPANIES_WRITE)
+        doc = load(code)
+        if "provisioned" in doc:
+            raise HTTPException(409, {"error": "SHARED",
+                                      "message": "This company runs on the shared Captain "
+                                                 "and is upgraded with it."})  # fmt: skip
+        channel, pin = doc.get("release_channel") or "stable", doc.get("pinned_version")
+        if body.channel != channel:
+            record(a, code, f"set the release channel to {body.channel} for")
+        if body.pinned_version != pin:
+            record(a, code, f"pinned version {body.pinned_version} for" if body.pinned_version
+                   else "removed the version pin of")  # fmt: skip
+        doc["release_channel"], doc["pinned_version"] = body.channel, body.pinned_version
+        store.put(doc)
+        return release_of(doc, store.channels(), shared_version())
 
     @app.post("/admin/v1/companies/{code}/refresh")
     def refresh(a: Actor, code: str) -> dict[str, Any]:
@@ -614,3 +776,24 @@ class PgCompanyStore:
         with self._e.begin() as c:
             up = {"doc": stmt.excluded.doc, "updated_at": now}
             c.execute(stmt.on_conflict_do_update(index_elements=[t.c.code], set_=up))
+
+    def channels(self) -> dict[str, dict[str, Any]]:
+        from sqlalchemy import select
+
+        from captain.db import schema as s
+
+        t = s.cp_release_channels
+        with self._e.connect() as c:
+            return {r.name: dict(r.doc) for r in c.execute(select(t.c.name, t.c.doc))}
+
+    def put_channel(self, name: str, doc: dict[str, Any]) -> None:
+        from sqlalchemy.dialects.postgresql import insert
+
+        from captain.db import schema as s
+
+        t = s.cp_release_channels
+        now = datetime.now(UTC)
+        stmt = insert(t).values(name=name, doc=json.loads(json.dumps(doc)), updated_at=now)
+        with self._e.begin() as c:
+            up = {"doc": stmt.excluded.doc, "updated_at": now}
+            c.execute(stmt.on_conflict_do_update(index_elements=[t.c.name], set_=up))

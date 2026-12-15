@@ -52,6 +52,11 @@ class PgScrubber:
                         .values(buckets=sw(list(r["buckets"])))
                     )
                     n["budget_counters"] = n.get("budget_counters", 0) + 1
+            # Who changed the company's policy, or uploaded its document (ADR-017).
+            for t, col in ((s.policy_settings, "changed_by"), (s.policy_documents, "uploaded_by")):
+                done = c.execute(update(t).where(t.c[col] == old).values({col: new})).rowcount
+                if done:
+                    n["policy"] = n.get("policy", 0) + int(done)
             gone = c.execute(delete(s.api_state).where(s.api_state.c.owner == old)).rowcount
             if gone:
                 n["api_state"] = int(gone)

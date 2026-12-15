@@ -1,3 +1,6 @@
+{{- if and .Values.azure.enabled .Values.aws.enabled }}
+{{- fail "enable azure or aws, not both" }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -34,6 +37,32 @@ spec:
       data:
         {{- range $key, $kv := .Values.azure.secrets }}
         - { objectName: {{ $kv }}, key: {{ $key }} }
+        {{- end }}
+{{- end }}
+{{- if .Values.aws.enabled }}
+---
+# Secrets Manager -> Kubernetes Secret `existingSecret`, read as the pods' Pod Identity.
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: captain-secrets
+spec:
+  provider: aws
+  parameters:
+    usePodIdentity: "true"
+    region: {{ required "aws.region is required" .Values.aws.region | quote }}
+    objects: |
+      {{- range $key, $name := required "aws.secrets is required" .Values.aws.secrets }}
+      - objectName: {{ $name | quote }}
+        objectType: secretsmanager
+        objectAlias: {{ $key }}
+      {{- end }}
+  secretObjects:
+    - secretName: {{ .Values.existingSecret }}
+      type: Opaque
+      data:
+        {{- range $key, $name := .Values.aws.secrets }}
+        - { objectName: {{ $key }}, key: {{ $key }} }
         {{- end }}
 {{- end }}
 ---

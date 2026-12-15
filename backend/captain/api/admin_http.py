@@ -25,7 +25,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from captain.api.admin_adopters import install_adopter_routes
 from captain.api.admin_aikeys import install_aikey_routes
@@ -33,6 +33,12 @@ from captain.api.admin_auth import AdminAuthenticator
 from captain.api.admin_deletes import install_delete_routes
 from captain.api.admin_org import install_org_routes
 from captain.api.admin_platform import install_platform_routes
+from captain.api.admin_policy import (
+    DOCUMENT_PATH,
+    MAX_DOCUMENT_BYTES,
+    install_policy_routes,
+    standard_and_own,
+)
 from captain.api.admin_queries import (
     AdminQueries,
     ResolvingQueries,
@@ -58,6 +64,12 @@ from captain.api.sso_live import LiveSso
 from captain.api.state import InMemoryStateStore
 from captain.api.vendor_usage import vendor_usage_from_entries
 from captain.core.admin import AdminActor, AdminService
+from captain.core.attributes import (
+    RESERVED_PERSON_KEYS,
+    RESERVED_SYSTEM_KEYS,
+    clean_attributes,
+    describe_rule,
+)
 from captain.core.budget.model import BudgetDefinition, Period, RateLimitDefinition
 from captain.core.context.service import Application, ControlDowngradeError, Project
 from captain.core.decision_api import AuthenticationError, CoreError
@@ -77,6 +89,7 @@ from captain.core.models import (
     RegisterEntry,
     RiskTier,
 )
+from captain.core.policy import company as company_policy
 from captain.core.registry.service import (
     McpServer,
     ModelEntry,
@@ -134,6 +147,7 @@ ADMIN_EVENTS = {
     "approval.escalated",
     "alert.raised",
     "subject.erased",
+    "input.viewed",
     "aikey.changed",
     "company.changed",
     "user.changed",
@@ -167,6 +181,9 @@ class PriceBody(_Body):
     input_usd_per_m: float = Field(ge=0, le=10_000)
     output_usd_per_m: float = Field(ge=0, le=10_000)
     cached_input_usd_per_m: float | None = Field(default=None, ge=0, le=10_000)
+    # Media (ADR-012): image models without token usage, and speech.
+    usd_per_image: float | None = Field(default=None, ge=0, le=100)
+    usd_per_m_chars: float | None = Field(default=None, ge=0, le=10_000)
 
 
 class ReasonBody(_Body):
@@ -225,6 +242,20 @@ class SimulateBody(_Body):
     streaming: bool = False
     high_risk: bool = False
     findings: list[SimFinding] = Field(default_factory=list, max_length=20)
+    # For attribute rules (ADR-011): who is asking and which AI system.
+    roles: list[str] = Field(default_factory=list, max_length=10)
+    person_attributes: dict[str, str] = Field(default_factory=dict)
+    system_attributes: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("person_attributes")
+    @classmethod
+    def _person(cls, v: dict[str, str]) -> dict[str, str]:
+        return clean_attributes(v, RESERVED_PERSON_KEYS)
+
+    @field_validator("system_attributes")
+    @classmethod
+    def _system(cls, v: dict[str, str]) -> dict[str, str]:
+        return clean_attributes(v, RESERVED_SYSTEM_KEYS)
 
 
 class RegisterBody(_Body):
@@ -418,7 +449,11 @@ def create_admin_app(
     # The SSO in force can change while running (the org admin turns it on in Setup).
     live = live_sso or LiveSso(InMemoryStateStore(ttl_s=12 * 3600), None, fixed=sso)
     app = FastAPI(title="Captain Admin API", version="1", docs_url=None, redoc_url=None)
-    app.add_middleware(BodyLimitMiddleware, max_bytes=1_000_000)  # admin bodies are small
+    app.add_middleware(
+        BodyLimitMiddleware,
+        max_bytes=1_000_000,  # admin bodies are small; the policy document is the exception
+        larger={("POST", DOCUMENT_PATH): MAX_DOCUMENT_BYTES},
+    )
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
@@ -573,6 +608,12 @@ def create_admin_app(
     install_aikey_routes(app, built, admin, queries, actor, ai_keys)
     install_delete_routes(app, built, admin, queries, actor)
     install_adopter_routes(app, queries, actor)
+    install_policy_routes(
+        app,
+        built,
+        actor,
+        lambda who, details: core.record(admin_event(EventType.POLICY_CHANGED, who, details)),
+    )
 
     # ------------------------------------------------------------------- me
     @app.get("/admin/v1/me")
@@ -809,14 +850,24 @@ def create_admin_app(
         changes are made in git, reviewed, signed and deployed (ADR-003); this page shows the
         result and lets you test it."""
         can(a, Permission.USAGE_READ)
-        engine = core.m.policy
-        reader = getattr(engine, "data", None)
-        if reader is None:
-            raise HTTPException(
-                501, {"error": "NOT_IMPLEMENTED", "message": "policy engine cannot be read"}
-            )
+        standard, own, configurable = standard_and_own(built)
+        reader = core.m.policy.data  # type: ignore[attr-defined]
         try:
-            return {"bundle": reader("bundle"), "tiers": reader("tiers"), "tools": reader("tools")}
+            rules = reader("attribute_rules") or []
+            return {
+                "bundle": reader("bundle"),
+                "tiers": company_policy.merged(standard, own.tiers if own else {}),
+                "standard": standard,
+                "configurable": configurable,
+                "company": {
+                    "version": own.version, "changed_by": own.changed_by,
+                    "at": own.at.isoformat(), "reason": own.reason,
+                } if own else None,
+                "tools": reader("tools"),
+                "attribute_rules": [
+                    {**r, "summary": describe_rule(r)} for r in rules if isinstance(r, dict)
+                ],
+            }
         except Exception as e:  # noqa: BLE001 - surface "OPA unreachable" plainly
             raise HTTPException(
                 503, {"error": "POLICY_UNAVAILABLE", "message": str(e)[:200]}
@@ -838,11 +889,15 @@ def create_admin_app(
                 "coverage": "GOVERNED", "model": body.model, "tool": body.tool,
                 "max_output_tokens": None, "streaming": body.streaming,
             },
-            "principal": {"id": "simulation", "type": "USER", "roles": [], "team_id": None},
+            "principal": {
+                "id": "simulation", "type": "USER", "roles": sorted(set(body.roles)),
+                "team_id": None, "attributes": body.person_attributes,
+            },
             "register": {
                 "id": "SIMULATION", "tier": body.tier.value, "autonomy": body.autonomy.value,
                 "allowed_models": sorted(body.allowed_models),
                 "allowed_tools": sorted(body.allowed_tools), "high_risk": body.high_risk,
+                "attributes": body.system_attributes,
             },
             "project_id": "simulation", "application_id": "simulation",
             "environment": body.environment.value,
@@ -850,6 +905,9 @@ def create_admin_app(
             "risk": {"level": "MEDIUM", "score": 50},
             "findings": [f.model_dump(mode="json") for f in body.findings],
         }  # fmt: skip
+        own = built.infra.policy_settings.latest()
+        if own is not None and own.tiers:  # the company's settings, as for a real request
+            payload |= {"company_policy": own.tiers, "company_version": own.version}
         try:
             r = core.m.policy.evaluate(payload)
         except Exception as e:  # noqa: BLE001
@@ -1226,6 +1284,20 @@ def create_admin_app(
         names = shown_names()
         return {"request_id": str(request_id), "events": [_iso(event_view(e, names)) for e in rows]}
 
+    @app.get("/admin/v1/requests/{request_id}/input")
+    def request_input(a: Actor, request_id: UUID) -> dict[str, Any]:
+        """What a request sent, masked (ADR-016). Each read is itself recorded."""
+        can(a, Permission.CONTENT_READ)
+        if not {"org-admin", "admin"} & set(a.roles):  # ADR-016: org admins only
+            raise PermissionDenied(Permission.CONTENT_READ)
+        log = core.m.rejected
+        kept = log.read(str(request_id)) if log is not None else None
+        if kept is None:
+            message = "No text is kept for this request."
+            raise HTTPException(404, {"error": "NOT_KEPT", "message": message})
+        core.record(admin_event(EventType.INPUT_VIEWED, a.id, {"request": str(request_id)}))
+        return kept
+
     # ----------------------------------------------------------- principals/keys
     @app.get("/admin/v1/principals")
     def principals(a: Actor) -> list[dict[str, Any]]:
@@ -1337,6 +1409,8 @@ def create_admin_app(
                 {"error": "KEYS_ACTIVE",
                  "message": "Revoke this person's keys first, so no new evidence is written."},
             )  # fmt: skip
+        if core.m.rejected is not None:
+            core.m.rejected.forget(principal_id)
         had = pz.store.pseudonym_of(principal_id)
         if had is None and p is None:  # no evidence and no record names this id
             return {"status": "nothing_to_erase"}
@@ -1553,8 +1627,6 @@ def create_admin_app(
         providers = [x for x in queries.registry("provider") if x.get("active", True)]
         has_key = any(x.get("credential_ref") for x in providers)
         uses = [e for e in queries.register_entries() if e.active]
-        allowed = sorted({m for e in uses for m in e.allowed_models})
-
         def routable(m: str) -> bool:
             try:
                 return reg is not None and bool(reg.resolve_route(m))
@@ -1567,8 +1639,11 @@ def create_admin_app(
             except Exception:  # noqa: BLE001
                 return False
 
-        usable = [m for m in allowed if routable(m)]
-        unpriced = [m for m in usable if not priced(m)]
+        # Models are added once, with their price; an AI use then picks from them.
+        added = [str(x.get("alias")) for x in queries.registry("model") if x.get("active", True)]
+        added = [m for m in added if routable(m)]
+        picked = sorted({m for e in uses for m in e.allowed_models if routable(m)})
+        unpriced = [m for m in (picked or added) if not priced(m)]
         hard = [d for d in queries.budget_definitions() if d.hard]
         now = datetime.now(UTC)
         live_keys = [k for k in queries.keys(None) if k.status.value == "ACTIVE"
@@ -1576,20 +1651,19 @@ def create_admin_app(
         steps = [
             {"key": "ai_key", "label": "Add your AI provider key", "done": has_key,
              "detail": "Your OpenAI, Anthropic or Azure key, stored encrypted."},
-            {"key": "ai_use", "label": "Describe an approved AI use", "done": bool(uses),
+            {"key": "model", "label": "Add a model and its price",
+             "done": bool(picked or added) and not unpriced, "missing": unpriced,
+             "detail": "Set a price for: " + ", ".join(unpriced) if unpriced
+             else "A model from your provider. The price counts your spending."},
+            {"key": "ai_use", "label": "Describe an approved AI use and pick its models",
+             "done": bool(picked),
              "detail": "For example: Coding assistant. Its rules apply to every key under it."},
-            {"key": "model", "label": "Add a model and allow it", "done": bool(usable),
-             "detail": "A model from your provider, allowed for your AI use."},
-            {"key": "price", "label": "Set the model's price",
-             "done": bool(usable) and not unpriced, "missing": unpriced,
-             "detail": "Needed to count spending. Missing: " + ", ".join(unpriced)
-             if unpriced else "Needed to count spending."},
             {"key": "budget", "label": "Set a spending limit", "done": bool(hard),
              "detail": "Every AI call needs a limit, e.g. US$100 a month for the company."},
             {"key": "captain_key", "label": "Create a Captain key", "done": bool(live_keys),
              "detail": "Given to a person or app to use AI through Captain."},
         ]  # fmt: skip
-        return {"steps": steps, "ready_for_keys": all(x["done"] for x in steps[:5])}
+        return {"steps": steps, "ready_for_keys": all(x["done"] for x in steps[:4])}
 
     # ---------------------------------------------------------------- prices
     # Dollars per million tokens, as on the provider's pricing page. Prices drive budgets
@@ -1603,6 +1677,8 @@ def create_admin_app(
              "output_usd_per_m": x.output_per_m / 1e6,
              "cached_input_usd_per_m": None if x.cached_input_per_m is None
              else x.cached_input_per_m / 1e6,
+             "usd_per_image": None if x.per_image is None else x.per_image / 1e6,
+             "usd_per_m_chars": None if x.per_m_chars is None else x.per_m_chars / 1e6,
              "since": x.effective_from.isoformat(), "version": x.version}
             for x in (cat.latest() if cat else [])
         ]  # fmt: skip
@@ -1625,10 +1701,15 @@ def create_admin_app(
             now - timedelta(seconds=1), micro(body.input_usd_per_m) or 0,
             micro(body.output_usd_per_m) or 0,
             cached_input_per_m=micro(body.cached_input_usd_per_m),
+            per_image=micro(body.usd_per_image), per_m_chars=micro(body.usd_per_m_chars),
         )  # fmt: skip
-        core.record(admin_event(EventType.REGISTRY_CHANGED, a.id, {
+        details: dict[str, Any] = {
             "kind": "price", "key": alias, "input_usd_per_m": body.input_usd_per_m,
-            "output_usd_per_m": body.output_usd_per_m}))  # fmt: skip
+            "output_usd_per_m": body.output_usd_per_m}  # fmt: skip
+        for k in ("usd_per_image", "usd_per_m_chars"):
+            if getattr(body, k) is not None:
+                details[k] = getattr(body, k)
+        core.record(admin_event(EventType.REGISTRY_CHANGED, a.id, details))
         cat.publish(price)
         return {"status": "saved"}
 

@@ -112,6 +112,8 @@ class CoreWorker:
             Job("sweep", c.sweep_every_s, core.budget.sweep_expired),
             Job("escalation", c.escalation_every_s, lambda: self.escalate(escalation_approvers)),
             Job("alert_retry", c.alert_retry_every_s, built.alert_service.retry_undelivered),
+            # ADR-016: refused requests' text goes after its days, traffic or not.
+            *([Job("rejected_purge", 3600, core.rejected.purge)] if core.rejected else []),
             *(
                 [
                     Job(

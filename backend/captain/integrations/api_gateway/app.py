@@ -11,8 +11,10 @@ Per call (all Core operations go through the public Core API):
   tier → settle actual cost → evidence.
 
 Errors use the OpenAI error shape with Captain's reason code, so existing SDKs surface
-them naturally. Image/audio/realtime/batch content is refused explicitly (not yet
-governable), so it cannot become a silent bypass.
+them naturally. Image generation and text-to-speech are governed like chat: their TEXT is
+inspected before the provider sees it (ADR-012). Image or audio INPUT (chat parts, image
+edits, transcription), realtime and batch are refused explicitly (Captain cannot inspect
+them first), so they cannot become a silent bypass.
 """
 
 from __future__ import annotations
@@ -24,10 +26,11 @@ import json
 import logging
 import secrets
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Annotated, Any, TypeVar
-from uuid import UUID, uuid4
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal, TypeVar, cast
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import FastAPI, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -52,6 +55,7 @@ from captain.core.models import (
     Channel,
     ContentRef,
     ContextHints,
+    CostEstimate,
     CoverageClass,
     Credential,
     Decision,
@@ -64,6 +68,7 @@ from captain.core.models import (
     Reservation,
     ResolvedContext,
     TokenUsage,
+    UsageEvent,
     UsageOutcome,
 )
 from captain.integrations.api_gateway.output_schema import matches, output_schema
@@ -255,6 +260,66 @@ def _verified_history(
     return out
 
 
+IDE_REPORTS_PER_DAY = 20  # per person: an editor sends one a day, another after a change
+IdeProblem = Literal[
+    "plain_http", "project_mismatch", "application_mismatch", "environment_mismatch"
+]
+
+
+class IdeReport(BaseModel):
+    """Once a day from the Captain editor extension: its version, the editor's version and
+    setup problems only the editor can see. Closed format, metadata only: never folder
+    names, file paths, settings values or the key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    extension_version: str = Field(min_length=1, max_length=20, pattern=r"^[0-9A-Za-z.+-]+$")
+    editor: Literal["vscode", "vscode-insiders", "cursor", "windsurf", "vscodium", "other"]
+    editor_version: str = Field(min_length=1, max_length=40, pattern=r"^[0-9A-Za-z.+-]+$")
+    device: str = Field(pattern="^[0-9a-f]{16,64}$")  # a hash of the editor's machine id
+    problems: list[IdeProblem] = Field(default_factory=list, max_length=4)
+
+
+MAX_IMAGES = 4
+MAX_IMAGE_PROMPT_CHARS = 32_000
+MAX_SPEECH_CHARS = 4_096
+
+
+class ImagesBody(BaseModel):
+    """POST /v1/images/generations (ADR-012). Unknown fields are refused: one could carry
+    an image or text Captain did not inspect. Streaming partial images is not offered."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str = Field(min_length=1, max_length=200)
+    prompt: str = Field(min_length=1, max_length=MAX_IMAGE_PROMPT_CHARS)
+    n: int = Field(default=1, ge=1, le=MAX_IMAGES)
+    size: str | None = Field(default=None, max_length=20, pattern=r"^[a-z0-9]+$")
+    quality: str | None = Field(default=None, max_length=20, pattern=r"^[a-z]+$")
+    style: str | None = Field(default=None, max_length=20, pattern=r"^[a-z]+$")
+    background: str | None = Field(default=None, max_length=20, pattern=r"^[a-z]+$")
+    output_format: str | None = Field(default=None, max_length=10, pattern=r"^[a-z]+$")
+    output_compression: int | None = Field(default=None, ge=0, le=100)
+    moderation: str | None = Field(default=None, max_length=10, pattern=r"^[a-z]+$")
+    response_format: Literal["url", "b64_json"] | None = None
+    user: str | None = Field(default=None, max_length=200)
+
+
+class SpeechBody(BaseModel):
+    """POST /v1/audio/speech (ADR-012): the text to speak and the optional voice
+    instructions are both inspected."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str = Field(min_length=1, max_length=200)
+    input: str = Field(min_length=1, max_length=MAX_SPEECH_CHARS)
+    voice: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
+    instructions: str | None = Field(default=None, max_length=MAX_SPEECH_CHARS)
+    response_format: Literal["mp3", "opus", "aac", "flac", "wav", "pcm"] | None = None
+    speed: float | None = Field(default=None, ge=0.25, le=4.0)
+    stream_format: Literal["audio"] | None = None  # "sse" (events) is not offered
+
+
 class EmbeddingsBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -341,10 +406,13 @@ def create_gateway_app(
     captain_hosts: tuple[str, ...] = (),
     desktop_actors: Mapping[str, str] | None = None,
     receipt_key: bytes | None = None,
+    mcp_url: str | None = None,
 ) -> FastAPI:
     """`state` holds idempotency markers (content-free); use PgStateStore with several
     gateway replicas. `receipt_key` signs browser usage receipts; replicas must share it
-    (without one, a random per-process key is used, which is only right for one process)."""
+    (without one, a random per-process key is used, which is only right for one process).
+    `mcp_url` is where this install serves agent tools (MCP); the editor extension uses it
+    to set up a folder's tool server."""
     idem = state or InMemoryStateStore(ttl_s=24 * 3600)
     rkey = receipt_key or secrets.token_bytes(32)
     app = FastAPI(title="Captain API Gateway", version="1", docs_url=None, redoc_url=None)
@@ -376,9 +444,11 @@ def create_gateway_app(
         idempotency_key: str | None,
         channel: Channel,
         documents: bool = False,
+        estimate: Callable[[Decision, int], CostEstimate] | None = None,
     ) -> Prepared:
         """Everything before the provider call, shared by every wire format: inspect,
-        claim idempotency, decide, mask, bound output, reserve budget, route."""
+        claim idempotency, decide, mask, bound output, reserve budget, route. `estimate`
+        replaces the token estimate for calls priced another way (images, speech)."""
         spots = _texts(messages)
         last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
         req = GovernanceRequest(
@@ -390,7 +460,8 @@ def create_gateway_app(
             contents=tuple(
                 ContentRef(
                     text=t,
-                    trusted=tr,
+                    # Indexed documents are untrusted: they can carry an injection later.
+                    trusted=tr and not documents,
                     # Text being indexed is not a request someone typed (personal use).
                     role="system" if documents else _ROLES.get(str(messages[i].get("role"))),
                     is_prompt=(i == last_user),
@@ -434,7 +505,9 @@ def create_gateway_app(
         cap = d.limits.max_output_tokens
         max_out = min(requested, cap) if cap else requested
         in_chars = sum(len(t) for _, _, t, _ in spots)
-        res = core.reserve(d, core.estimate_cost(d, in_chars, max_out))
+        res = core.reserve(
+            d, estimate(d, in_chars) if estimate else core.estimate_cost(d, in_chars, max_out)
+        )
         try:
             targets = core.route(d)
         except CoreError:
@@ -473,6 +546,10 @@ def create_gateway_app(
             "application": ctx.application_id,
             "environment": ctx.environment.value,
             "allowed_models": sorted(e.allowed_models),
+            # Emergency stops that refuse some or all of this caller's calls (the editor
+            # extension warns about them), and where this install serves agent tools.
+            "stops": [s.model_dump(mode="json") for s in core.stops(ctx)],
+            "mcp_url": mcp_url,
         }
 
     @app.get("/v1/usage")
@@ -883,6 +960,145 @@ def create_gateway_app(
             return _with_headers(_error(r.status, r.code, r.message), r.decision)
         return _with_headers(JSONResponse(data), d)
 
+    # ------------------------------------------------------------ media (ADR-012)
+    def run_media(
+        ctx: ResolvedContext,
+        kind: str,
+        model: str,
+        texts: list[tuple[str, str]],
+        units: int,
+        idempotency_key: str | None,
+        call: Callable[[ProviderTarget, list[str]], Any],
+        count: Callable[[Any], int],
+        usage_of: Callable[[Any], dict[str, Any] | None],
+        t0: float,
+    ) -> tuple[Any, Decision]:
+        """The governed path for images and speech: inspect and mask the TEXT (the prompt,
+        the words to speak, voice instructions) before the provider sees it, reserve the
+        most the call can cost, try each route, then settle on what came back."""
+        pr = prepare(
+            ctx,
+            model=model,
+            messages=[{"role": role, "content": text} for role, text in texts],
+            max_tokens=None,
+            stream=False,
+            passthrough={},
+            idempotency_key=idempotency_key,
+            channel=Channel.API,
+            estimate=lambda d, chars: core.estimate_media_cost(d, kind, units, chars),
+        )
+        masked = [str(m["content"]) for m in pr.payload["messages"]]
+        last: ProviderError | None = None
+        for target in pr.targets:
+            try:
+                out = call(target, masked)
+            except ProviderError as e:
+                last = e
+                if e.retryable:
+                    continue
+                break
+            p = core.price_media(target, kind, count(out), pr.in_chars, usage_of(out))
+            core.settle(
+                pr.res,
+                ActualUsage(
+                    usage=p.usage,
+                    source=p.source,
+                    cost=p.cost,
+                    price_version=p.price_version,
+                    latency_ms=int((time.monotonic() - t0) * 1000),
+                    provider=target.provider_id,
+                ),
+            )
+            return out, pr.d
+        core.release(pr.res)
+        raise GatewayError(
+            502,
+            ReasonCode.PROVIDER_ERROR.value,
+            f"All provider routes failed ({last.status if last else 'n/a'}).",
+        )
+
+    def media_method(name: str) -> Callable[..., Any]:
+        fn = getattr(provider, name, None)
+        if fn is None:
+            raise GatewayError(501, "NOT_IMPLEMENTED", f"this gateway's provider has no {name}")
+        return cast(Callable[..., Any], fn)
+
+    @app.post("/v1/images/generations", response_model=None)
+    def image_generations(
+        body: ImagesBody,
+        authorization: Annotated[str | None, Header()] = None,
+        x_forwarded_for: Annotated[str | None, Header()] = None,
+        idempotency_key: Annotated[str | None, Header(max_length=200)] = None,
+    ) -> JSONResponse:
+        """Image generation, governed like chat (ADR-012): the prompt is inspected and
+        masked before the provider sees it; the model must be allowed for the AI system;
+        the budget is reserved for every requested image and settled on the images
+        returned (per image, or per token when the provider reports tokens). The images
+        themselves are not inspected."""
+        t0 = time.monotonic()
+        images = media_method("images")
+        ctx = caller(authorization, (x_forwarded_for or "").split(",")[0].strip() or None)
+        extra = body.model_dump(exclude_none=True, exclude={"model", "prompt"})
+        try:
+            data, d = run_media(
+                ctx, "image", body.model, [("user", body.prompt)], body.n, idempotency_key,
+                lambda target, texts: images(target, {**extra, "prompt": texts[0]}),
+                lambda out: len(out.get("data") or []),
+                lambda out: out.get("usage") if isinstance(out.get("usage"), dict) else None,
+                t0,
+            )  # fmt: skip
+        except Refusal as r:
+            return _with_headers(_error(r.status, r.code, r.message), r.decision)
+        return _with_headers(JSONResponse(data), d)
+
+    @app.post("/v1/audio/speech", response_model=None)
+    def audio_speech(
+        body: SpeechBody,
+        authorization: Annotated[str | None, Header()] = None,
+        x_forwarded_for: Annotated[str | None, Header()] = None,
+        idempotency_key: Annotated[str | None, Header(max_length=200)] = None,
+    ) -> Response:
+        """Text to speech, governed like chat (ADR-012): the text and the voice
+        instructions are inspected before the provider sees them. Masked personal data is
+        spoken as its placeholder: audio cannot be unmasked afterwards. Priced per 1M
+        characters."""
+        t0 = time.monotonic()
+        speech = media_method("speech")
+        ctx = caller(authorization, (x_forwarded_for or "").split(",")[0].strip() or None)
+        texts = [("user", body.input)]
+        if body.instructions:
+            texts.append(("system", body.instructions))
+        extra = body.model_dump(exclude_none=True, exclude={"model", "input", "instructions"})
+
+        def call(target: ProviderTarget, masked: list[str]) -> tuple[bytes, str]:
+            payload = {**extra, "input": masked[0]}
+            if len(masked) > 1:
+                payload["instructions"] = masked[1]
+            return cast(tuple[bytes, str], speech(target, payload))
+
+        try:
+            (audio, kind), d = run_media(
+                ctx, "speech", body.model, texts, 1, idempotency_key, call,
+                lambda out: 1, lambda out: None, t0,
+            )  # fmt: skip
+        except Refusal as r:
+            return _with_headers(_error(r.status, r.code, r.message), r.decision)
+        return _with_headers(Response(content=audio, media_type=kind), d)
+
+    @app.post("/v1/audio/transcriptions", response_model=None)
+    @app.post("/v1/audio/translations", response_model=None)
+    @app.post("/v1/images/edits", response_model=None)
+    @app.post("/v1/images/variations", response_model=None)
+    def media_input_not_offered() -> JSONResponse:
+        """Calls whose INPUT is audio or an image: Captain cannot inspect that input before
+        it reaches the provider, so they are refused rather than passed through unchecked."""
+        return _error(
+            501,
+            "NOT_SUPPORTED",
+            "Captain does not offer this: it cannot inspect audio or image input before it "
+            "reaches the provider. Image generation and text to speech are available.",
+        )
+
     def gemini_error(status: int, message: str, d: Decision | None = None) -> JSONResponse:
         from captain.integrations.api_gateway import gemini as G
 
@@ -1001,7 +1217,7 @@ def create_gateway_app(
         """Pre-submit check for the browser extension: would Captain allow this text to be
         sent to this AI website? The text is inspected (secrets, personal data, injection)
         and the answer is ALLOW, ALLOW_WITH_REDACTION (masked text returned) or BLOCK. The
-        decision is recorded on the BROWSER channel; the text itself is never stored.
+        decision is recorded on the BROWSER channel; only a refused text is kept (ADR-016).
 
         Honest limit: this governs what the extension submits through it. It cannot see
         another browser, another profile, a direct API call or a desktop app."""
@@ -1147,10 +1363,62 @@ def create_gateway_app(
             "via_captain": via_captain,
         }
 
+    @app.post("/v1/ide/report")
+    def ide_report(
+        body: IdeReport, authorization: Annotated[str | None, Header()] = None
+    ) -> dict[str, Any]:
+        """The editor extension's daily report about itself (ADR-010): extension and editor
+        versions, and setup problems only the editor can see. Recorded as `ide.reported`
+        evidence for the key's own person, never as AI use. The same report twice in a day
+        is recorded once; at most IDE_REPORTS_PER_DAY different ones per person a day."""
+        ctx = caller(authorization, None)
+        who = ctx.principal.id
+        day = datetime.now(UTC).date().isoformat()
+        problems = sorted(set(body.problems))
+        facts = [body.device, body.editor, body.editor_version, body.extension_version]
+        sig = hashlib.sha256("|".join([who, day, *facts, *problems]).encode()).hexdigest()
+        if not idem.claim("ide-report", f"{who}|{sig}", who, {}):
+            return {"recorded": False, "reason": "already reported today"}
+        slot = next(
+            (
+                f"{who}|{day}|{n}"
+                for n in range(IDE_REPORTS_PER_DAY)
+                if idem.claim("ide-report-slot", f"{who}|{day}|{n}", who, {})
+            ),
+            None,
+        )
+        if slot is None:
+            idem.delete("ide-report", f"{who}|{sig}")
+            raise GatewayError(429, ReasonCode.RATE_LIMITED.value, "Too many editor reports today.")
+        event = UsageEvent(
+            event_id=uuid5(NAMESPACE_URL, f"captain-ide-report|{sig}"),
+            trace_id=f"ide-{body.device[:12]}",
+            event_type=EventType.IDE_REPORTED,
+            channel=Channel.IDE,
+            coverage=CoverageClass.GOVERNED,
+            principal_id=who,
+            register_id=ctx.register_entry.id,
+            details={
+                "editor": body.editor,
+                "editor_version": body.editor_version,
+                "extension_version": body.extension_version,
+                "device": body.device[:16],
+                "problems": ",".join(problems) or None,
+            },
+        )
+        try:
+            core.record(event)
+        except CoreError:
+            # Not recorded: the editor may send it again, and it does not count today.
+            idem.delete("ide-report", f"{who}|{sig}")
+            idem.delete("ide-report-slot", slot)
+            raise
+        return {"recorded": True}
+
     return app
 
 
-R = TypeVar("R", JSONResponse, StreamingResponse)
+R = TypeVar("R", JSONResponse, StreamingResponse, Response)
 
 
 def _with_headers(resp: R, d: Decision) -> R:

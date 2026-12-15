@@ -43,6 +43,8 @@ class PolicyResult(BaseModel):
     # (ALLOW / REVIEW / BLOCK), so log mode can be measured. Empty when no check ran.
     purpose_mode: str = ""
     purpose_shadow: str = ""
+    # Echoed by a bundle that applied the company's own settings (ADR-017).
+    company_version: int | None = None
 
 
 class PolicyEngine(Protocol):
@@ -74,6 +76,7 @@ def build_input(
             "type": ctx.principal.type.value,
             "roles": sorted(ctx.principal.roles),
             "team_id": ctx.principal.team_id,
+            "attributes": dict(ctx.principal.attributes),
         },
         "register": {
             "id": entry.id,
@@ -82,6 +85,7 @@ def build_input(
             "allowed_models": sorted(entry.allowed_models),
             "allowed_tools": sorted(entry.allowed_tools),
             "high_risk": entry.eu_ai_act_high_risk,
+            "attributes": dict(entry.attributes),
         },
         "project_id": ctx.project_id,
         "application_id": ctx.application_id,

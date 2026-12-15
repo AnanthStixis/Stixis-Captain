@@ -8,6 +8,8 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from captain.core.guardrails import injection
 from captain.core.guardrails.detectors import RegexPiiDetector, SecretDetector
 
@@ -73,3 +75,22 @@ def test_rates_do_not_get_worse() -> None:
     assert got["SECRET"] == (1.0, 0.0)
     assert got["PII"][0] >= 0.57 and got["PII"][1] <= 0.05
     assert got["INJECTION"][0] >= 0.14 and got["INJECTION"][1] == 0.0
+
+
+def test_presidio_raises_the_pii_rate() -> None:
+    """With Presidio on (CAPTAIN_PRESIDIO=1): measured 83% caught. Every false alarm it
+    raises on this set is on a row holding a secret, so clean text must stay at none."""
+    pytest.importorskip("presidio_analyzer")
+    spacy = pytest.importorskip("spacy")
+    if not spacy.util.is_package("en_core_web_lg"):
+        pytest.skip("spaCy model en_core_web_lg is not installed")
+    from presidio_analyzer import AnalyzerEngine
+
+    from captain.core.guardrails.presidio import CombinedDetector, PresidioDetector
+
+    pii = CombinedDetector(RegexPiiDetector(), PresidioDetector(AnalyzerEngine()))
+    data = rows("golden_secrets_pii.jsonl")
+    want = [r for r in data if "PII" in r["expect"]]
+    caught = sum(1 for r in want if pii.detect(r["text"]))
+    assert caught / len(want) >= 0.82
+    assert [r["text"] for r in data if not r["expect"] and pii.detect(r["text"])] == []

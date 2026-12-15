@@ -33,6 +33,7 @@ import {
   IconBuildingSkyscraper,
   IconPlugConnected,
   IconPower,
+  IconRocket,
   IconScale,
   IconShieldCheck,
   IconBellRinging,
@@ -71,6 +72,7 @@ import { BudgetsPage } from "./pages/Budgets";
 import { EventsPage } from "./pages/Events";
 import { AiKeysPage } from "./pages/AiKeys";
 import { CompaniesPage } from "./pages/Companies";
+import { ReleasesPage } from "./pages/Releases";
 import { StixisDashboardPage } from "./pages/StixisDashboard";
 import { ConnectToolsPage } from "./pages/ConnectTools";
 import { KeysPage } from "./pages/Keys";
@@ -93,6 +95,7 @@ interface NavItem {
   group: string; // side menu group (see GROUPS in components/Shell)
   needs: string; // permission required to see the page
   element: JSX.Element;
+  hidden?: boolean; // not in the side menu or search; links to the page still work
 }
 
 // The pages this dashboard shows, in menu order; the first is the landing page. Every other
@@ -159,6 +162,7 @@ export const NAV: NavItem[] = [
   },
   {
     path: "/approvals",
+    hidden: true,
     group: "governance",
     label: "Approvals",
     icon: IconChecklist,
@@ -183,6 +187,7 @@ export const NAV: NavItem[] = [
   },
   {
     path: "/alerts",
+    hidden: true,
     group: "governance",
     label: "Alerts",
     icon: IconBellRinging,
@@ -223,6 +228,7 @@ export const NAV: NavItem[] = [
   },
   {
     path: "/observed",
+    hidden: true,
     group: "inventory",
     label: "Observed usage",
     icon: IconEye,
@@ -301,6 +307,14 @@ export const NAV: NavItem[] = [
     needs: "companies:write",
     element: <CompaniesPage />,
   },
+  {
+    path: "/releases",
+    group: "main",
+    label: "Releases (Stixis)",
+    icon: IconRocket,
+    needs: "companies:write",
+    element: <ReleasesPage />,
+  },
 ];
 
 /** /accept-invite#token=…: a one-time org-admin invite. The token travels in the URL
@@ -378,6 +392,7 @@ function AuthFrame({ children, footer }: { children: ReactNode; footer?: ReactNo
 const STIXIS_MENU = [
   { path: "/stixis", label: "Dashboard", group: "main" },
   { path: "/companies", label: "Companies", group: "main" },
+  { path: "/releases", label: "Releases", group: "main" },
   { path: "/users", label: "Stixis staff", group: "access" },
   { path: "/audit", label: "Audit", group: "reports" },
 ];
@@ -500,7 +515,7 @@ function Login({ onSignedIn }: { onSignedIn: () => void }) {
   });
   const stixisCfg = !!cfg.data?.stixis_console;
   return (
-    <AuthFrame footer="Captain records who used AI, what was decided and what it cost. The text people type and the AI's answers are never stored.">
+    <AuthFrame footer="Captain records who used AI, what was decided and what it cost. The AI's answers are never stored; the text of each request is kept, masked, for 30 days.">
       <Stack gap="lg">
         <div>
           <Title order={2} fz={22} lh="30px">
@@ -644,7 +659,7 @@ export function App() {
       roleLabel={roleText(me.data.roles, stixis)}
       stixis={stixis}
       canSetup={can(me.data, "org:write") && visible.some((n) => n.path === "/setup")}
-      items={visible.map((n) => ({
+      items={visible.filter((n) => !n.hidden).map((n) => ({
         path: n.path,
         label: n.label,
         icon: n.icon as Icon,

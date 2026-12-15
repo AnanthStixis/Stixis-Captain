@@ -19,6 +19,24 @@ function Start-Svc($name, $exe, $argList) {
 Start-Svc "opa" $opa @("run", "--server", "--addr=127.0.0.1:8181", "..\policies")
 Start-Svc "worker" $py @("-m", "captain.workers")
 Start-Svc "provider" $py @("-m", "uvicorn", "captain.devprovider:app", "--host", "127.0.0.1", "--port", "8090")
+
+# Guard model and Presidio, when they are installed (tools\guard-venv, tools\models). A value
+# you already set wins; what is set here is removed again at the end of this script.
+$guardPy = Join-Path $backend "..\tools\guard-venv\Scripts\python.exe"
+$guardModel = Join-Path $backend "..\tools\models\prompt-injection"
+$added = @()
+function Set-IfUnset($name, $value) {
+    if (-not (Test-Path "env:$name")) { Set-Item "env:$name" $value; $script:added += $name }
+}
+if ((Test-Path $guardPy) -and (Test-Path (Join-Path $guardModel "model.safetensors"))) {
+    Set-IfUnset "GUARD_MODEL_DIR" $guardModel
+    Start-Svc "guard" $guardPy @("-m", "uvicorn", "server:app", "--app-dir", "..\deploy\guard", "--host", "127.0.0.1", "--port", "8095")
+    Set-IfUnset "CAPTAIN_GUARD_URLS" "http://127.0.0.1:8095"
+    Set-IfUnset "CAPTAIN_GUARD_TIMEOUT_MS" "3000"
+}
+if (Test-Path (Join-Path $backend ".venv\Lib\site-packages\en_core_web_lg")) {
+    Set-IfUnset "CAPTAIN_PRESIDIO" "1"
+}
 Start-Sleep -Seconds 3
 $apps = @(
     @("core", "captain.api.core_http:create_app_from_env", 8080),
@@ -31,9 +49,10 @@ $apps = @(
 foreach ($a in $apps) {
     Start-Svc $a[0] $py @("-m", "uvicorn", "--factory", $a[1], "--host", "127.0.0.1", "--port", "$($a[2])")
 }
-Start-Sleep -Seconds 9
+Start-Sleep -Seconds 20
 foreach ($p in 8181, 8080, 8000, 8100, 8300) {
     try { $code = (Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$p/health" -TimeoutSec 3).StatusCode } catch { $code = "no answer" }
     Write-Host "port ${p}: $code"
 }
+foreach ($n in $added) { Remove-Item "env:$n" }
 Write-Host "Dashboard: http://127.0.0.1:8100   Gateway: http://127.0.0.1:8000"

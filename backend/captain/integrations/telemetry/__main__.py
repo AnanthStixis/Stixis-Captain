@@ -6,6 +6,8 @@
                   chatgpt_enterprise.py for the switch and the key settings). Run it once with
                   --shape --day YYYY-MM-DD first: it prints the answer's structure, no values.
     copilot       GitHub Copilot per-user usage     (env GITHUB_TOKEN; --org ORG)
+    cursor        Cursor team usage events          (env CURSOR_API_KEY)
+    claude-work   Claude Enterprise analytics       (env ANTHROPIC_ANALYTICS_KEY)
     csv           a vendor export plus a column mapping (--file F --mapping M.json)
     discovery     a proxy / DNS / IdP log export plus a mapping: records BYPASS_DETECTED
     desktop-mcp   MCP config files of desktop AI apps (--mcp-config F, --captain-host H):
@@ -40,10 +42,26 @@ from captain.integrations.telemetry.base import (
 from captain.integrations.telemetry.chatgpt_enterprise import from_settings as chatgpt_source
 from captain.integrations.telemetry.claude_analytics import ClaudeEnterpriseAnalytics
 from captain.integrations.telemetry.claude_code import ClaudeCodeAnalytics
+from captain.integrations.telemetry.claude_enterprise import (
+    ClaudeEnterpriseAnalytics as ClaudeWorkActivity,
+)
 from captain.integrations.telemetry.copilot import CopilotUsers
 from captain.integrations.telemetry.csv_import import read_csv
+from captain.integrations.telemetry.cursor import CursorUsage
 from captain.integrations.telemetry.desktop_mcp import scan_configs
 from captain.integrations.telemetry.discovery import read_discovery
+
+SOURCES = [
+    "claude-code",
+    "claude-work",  # per-person activity counters (no tokens, no cost)
+    "claude-enterprise",  # per-person, per-model tokens and cost
+    "chatgpt-enterprise",
+    "copilot",
+    "cursor",
+    "csv",
+    "discovery",
+    "desktop-mcp",
+]
 
 
 def _json_file(path: Path) -> Any:
@@ -58,18 +76,7 @@ def _days(end: date, n: int) -> list[date]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="captain-import", description=__doc__)
-    ap.add_argument(
-        "source",
-        choices=[
-            "claude-code",
-            "claude-enterprise",
-            "chatgpt-enterprise",
-            "copilot",
-            "csv",
-            "discovery",
-            "desktop-mcp",
-        ],
-    )
+    ap.add_argument("source", choices=SOURCES)
     ap.add_argument("--day", type=date.fromisoformat)
     ap.add_argument(
         "--shape",
@@ -120,6 +127,10 @@ def main(argv: list[str] | None = None) -> int:
                 if not env.get("ANTHROPIC_ADMIN_KEY"):
                     ap.error("set ANTHROPIC_ADMIN_KEY in the environment")
                 src = ClaudeCodeAnalytics(env["ANTHROPIC_ADMIN_KEY"])
+            elif a.source == "claude-work":
+                if not env.get("ANTHROPIC_ANALYTICS_KEY"):
+                    ap.error("set ANTHROPIC_ANALYTICS_KEY in the environment")
+                src = ClaudeWorkActivity(env["ANTHROPIC_ANALYTICS_KEY"])
             elif a.source == "claude-enterprise":
                 if not env.get("ANTHROPIC_ANALYTICS_KEY"):
                     ap.error("set ANTHROPIC_ANALYTICS_KEY in the environment")
@@ -132,6 +143,10 @@ def main(argv: list[str] | None = None) -> int:
                 if a.shape:
                     print(json.dumps(src.shape(end), indent=2))
                     return 0
+            elif a.source == "cursor":
+                if not env.get("CURSOR_API_KEY"):
+                    ap.error("set CURSOR_API_KEY in the environment")
+                src = CursorUsage(env["CURSOR_API_KEY"])
             else:
                 if not a.org or not env.get("GITHUB_TOKEN"):
                     ap.error("copilot needs --org and GITHUB_TOKEN in the environment")

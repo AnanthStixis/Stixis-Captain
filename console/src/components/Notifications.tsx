@@ -242,11 +242,11 @@ export function NotificationsMenu({ me }: { me: Me }) {
           )}
         </ScrollArea.Autosize>
         {me.permissions.includes("usage:read") && (
-          <Group justify="flex-end" px={20} py={10} style={{ borderTop: `1px solid ${C.line}`, background: C.subtle }}>
-            <Button component={Link} to="/alerts" onClick={close} variant="subtle" size="compact-sm">
-              View all alerts
+          <Box p={12} style={{ borderTop: `1px solid ${C.line}` }}>
+            <Button component={Link} to="/alerts" onClick={close} fullWidth radius="xl">
+              See all alerts
             </Button>
-          </Group>
+          </Box>
         )}
       </Popover.Dropdown>
     </Popover>

@@ -1,20 +1,18 @@
-import { Alert, Box, Button, Center, Group, Loader, Modal, Stack, Text, TextInput, Title } from "@mantine/core";
+import { Alert, Box, Button, Center, Group, Loader, Modal, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconAlertTriangle, IconCircleFilled, IconLock } from "@tabler/icons-react";
 import { useState, type ReactNode } from "react";
 
 import { ApiError } from "../api";
-import { C } from "../theme";
-import { DECISIONS, KpiCard, StatusBadge } from "./ui";
+import { C, TONES } from "../theme";
+import { DECISIONS, StatusBadge } from "./ui";
 
 /** The top of every page: title, a short description and the page's actions. */
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
   return (
-    <Group justify="space-between" align="flex-end" mb="lg" wrap="wrap" gap="md">
+    <Group justify="space-between" align="flex-start" mb="lg" wrap="wrap" gap="md">
       <Box miw={0} style={{ flex: "1 1 320px" }}>
-        <Title order={2} style={{ letterSpacing: "-0.01em" }}>
-          {title}
-        </Title>
+        <Title order={2}>{title}</Title>
         {description && (
           <Text c="dimmed" maw={760} mt={4}>
             {description}
@@ -58,8 +56,24 @@ export function QueryState({ isLoading, error, children }: { isLoading: boolean;
 
 /** A key figure without a trend (pages that show totals only). */
 export function StatCard({ label, value, hint, color }: { label: string; value: ReactNode; hint?: string; color?: string }) {
-  const tones: Record<string, string> = { red: "#B42318", yellow: "#8A5A00", orange: "#9C3B00", teal: "#0A6650", green: "#006C10" };
-  return <KpiCard label={label} value={value} note={hint} valueColor={color ? (tones[color] ?? color) : undefined} />;
+  // A pastel tile; the colours cycle across a row (styles.css). Red, yellow and green mean
+  // something, so a tile that needs attention takes that colour instead.
+  const sem = color ? { red: TONES.crit, yellow: TONES.warn, orange: TONES.warn, teal: TONES.good, green: TONES.good }[color] : undefined;
+  return (
+    <Paper radius="lg" p={20} className="cp-tile cp-tile-direct" style={sem ? { background: sem.bg, borderColor: sem.track } : undefined}>
+      <Text fz={14} c={C.secondary}>
+        {label}
+      </Text>
+      <Text className="tnum" fz={30} lh="38px" fw={700} mt={4} c={sem?.text ?? C.heading}>
+        {value}
+      </Text>
+      {hint && (
+        <Text fz={13} c={C.secondary} mt={2}>
+          {hint}
+        </Text>
+      )}
+    </Paper>
+  );
 }
 
 export function DecisionBadge({ value }: { value: string | null | undefined }) {

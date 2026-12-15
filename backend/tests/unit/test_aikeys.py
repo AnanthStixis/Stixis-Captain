@@ -290,3 +290,47 @@ def test_a_key_in_use_cannot_be_removed_until_its_models_are_switched_off() -> N
     assert m is not None and m.active is False  # soft: still there, switched off
     assert c.delete("/admin/v1/ai-keys/oa").json()["status"] == "removed"
     assert c.delete("/admin/v1/registry/model/nope").status_code == 404
+
+
+# --------------------------------------------------------- AWS KMS key wrapping (second cloud)
+
+
+class FakeKmsWrap:
+    """Follows boto3's KMS Encrypt / Decrypt shapes; the key stays inside it."""
+
+    def __init__(self) -> None:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        self._aes = AESGCM(bytes(range(32)))
+
+    def encrypt(
+        self, KeyId: str, Plaintext: bytes, EncryptionContext: dict[str, str]
+    ) -> dict[str, bytes]:  # noqa: N803, E501
+        assert EncryptionContext == {"purpose": "captain-dek"}
+        nonce = bytes(12)
+        return {"CiphertextBlob": nonce + self._aes.encrypt(nonce, Plaintext, KeyId.encode())}
+
+    def decrypt(
+        self, KeyId: str, CiphertextBlob: bytes, EncryptionContext: dict[str, str]
+    ) -> dict[str, bytes]:  # noqa: N803, E501
+        if EncryptionContext != {"purpose": "captain-dek"}:
+            raise RuntimeError("InvalidCiphertextException")
+        return {
+            "Plaintext": self._aes.decrypt(CiphertextBlob[:12], CiphertextBlob[12:], KeyId.encode())
+        }  # noqa: E501
+
+
+def test_company_ai_keys_can_be_wrapped_by_an_aws_kms_key() -> None:
+    from captain.core.secrets_store import AwsKmsWrapper, SecretsUnavailableError
+
+    arn = "arn:aws:kms:eu-central-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    wrapper = AwsKmsWrapper(FakeKmsWrap(), arn, "awskms-1234abcd-12ab-34cd-56ef-1234567890ab")
+    svc = SecretsService(InMemorySecretStore(), wrapper)
+    stored = svc.put("openai", KEY, "priya")
+    assert stored.wrap_key_id == "awskms-1234abcd-12ab-34cd-56ef-1234567890ab"
+    assert SecretsService(svc.store, wrapper).reveal(stored.id) == KEY  # another process
+    other = AwsKmsWrapper(FakeKmsWrap(), arn.replace("1234abcd", "99999999"), "awskms-other")
+    with pytest.raises(SecretsUnavailableError):
+        other.unwrap(stored.wrapped_dek)
+    with pytest.raises(ValueError):
+        build_wrapper("awskms:alias/captain-secrets")

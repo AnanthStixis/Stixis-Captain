@@ -21,7 +21,7 @@ Status: **Done** = built with automated tests (mock providers, not proof against
 | FR-11 | Hash-chained ledger, WORM anchor, verify | M | Done | `core/ledger` | `unit/test_ledger.py`, `integration/test_postgres.py` | Cloud WORM not run on a real account |
 | FR-12 | Logging by tier (full, redacted, metadata) with retention | M | Part | `core/ledger` | `unit/test_detected_evidence.py` | Metadata only, by choice. No full or redacted logging, no retention setting except for anchors |
 | FR-13 | Chargeback and invoice reconciliation | M | Done | `core/usage/reports.py` | `unit/test_reports.py`, `test_consumption.py` | No real invoice used |
-| FR-14 | Spend from coding tools and SaaS assistants | S | Part | `integrations/telemetry` | `unit/test_telemetry.py` | Claude Code, Copilot, CSV. No Cursor or ChatGPT Enterprise API |
+| FR-14 | Spend from coding tools and SaaS assistants | S | Part | `integrations/telemetry` | `unit/test_telemetry.py` | Claude Code, Copilot, Cursor, Claude Enterprise, CSV. No ChatGPT Enterprise API (export file only). No live vendor account tried |
 | FR-15 | Two-way AI Register sync | M | Part | `register_sync.py` | `unit/test_register_sync.py` | Import from a file only; no real Register API |
 | FR-16 | Evidence export mapped to NIST, ISO 42001, EU AI Act | M | Done | `core/reporting` | `unit/test_reporting.py` | Mapping awaits owner review |
 | FR-17 | Monthly report and board inputs | M | Done | `core/reporting/monthly.py` | `unit/test_reporting.py` | |
@@ -41,6 +41,11 @@ Status: **Done** = built with automated tests (mock providers, not proof against
 
 ## Later-phase items from `IMPLEMENTATION_PLAN.md` (E2, E3)
 
-Not built: attribute-based rules (ABAC), media APIs, a second cloud, SOC 2 track, a ServiceNow
-app, fleet release channels. Needs people or real systems: penetration test and retest, a real
+Built: attribute-based rules (ABAC, `docs/adr/0011-attribute-rules.md`); image generation and
+text to speech (`docs/adr/0012-media-apis.md`; transcription and image edits stay refused);
+release channels and version pinning (`docs/adr/0013-fleet-releases.md`); AWS as a second
+cloud (`docs/adr/0014-aws-second-cloud.md`, not yet validated or applied).
+Vendor importers for Cursor and Claude Enterprise, and a ChatGPT Enterprise export mapping.
+Written, not operated: SOC 2 control-to-evidence map (`docs/soc2-control-map.md`).
+Waiting for a decision: a ServiceNow app (`docs/adr/0015-servicenow-app.md`, proposed). Needs people or real systems: penetration test and retest, a real
 Azure install, client UAT.

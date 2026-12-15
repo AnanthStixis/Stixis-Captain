@@ -7,7 +7,6 @@ import {
   Group,
   Menu,
   Modal,
-  MultiSelect,
   NumberInput,
   ScrollArea,
   Select,
@@ -33,7 +32,7 @@ import {
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { api, type RegisterEntry } from "../api";
+import { api } from "../api";
 import { SafeDeleteModal } from "../components/SafeDelete";
 import { can, useMe } from "../App";
 import {
@@ -50,6 +49,17 @@ interface Price {
   model: string;
   input_usd_per_m: number;
   output_usd_per_m: number;
+  /** Media (ADR-012): image models without token usage, and speech. */
+  usd_per_image?: number | null;
+  usd_per_m_chars?: number | null;
+}
+
+/** The media part of a price, e.g. "$0.04 per image", or "" when there is none. */
+export function mediaPrice(p: Price | undefined): string {
+  const parts: string[] = [];
+  if (p?.usd_per_image != null) parts.push(`$${p.usd_per_image} per image`);
+  if (p?.usd_per_m_chars != null) parts.push(`$${p.usd_per_m_chars} per 1M characters`);
+  return parts.join(" · ");
 }
 
 const KINDS: { value: string; label: string; about: string }[] = [
@@ -149,14 +159,20 @@ function cell(c: string, v: unknown, first: boolean): ReactNode {
   return String(v);
 }
 
+const optionalNumber = (v: number | string | undefined) =>
+  v === undefined || v === "" ? null : Number(v);
+
 const setPrice = (
   alias: string,
   input: number | string,
   output: number | string,
+  media: { perImage?: number | string; perMChars?: number | string } = {},
 ) =>
   api.put(`/prices/${encodeURIComponent(alias)}`, {
     input_usd_per_m: Number(input),
     output_usd_per_m: Number(output),
+    usd_per_image: optionalNumber(media.perImage),
+    usd_per_m_chars: optionalNumber(media.perMChars),
   });
 
 export function RegistryPage() {
@@ -268,6 +284,11 @@ export function RegistryPage() {
                             {p ? (
                               <Text span size="sm" className="tnum">
                                 ${p.input_usd_per_m} · ${p.output_usd_per_m}
+                                {mediaPrice(p) && (
+                                  <Text span size="xs" c="dimmed" display="block">
+                                    {mediaPrice(p)}
+                                  </Text>
+                                )}
                               </Text>
                             ) : (
                               <StatusBadge tone="crit" icon={IconAlertTriangle} size="sm">
@@ -445,6 +466,8 @@ export function SetPrice({
   const [output, setOutput] = useState<number | string>(
     current?.output_usd_per_m ?? "",
   );
+  const [perImage, setPerImage] = useState<number | string>(current?.usd_per_image ?? "");
+  const [perMChars, setPerMChars] = useState<number | string>(current?.usd_per_m_chars ?? "");
   const [busy, setBusy] = useState(false);
   return (
     <Modal opened onClose={onClose} title={`Price of ${alias}`} centered>
@@ -455,6 +478,33 @@ export function SetPrice({
           onInput={setInput}
           onOutput={setOutput}
         />
+        <Stack gap={4}>
+          <Text size="sm" fw={500}>
+            Image and speech models (optional)
+          </Text>
+          <Text size="xs" c="dimmed">
+            For image models that report no tokens (for example dall-e-3), and for text to speech.
+            Leave empty for chat models. A price per image is used instead of token prices.
+          </Text>
+          <Group grow>
+            <NumberInput
+              label="Per image (US$)"
+              placeholder="e.g. 0.04"
+              min={0}
+              decimalScale={4}
+              value={perImage}
+              onChange={setPerImage}
+            />
+            <NumberInput
+              label="Per 1M characters (US$)"
+              placeholder="e.g. 15"
+              min={0}
+              decimalScale={4}
+              value={perMChars}
+              onChange={setPerMChars}
+            />
+          </Group>
+        </Stack>
         <Text size="xs" c="dimmed">
           A new price applies from now on; earlier calls keep the price they
           were costed with.
@@ -469,7 +519,7 @@ export function SetPrice({
             onClick={async () => {
               setBusy(true);
               try {
-                await setPrice(alias, input, output);
+                await setPrice(alias, input, output, { perImage, perMChars });
                 notifyOk("Price saved");
                 await qc.invalidateQueries({ queryKey: ["prices"] });
                 onClose();
@@ -494,21 +544,15 @@ const SUGGESTED: Record<string, string[]> = {
   anthropic: ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-1"],
 };
 
-/** Edit a model: what it can do and which AI uses may use it. The provider and the
- * provider's model name stay (a different model is a new entry); price has its own button. */
+/** Edit a model: what it can do. The provider and the provider's model name stay (a
+ * different model is a new entry); price has its own button, and which AI uses may use
+ * it is set on the AI Register only. */
 function EditModel({ model, onClose }: { model: Row; onClose: () => void }) {
   const qc = useQueryClient();
   const alias = String(model.alias);
-  const register = useQuery({
-    queryKey: ["register"],
-    queryFn: () => api.get<RegisterEntry[]>("/register"),
-  });
-  const active = (register.data ?? []).filter((r) => r.active);
   const [caps, setCaps] = useState<string[]>(
     Array.isArray(model.capabilities) ? (model.capabilities as string[]) : ["chat"],
   );
-  const [uses, setUses] = useState<string[] | null>(null);
-  const chosen = uses ?? active.filter((r) => r.allowed_models.includes(alias)).map((r) => r.id);
   const [busy, setBusy] = useState(false);
   return (
     <Modal opened onClose={onClose} title={`Edit ${alias}`} centered size="lg">
@@ -524,13 +568,6 @@ function EditModel({ model, onClose }: { model: Row; onClose: () => void }) {
             <Checkbox value="vision" label="Read images" />
           </Group>
         </Checkbox.Group>
-        <MultiSelect
-          label="Allowed for these AI uses"
-          description="Removing an AI use here stops its keys from using this model"
-          data={active.map((r) => ({ value: r.id, label: r.name }))}
-          value={chosen}
-          onChange={setUses}
-        />
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose}>
             Cancel
@@ -542,23 +579,8 @@ function EditModel({ model, onClose }: { model: Row; onClose: () => void }) {
               setBusy(true);
               try {
                 await api.put("/registry/model", { ...model, capabilities: caps });
-                for (const r of active) {
-                  const has = r.allowed_models.includes(alias);
-                  const want = chosen.includes(r.id);
-                  if (has === want) continue;
-                  await api.put(`/register/${r.id}`, {
-                    entry: {
-                      ...r,
-                      allowed_models: want
-                        ? [...r.allowed_models, alias]
-                        : r.allowed_models.filter((m) => m !== alias),
-                    },
-                    approval_ref: null,
-                  });
-                }
                 notifyOk(`${alias} saved`);
                 await qc.invalidateQueries({ queryKey: ["registry"] });
-                await qc.invalidateQueries({ queryKey: ["register"] });
                 onClose();
               } catch (e) {
                 notifyError(e);
@@ -581,10 +603,6 @@ export function AddModel({ onClose }: { onClose: () => void }) {
   const providers = useQuery({
     queryKey: ["registry", "provider"],
     queryFn: () => api.get<Row[]>("/registry/provider"),
-  });
-  const register = useQuery({
-    queryKey: ["register"],
-    queryFn: () => api.get<RegisterEntry[]>("/register"),
   });
   const [picked, setProvider] = useState<string | null>(null);
   // Only one provider: pick it for the admin.
@@ -611,7 +629,6 @@ export function AddModel({ onClose }: { onClose: () => void }) {
   const [model, setModel] = useState("");
   const alias = ""; // people use the provider's model name, e.g. gpt-4.1-mini
   const [caps, setCaps] = useState<string[]>(["chat", "streaming", "tools"]);
-  const [uses, setUses] = useState<string[] | null>(null);
   const [input, setInput] = useState<number | string>("");
   const [output, setOutput] = useState<number | string>("");
   const [busy, setBusy] = useState(false);
@@ -626,8 +643,6 @@ export function AddModel({ onClose }: { onClose: () => void }) {
   const prov = providers.data?.find((p) => p.id === provider);
   const kindOf = String(prov?.kind ?? "");
   const name = (alias.trim() || model.trim()).toLowerCase();
-  const activeUses = (register.data ?? []).filter((r) => r.active);
-  const chosenUses = uses ?? activeUses.map((r) => r.id);
   return (
     <Modal opened onClose={onClose} title="Add a model" centered size="lg">
       <Stack>
@@ -701,13 +716,6 @@ export function AddModel({ onClose }: { onClose: () => void }) {
               ?.source
           }
         />
-        <MultiSelect
-          label="Allow it for these AI uses"
-          description="Keys of these AI uses may then use this model"
-          data={activeUses.map((r) => ({ value: r.id, label: r.name }))}
-          value={chosenUses}
-          onChange={setUses}
-        />
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose}>
             Cancel
@@ -736,21 +744,9 @@ export function AddModel({ onClose }: { onClose: () => void }) {
                   targets: [name],
                 });
                 await setPrice(name, input, output);
-                for (const r of activeUses.filter(
-                  (x) =>
-                    chosenUses.includes(x.id) &&
-                    !x.allowed_models.includes(name),
-                ))
-                  await api.put(`/register/${r.id}`, {
-                    entry: {
-                      ...r,
-                      allowed_models: [...r.allowed_models, name],
-                    },
-                    approval_ref: null,
-                  });
-                notifyOk(`Model ${name} added`);
+                notifyOk(`Model ${name} added. Pick it in an AI use on the AI Register.`);
                 await qc.invalidateQueries({ queryKey: ["registry"] });
-                await qc.invalidateQueries({ queryKey: ["register"] });
+                await qc.invalidateQueries({ queryKey: ["readiness"] });
                 await qc.invalidateQueries({ queryKey: ["prices"] });
                 onClose();
               } catch (e) {

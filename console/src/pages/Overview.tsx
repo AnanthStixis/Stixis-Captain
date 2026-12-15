@@ -10,6 +10,7 @@ import {
   IconChecklist,
   IconChevronDown,
   IconCoin,
+  IconShieldCheck,
   IconDownload,
   IconEyeOff,
   IconKey,
@@ -38,6 +39,7 @@ const PERIODS = [
 export const REASON_SHORT: Record<string, string> = {
   MODEL_NOT_ALLOWED: "Model not approved",
   TOOL_NOT_ALLOWED: "Tool not allowed",
+  ATTRIBUTE_RULE_BLOCKED: "Attribute rule",
   BUDGET_EXHAUSTED: "Over a budget limit",
   BUDGET_NOT_CONFIGURED: "No budget set",
   SECRET_DETECTED: "Password or secret",
@@ -156,6 +158,7 @@ export function OverviewPage() {
       <QueryState isLoading={q.isLoading} error={q.error}>
         {o && (
           <Stack gap="lg">
+            <Hero o={o} label={period.label.toLowerCase()} />
             <Kpis o={o} p={p} days={n} />
             <Grid gutter={20}>
               <Grid.Col span={{ base: 12, xl: can(me, "budget:read") ? 8 : 12 }}>
@@ -183,6 +186,35 @@ export function OverviewPage() {
   );
 }
 
+// ---------------------------------------------------------------- top band
+/** What Captain did in the period, in one line; only figures from the report. */
+function Hero({ o, label }: { o: Overview; label: string }) {
+  const refused = sum(o.refusals_by_reason);
+  const hidden = o.decisions.ALLOW_WITH_REDACTION ?? 0;
+  return (
+    <section className="cp-hero" aria-label="Summary">
+      <span className="cp-hero-mark" aria-hidden>
+        <IconShieldCheck size={30} stroke={1.9} />
+      </span>
+      <Box miw={0} style={{ flex: "1 1 280px" }}>
+        <h2>{o.governed_calls === 0 ? "Captain is ready to check every request" : "Captain checked every request"}</h2>
+        <Text fz={14} mt={4} c={C.body}>
+          {o.governed_calls === 0
+            ? `No AI calls in the ${label}. Connect a tool to start.`
+            : `${o.governed_calls.toLocaleString()} AI calls in the ${label}: ${refused.toLocaleString()} stopped and ${hidden.toLocaleString()} with personal data hidden.`}
+        </Text>
+      </Box>
+      <Group gap={8} wrap="wrap">
+        <span className="cp-hero-chip">{refused.toLocaleString()} stopped</span>
+        <span className="cp-hero-chip">{hidden.toLocaleString()} data hidden</span>
+        <Button component={Link} to="/activity" rightSection={<IconArrowRight size={16} />}>
+          See the activity
+        </Button>
+      </Group>
+    </section>
+  );
+}
+
 // ------------------------------------------------------------ key figures
 function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: number }) {
   const filled = useMemo(() => fillDays(o.daily, days), [o.daily, days]);
@@ -190,7 +222,7 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
   const hidden = o.decisions.ALLOW_WITH_REDACTION ?? 0;
   const before = p && {
     spend: p.spend_micros - o.spend_micros,
-    calls: p.ai_calls - o.ai_calls,
+    calls: p.governed_calls - o.governed_calls,
     refused: sum(p.refusals_by_reason) - refused,
     hidden: (p.decisions.ALLOW_WITH_REDACTION ?? 0) - hidden,
   };
@@ -198,8 +230,10 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
   return (
     <SimpleGrid cols={{ base: 1, xs: 2, lg: 4 }} spacing={20}>
       <KpiCard
+        to={`/usage?days=${days}`}
         label="AI spend"
         icon={IconCoin}
+        tone="info"
         value={moneyShort(o.spend_micros)}
         spark={filled.map((d) => d.spend_micros)}
         sparkLabel="Spend per day"
@@ -207,17 +241,21 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
         note={o.estimated_spend_micros ? `${vs} · incl. ${money(o.estimated_spend_micros)} estimated` : vs}
       />
       <KpiCard
-        label="AI calls"
+        to={`/activity?days=${days}`}
+        label="Governed calls"
         icon={IconActivity}
-        value={o.ai_calls.toLocaleString()}
-        spark={filled.map((d) => d.ai_calls)}
-        sparkLabel="AI calls per day"
-        delta={<Delta pct={change(o.ai_calls, before?.calls)} good={before ? o.ai_calls >= before.calls : null} />}
+        tone="good"
+        value={o.governed_calls.toLocaleString()}
+        spark={filled.map((d) => d.calls)}
+        sparkLabel="Governed calls per day"
+        delta={<Delta pct={change(o.governed_calls, before?.calls)} good={before ? o.governed_calls >= before.calls : null} />}
         note={vs}
       />
       <KpiCard
+        to={`/activity?days=${days}&decision=BLOCK`}
         label="Stopped by Captain"
         icon={IconBan}
+        tone="crit"
         value={refused.toLocaleString()}
         spark={filled.map((d) => d.refused)}
         sparkLabel="Calls stopped per day"
@@ -225,8 +263,10 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
         note={vs}
       />
       <KpiCard
+        to={`/activity?days=${days}&decision=ALLOW_WITH_REDACTION`}
         label="Messages with data hidden"
         icon={IconEyeOff}
+        tone="warn"
         value={hidden.toLocaleString()}
         delta={<Delta pct={change(hidden, before?.hidden)} good={null} />}
         note={vs}
@@ -273,7 +313,7 @@ function SpendChart({ o, days }: { o: Overview; days: number }) {
           h={260}
           data={data}
           dataKey="day"
-          series={[{ name: show, color: "indigo.5", label: show === "spend" ? "Spend" : "AI calls" }]}
+          series={[{ name: show, color: "indigo.8", label: show === "spend" ? "Spend" : "AI calls" }]}
           valueFormatter={fmt}
           gridAxis="y"
           tickLine="none"

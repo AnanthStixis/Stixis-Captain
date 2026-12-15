@@ -121,6 +121,8 @@ class GuardrailService:
         self._run_injection_patterns(contents, report)
         if check_personal_use:
             self._run_personal_use(contents, purpose, report)
+        turn = person_turn(contents)
+        start = turn[0][0] if turn else 0
         for i, c in enumerate(contents):
             if c.text is None:  # hash-only content cannot be inspected; policy sees no findings
                 continue
@@ -128,7 +130,7 @@ class GuardrailService:
                 continue
             for d in (self._secrets, self._pii, self._banned):
                 report.findings += to_findings(d.detect(c.text), d.name, i)
-            if tier in GUARD_TIERS:
+            if tier in GUARD_TIERS and _guard_reads(c, before_turn=i < start):
                 self._run_guard(c, i, report)
         return report
 
@@ -250,6 +252,15 @@ class GuardrailService:
                     score=s.unsafe,
                 )  # fmt: skip
             )
+
+
+def _guard_reads(c: ContentRef, *, before_turn: bool) -> bool:
+    """What the guard model scores. Not the application's own instructions or the model's
+    replies: an injection classifier reads any instruction as an attack. Not earlier turns,
+    so one refused message does not block the rest of the conversation."""
+    if c.trusted and c.role in ("system", "assistant"):
+        return False
+    return not (before_turn and c.role in ("user", "tool"))
 
 
 def apply_redaction(

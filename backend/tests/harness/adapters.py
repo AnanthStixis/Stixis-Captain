@@ -87,7 +87,12 @@ class CaptainCoreHarness:
         p = ctx.principal
         infra.identity_store.put_principal(
             PrincipalRecord(
-                id=p.id, type=p.type.value, org_id=p.org_id, display_name=p.id, team_id=p.team_id
+                id=p.id,
+                type=p.type.value,
+                org_id=p.org_id,
+                display_name=p.id,
+                team_id=p.team_id,
+                attributes=dict(p.attributes),
             )
         )
         self.built.register.upsert(ctx.register_entry)

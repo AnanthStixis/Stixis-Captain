@@ -1,8 +1,9 @@
 {
   "bundle": {
     "name": "captain-tier-policies",
-    "version": "0.5.0"
+    "version": "0.7.0"
   },
+  "configurable": true,
   "tiers": {
     "TIER_1": {
       "secrets": "block",
@@ -113,5 +114,6 @@
     "CLINICAL": "patient or clinical records",
     "PERSONAL": "a personal matter"
   },
-  "tools": {}
+  "tools": {},
+  "attribute_rules": []
 }

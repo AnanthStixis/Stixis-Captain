@@ -21,6 +21,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
@@ -47,6 +48,7 @@ principals = Table(
     Column("roles", ARRAY(String(64)), nullable=False, server_default="{}"),
     Column("active", Boolean, nullable=False, server_default="true"),
     Column("job_title", String(128)),
+    Column("attributes", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
 )  # fmt: skip
 
 virtual_keys = Table(
@@ -174,6 +176,8 @@ model_prices = Table(
     Column("cached_input_per_m", BigInteger),
     Column("cache_write_per_m", BigInteger),
     Column("currency", String(3), nullable=False),
+    Column("per_image", BigInteger),  # media prices (ADR-012)
+    Column("per_m_chars", BigInteger),
 )  # fmt: skip
 
 # ---------------------------------------------------------------- ledger (C8)
@@ -255,7 +259,7 @@ budget_alert_marks = Table(
     Column("at", TS, nullable=False),
 )  # fmt: skip
 
-# ------------------------------------- networks a key was used from (rev 0014)
+# ------------------------------------- networks a key was used from (rev 0019)
 key_addresses = Table(
     "key_addresses", metadata,
     Column("key_id", String(64), primary_key=True),
@@ -324,6 +328,48 @@ cp_companies = Table(
     Column("updated_at", TS, nullable=False),
 )  # fmt: skip
 
+# Release channels (ADR-013): the version Stixis has set for each channel.
+cp_release_channels = Table(
+    "cp_release_channels", metadata,
+    Column("name", String(16), primary_key=True),
+    Column("doc", JSONB, nullable=False),
+    Column("updated_at", TS, nullable=False),
+)  # fmt: skip
+
+# Text of refused requests (ADR-016): encrypted, short-lived, one row per refused request.
+rejected_requests = Table(
+    "rejected_requests", metadata,
+    Column("request_id", String(64), primary_key=True),
+    Column("principal_id", String(128), nullable=False, index=True),
+    Column("at", TS, nullable=False, index=True),
+    Column("ciphertext", LargeBinary, nullable=False),
+    Column("nonce", LargeBinary, nullable=False),
+    Column("wrapped_dek", LargeBinary, nullable=False),
+)  # fmt: skip
+
+# A company's own policy settings (ADR-017): every version is kept.
+policy_settings = Table(
+    "policy_settings", metadata,
+    Column("version", Integer, primary_key=True, autoincrement=False),
+    Column("tiers", JSONB, nullable=False),
+    Column("changed_by", String(128), nullable=False),
+    Column("at", TS, nullable=False),
+    Column("reason", String(500), nullable=False, server_default=""),
+    Column("approval_ref", String(200)),
+)  # fmt: skip
+
+policy_documents = Table(
+    "policy_documents", metadata,
+    Column("id", String(64), primary_key=True),
+    Column("version", Integer, nullable=False),
+    Column("filename", String(200), nullable=False),
+    Column("content_type", String(100), nullable=False),
+    Column("size", Integer, nullable=False),
+    Column("uploaded_by", String(128), nullable=False),
+    Column("at", TS, nullable=False),
+    Column("data", LargeBinary, nullable=False),
+)  # fmt: skip
+
 APPEND_ONLY_TABLES = ("evidence_ledger",)
 
 # Tables created by later migrations. Revision 0001 must not create them.
@@ -337,5 +383,8 @@ TABLES_SINCE = {
     "0010": ("organization",),
     "0011": ("provider_secrets",),
     "0012": ("cp_companies",),
-    "0014": ("key_addresses",),
+    "0016": ("cp_release_channels",),
+    "0017": ("rejected_requests",),
+    "0018": ("policy_settings", "policy_documents"),
+    "0019": ("key_addresses",),
 }

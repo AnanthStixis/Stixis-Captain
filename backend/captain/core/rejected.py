@@ -1,0 +1,172 @@
+"""What was sent in a request, so the org admin can see why it was decided as it was (ADR-016).
+
+The only place Captain keeps any request text. Every request, allowed or refused; only the
+person's own latest message (or a tool call's arguments), never the AI's answer; passwords,
+secrets and personal data the detectors find are masked BEFORE storing; encrypted like the
+company's AI keys; gone after `days` (default 30) and when the person is erased.
+
+Masking is only as good as the detectors: it cannot promise that no personal detail is
+left. If masking fails, nothing is stored.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from captain.core.guardrails.masking import MaskMap
+from captain.core.guardrails.service import GuardrailService, apply_redaction
+from captain.core.models import ContentRef, GovernanceRequest, RiskTier
+from captain.core.secrets_store import KeyWrapper
+
+log = logging.getLogger(__name__)
+
+MAX_WAITING = 200
+MAX_CHARS = 8000  # enough to see why; not a transcript
+
+
+@dataclass(frozen=True)
+class RejectedInput:
+    request_id: str
+    principal_id: str
+    at: datetime
+    ciphertext: bytes
+    nonce: bytes
+    wrapped_dek: bytes
+
+
+class RejectedStore(Protocol):
+    def put(self, r: RejectedInput) -> None: ...
+    def get(self, request_id: str) -> RejectedInput | None: ...
+    def delete_for(self, principal_id: str) -> int: ...
+    def delete_before(self, when: datetime) -> int: ...
+
+
+class InMemoryRejectedStore:
+    def __init__(self) -> None:
+        self.rows: dict[str, RejectedInput] = {}
+
+    def put(self, r: RejectedInput) -> None:
+        self.rows[r.request_id] = r
+
+    def get(self, request_id: str) -> RejectedInput | None:
+        return self.rows.get(request_id)
+
+    def delete_for(self, principal_id: str) -> int:
+        return self._drop(lambda r: r.principal_id == principal_id)
+
+    def delete_before(self, when: datetime) -> int:
+        return self._drop(lambda r: r.at < when)
+
+    def _drop(self, gone: Callable[[RejectedInput], bool]) -> int:
+        ids = [k for k, r in list(self.rows.items()) if gone(r)]
+        for k in ids:
+            self.rows.pop(k, None)
+        return len(ids)
+
+
+def _sent(request: GovernanceRequest) -> str:
+    """The person's latest message; else the last content; else the tool call."""
+    texts = [c for c in request.contents if c.text is not None]
+    own = [c for c in texts if c.role == "user"]
+    parts = []
+    if request.tool:
+        args = json.dumps(request.tool_arguments or {}, ensure_ascii=False, default=str)
+        parts.append(f"Tool: {request.tool}\n{args}")
+    if own or texts:
+        parts.append((own or texts)[-1].text or "")
+    return "\n".join(parts).strip()
+
+
+class RejectedLog:
+    def __init__(
+        self,
+        store: RejectedStore,
+        wrapper: KeyWrapper,
+        guardrails: GuardrailService,
+        days: int = 30,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        background: bool = False,
+    ) -> None:
+        self._store = store
+        self._wrap = wrapper
+        self._guardrails = guardrails
+        self.days = days
+        self._now = clock
+        # Masking runs every detector: for allowed calls that must not slow the answer.
+        self._pool = ThreadPoolExecutor(2, "captain-input-log") if background else None
+        self._waiting = 0
+
+    def capture(self, request: GovernanceRequest) -> None:
+        """Keep what a request sent. Never raises, and never holds up the call."""
+        if self._pool is None:
+            self._keep(request)
+        elif self._waiting < MAX_WAITING:
+            self._waiting += 1
+            self._pool.submit(self._keep_then_free, request)
+        else:
+            log.warning("a request's text was not kept (too many waiting)")
+
+    def _keep_then_free(self, request: GovernanceRequest) -> None:
+        try:
+            self._keep(request)
+        finally:
+            self._waiting -= 1
+
+    def _keep(self, request: GovernanceRequest) -> None:
+        try:
+            text = self._masked(_sent(request))
+            if not text:
+                return
+            request_id = str(request.request_id)
+            dek = AESGCM.generate_key(256)
+            nonce = os.urandom(12)
+            # The request id is bound in, so a row cannot be moved to another request.
+            ct = AESGCM(dek).encrypt(nonce, text.encode(), request_id.encode())
+            now = self._now()
+            self._store.put(RejectedInput(
+                request_id, request.context.principal.id, now, ct, nonce, self._wrap.wrap(dek),
+            ))  # fmt: skip
+            self.purge()
+        except Exception as e:  # noqa: BLE001 - and never log the text
+            log.warning("a request's text was not kept (%s)", type(e).__name__)
+
+    def _masked(self, text: str) -> str:
+        if not text:
+            return ""
+        content = (ContentRef(text=text, role="user"),)
+        # Strictest tier: every detector runs.
+        report = self._guardrails.inspect(content, RiskTier.TIER_1, check_personal_use=False)
+        if report.oversize:
+            return ""
+        masked = apply_redaction(content, report.findings, MaskMap())[0].text or ""
+        return masked[:MAX_CHARS]
+
+    def read(self, request_id: str) -> dict[str, Any] | None:
+        self.purge()
+        r = self._store.get(request_id)
+        if r is None:
+            return None
+        dek = self._wrap.unwrap(r.wrapped_dek)
+        text = AESGCM(dek).decrypt(r.nonce, r.ciphertext, r.request_id.encode()).decode()
+        return {
+            "request_id": r.request_id,
+            "text": text,
+            "stored_at": r.at.isoformat(),
+            "expires_at": (r.at + timedelta(days=self.days)).isoformat(),
+        }
+
+    def forget(self, principal_id: str) -> int:
+        """Erasure (ADR-005): everything kept from this person."""
+        return self._store.delete_for(principal_id)
+
+    def purge(self) -> int:
+        return self._store.delete_before(self._now() - timedelta(days=self.days))

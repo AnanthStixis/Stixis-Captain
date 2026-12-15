@@ -77,12 +77,22 @@ def prices() -> PriceCatalog:
     return c
 
 
+MEDIA = ("image-fixed", "image-tok", "tts")
+
+
 def gateway(
     tier: RiskTier = RiskTier.TIER_3, budget: int = 10_000_000, policy: Any = None
 ) -> tuple[CaptainCoreHarness, TestClient, dict[str, str]]:
     h = CaptainCoreHarness()
     m = h.core.m
     m.registry, m.prices = registry(), prices()
+    # Media models (ADR-012): priced per image, per token, and per 1M characters.
+    for alias, pm in (("image-fixed", "mock-image"), ("image-tok", "mock-image-tokens"),
+                      ("tts", "mock-tts")):  # fmt: skip
+        m.registry.upsert_model(ModelEntry(alias, "mock", pm, "eu"))
+    m.prices.add(ModelPrice("image-fixed", "mock", "v1", T0, 0, 0, per_image=40_000))
+    m.prices.add(ModelPrice("image-tok", "mock", "v1", T0, 5_000_000, 40_000_000))
+    m.prices.add(ModelPrice("tts", "mock", "v1", T0, 0, 0, per_m_chars=15_000_000))
     if policy:
         m.policy = policy
     from captain.core.guardrails.service import GuardrailService
@@ -92,7 +102,7 @@ def gateway(
     ctx = ctx.model_copy(
         update={
             "register_entry": ctx.register_entry.model_copy(
-                update={"allowed_models": frozenset(ALIASES)}
+                update={"allowed_models": frozenset(ALIASES + MEDIA)}
             )
         }
     )
@@ -337,7 +347,7 @@ def test_ide_continue_config_lists_allowed_models_without_the_key() -> None:
     r = c.get("/v1/ide/continue", headers=hdr)
     assert r.status_code == 200
     cfg = yaml.safe_load(r.text)
-    assert {m["model"] for m in cfg["models"]} == set(ALIASES)
+    assert {m["model"] for m in cfg["models"]} == set(ALIASES + MEDIA)
     assert all(m["provider"] == "openai" and m["apiBase"].endswith("/v1") for m in cfg["models"])
     assert hdr["Authorization"][7:] not in r.text
     assert c.get("/v1/ide/continue").status_code == 401
@@ -561,3 +571,223 @@ def test_the_limit_is_per_scope_so_another_caller_is_not_slowed() -> None:
     assert all(
         tc.post("/v1/chat/completions", headers=hdr, json=body).status_code == 200 for _ in range(3)
     )
+
+
+# ------------------------------------------------- editor extension (ADR-010)
+REPORT = {"extension_version": "0.2.0", "editor": "vscode", "editor_version": "1.96.2",
+          "device": "ab" * 16, "problems": ["project_mismatch"]}  # fmt: skip
+
+
+def test_status_lists_the_emergency_stops_that_affect_the_caller() -> None:
+    from captain.core.identity.killswitch import KillScope
+
+    h, c, hdr = gateway()
+    assert c.get("/v1/governance/status", headers=hdr).json()["stops"] == []
+    for scope, target in (
+        (KillScope.CHANNEL, "API"),
+        (KillScope.MODEL, "claude-sonnet"),  # one of this caller's models
+        (KillScope.MODEL, "gpt-unrelated"),  # not one of them
+        (KillScope.PRINCIPAL, "someone-else"),
+        (KillScope.PROJECT, "proj-1"),  # this caller's project
+    ):
+        h.core.kill(scope, target, f"stop {target}", "admin-1")
+    stops = c.get("/v1/governance/status", headers=hdr).json()["stops"]
+    assert sorted((s["scope"], s["target"]) for s in stops) == [
+        ("channel", "API"), ("model", "claude-sonnet"), ("project", "proj-1")]  # fmt: skip
+    assert {s["reason"] for s in stops} == {"stop API", "stop claude-sonnet", "stop proj-1"}
+    assert all(s["since"] for s in stops)
+    assert "admin-1" not in json.dumps(stops)  # who switched it on is not shown
+    h.core.unkill(KillScope.PROJECT, "proj-1", "done", "admin-1")
+    stops = c.get("/v1/governance/status", headers=hdr).json()["stops"]
+    assert ("project", "proj-1") not in {(s["scope"], s["target"]) for s in stops}
+
+
+def test_status_says_where_agent_tools_are_served() -> None:
+    h, c, hdr = gateway()
+    assert c.get("/v1/governance/status", headers=hdr).json()["mcp_url"] is None
+    provider = OpenAICompatibleClient(FixedSecrets(), transport=mock_transport())
+    app = create_gateway_app(h.core, provider, mcp_url="https://captain.abc.example/mcp")
+    s = TestClient(app).get("/v1/governance/status", headers=hdr).json()
+    assert s["mcp_url"] == "https://captain.abc.example/mcp"
+
+
+def test_an_editor_reports_its_version_once_a_day_as_evidence_about_itself() -> None:
+    h, c, hdr = gateway()
+    assert c.post("/v1/ide/report", headers=hdr, json=REPORT).json() == {"recorded": True}
+    again = c.post("/v1/ide/report", headers=hdr, json=REPORT).json()
+    assert again["recorded"] is False
+    (b,) = [b for t, b in ledger_types(h) if t == "ide.reported"]
+    assert b["principal_id"] == "app" and b["register_id"] == "AI-app"
+    assert b["channel"] == "IDE" and b["usage"] is None  # not AI use, nothing charged
+    assert b["details"] == {"editor": "vscode", "editor_version": "1.96.2",
+                            "extension_version": "0.2.0", "device": "ab" * 8,
+                            "problems": "project_mismatch"}  # fmt: skip
+    newer = {**REPORT, "extension_version": "0.2.1", "problems": []}  # updated the same day
+    assert c.post("/v1/ide/report", headers=hdr, json=newer).json() == {"recorded": True}
+    assert sum(1 for t, _ in ledger_types(h) if t == "ide.reported") == 2
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {**REPORT, "folder": "C:/work/payments"},  # nothing beyond the closed format
+        {**REPORT, "device": "LAPTOP-RAVI"},  # a hash, never a machine name
+        {**REPORT, "problems": ["anything_else"]},
+        {**REPORT, "editor_version": "1.96 <script>"},
+        {**REPORT, "editor": "notepad"},
+    ],
+)
+def test_an_editor_report_is_metadata_only(bad: dict[str, Any]) -> None:
+    h, c, hdr = gateway()
+    assert c.post("/v1/ide/report", headers=hdr, json=bad).status_code == 422
+    assert c.post("/v1/ide/report", json=REPORT).status_code == 401
+    assert not [t for t, _ in ledger_types(h) if t == "ide.reported"]
+
+
+def test_editor_reports_are_capped_per_person_and_day() -> None:
+    from captain.integrations.api_gateway.app import IDE_REPORTS_PER_DAY
+
+    h, c, hdr = gateway()
+    for n in range(IDE_REPORTS_PER_DAY):
+        r = c.post("/v1/ide/report", headers=hdr, json={**REPORT, "device": f"{n:032x}"})
+        assert r.status_code == 200, r.text
+    r = c.post("/v1/ide/report", headers=hdr, json={**REPORT, "device": "f" * 32})
+    assert r.status_code == 429 and r.json()["error"]["code"] == "RATE_LIMITED"
+    assert sum(1 for t, _ in ledger_types(h) if t == "ide.reported") == IDE_REPORTS_PER_DAY
+
+
+def test_a_report_that_could_not_be_recorded_can_be_sent_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from captain.core.decision_api import EvidenceUnavailableError
+    from captain.integrations.api_gateway.app import IDE_REPORTS_PER_DAY
+
+    h, c, hdr = gateway()
+    real = h.core.record
+
+    def broken(_event: Any) -> Any:
+        raise EvidenceUnavailableError("ledger unavailable")
+
+    monkeypatch.setattr(h.core, "record", broken)
+    for _ in range(IDE_REPORTS_PER_DAY + 1):  # failures do not use up the day's reports
+        assert c.post("/v1/ide/report", headers=hdr, json=REPORT).status_code == 503
+    monkeypatch.setattr(h.core, "record", real)
+    assert c.post("/v1/ide/report", headers=hdr, json=REPORT).json() == {"recorded": True}
+
+
+def test_status_refuses_a_retired_system_with_a_reason_the_extension_shows() -> None:
+    h, c, hdr = gateway()
+    reg = h.built.register
+    entry = reg.get("AI-app")
+    assert entry is not None
+    reg.upsert(entry.model_copy(update={"active": False}))
+    r = c.get("/v1/governance/status", headers=hdr)
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "CONTEXT_UNRESOLVED"
+    assert "retired" in r.json()["error"]["message"]
+
+
+# --------------------------------------------------------- images and speech (ADR-012)
+
+
+def settled(h: CaptainCoreHarness) -> list[dict[str, Any]]:
+    return [b["usage"] for t, b in ledger_types(h) if t == "usage.settled"]
+
+
+def test_images_are_governed_and_charged_per_image_returned() -> None:
+    h, tc, hdr = gateway()
+    r = tc.post(
+        "/v1/images/generations",
+        headers=hdr,
+        json={
+            "model": "image-fixed",
+            "prompt": "a lighthouse at dawn",
+            "n": 2,
+            "size": "1024x1024",
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert len(r.json()["data"]) == 2 and r.json()["data"][0]["b64_json"]
+    assert r.headers["x-captain-decision"] and r.headers["x-captain-request-id"]
+    assert settled(h)[-1]["cost"] == 2 * 40_000
+    assert settled(h)[-1]["source"] == "PROVIDER_REPORTED"  # the images the provider returned
+    assert h.budget("org:org-1") == {**h.budget("org:org-1"), "spent": 80_000, "reserved": 0}
+
+
+def test_token_priced_images_settle_on_the_tokens_the_provider_reports() -> None:
+    h, tc, hdr = gateway()
+    r = tc.post("/v1/images/generations", headers=hdr,
+                json={"model": "image-tok", "prompt": "a lighthouse at dawn"})  # fmt: skip
+    assert r.status_code == 200, r.text
+    usage = settled(h)[-1]
+    # 20 characters → 5 input tokens at $5/M, 272 image tokens at $40/M (mock-image-tokens).
+    assert usage["cost"] == -(-(5 * 5_000_000 + 272 * 40_000_000) // 1_000_000)
+    assert usage["source"] == "PROVIDER_REPORTED"
+    assert h.budget("org:org-1")["reserved"] == 0
+
+
+def test_an_image_prompt_is_masked_before_the_provider_sees_it() -> None:
+    body = {"model": "image-fixed", "prompt": "a poster for bob@example.com"}
+    _, tc_open, hdr_open = gateway()
+    _, tc_mask, hdr_mask = gateway(policy=RedactPolicy())
+    raw = tc_open.post("/v1/images/generations", headers=hdr_open, json=body)
+    masked = tc_mask.post("/v1/images/generations", headers=hdr_mask, json=body)
+    assert raw.status_code == masked.status_code == 200
+    assert masked.headers["x-captain-decision"] == "ALLOW_WITH_REDACTION"
+    # The mock image depends on the exact prompt it received.
+    assert raw.json()["data"][0]["b64_json"] != masked.json()["data"][0]["b64_json"]
+
+
+def test_speech_returns_audio_and_is_charged_per_character() -> None:
+    h, tc, hdr = gateway()
+    r = tc.post(
+        "/v1/audio/speech",
+        headers=hdr,
+        json={"model": "tts", "input": "Hello team", "voice": "alloy", "response_format": "wav"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.content.startswith(b"MOCKAUDIO") and r.headers["content-type"] == "audio/wav"
+    assert r.headers["x-captain-decision"]
+    usage = settled(h)[-1]
+    assert usage["cost"] == -(-10 * 15_000_000 // 1_000_000)  # 10 characters at $15 per 1M
+    assert usage["source"] == "ESTIMATED"  # computed from the characters: not reported
+    assert h.budget("org:org-1")["reserved"] == 0
+
+
+def test_speech_text_and_instructions_are_masked_before_the_provider() -> None:
+    body = {"model": "tts", "input": "Call bob@example.com", "voice": "alloy",
+            "instructions": "Sound like bob@example.com"}  # fmt: skip
+    _, tc_open, hdr_open = gateway()
+    _, tc_mask, hdr_mask = gateway(policy=RedactPolicy())
+    raw = tc_open.post("/v1/audio/speech", headers=hdr_open, json=body)
+    masked = tc_mask.post("/v1/audio/speech", headers=hdr_mask, json=body)
+    assert raw.status_code == masked.status_code == 200
+    assert raw.content != masked.content  # the mock audio depends on the exact text
+
+
+def test_media_without_a_price_of_its_kind_is_refused_before_the_provider() -> None:
+    h, tc, hdr = gateway()
+    # claude-sonnet has token prices only: it cannot be priced per character.
+    r = tc.post("/v1/audio/speech", headers=hdr,
+                json={"model": "claude-sonnet", "input": "hi", "voice": "alloy"})  # fmt: skip
+    assert r.status_code == 403 and r.json()["error"]["code"] == "MODEL_NOT_PRICED"
+    r = tc.post("/v1/images/generations", headers=hdr, json={"model": "unpriced", "prompt": "x"})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "MODEL_NOT_PRICED"
+    assert settled(h) == [] and h.budget("org:org-1")["spent"] == 0
+
+
+def test_media_requests_are_checked_and_image_or_audio_input_is_refused() -> None:
+    _, tc, hdr = gateway()
+    post = lambda path, **kw: tc.post(path, headers=hdr, json=kw)  # noqa: E731
+    assert post("/v1/images/generations", model="image-fixed", prompt="x", n=5).status_code == 422
+    r = post("/v1/images/generations", model="image-fixed", prompt="x", stream=True)
+    assert r.status_code == 422  # streaming partial images is not offered
+    assert post("/v1/audio/speech", model="tts", input="x" * 4097, voice="a").status_code == 422
+    r = post("/v1/images/generations", model="not-in-registry", prompt="x")
+    assert r.status_code == 403 and r.json()["error"]["code"] == "MODEL_NOT_REGISTERED"
+    for path in ("/v1/audio/transcriptions", "/v1/audio/translations", "/v1/images/edits",
+                 "/v1/images/variations"):  # fmt: skip
+        r = tc.post(path, headers=hdr, files={"file": ("a.wav", b"RIFF")})
+        assert r.status_code == 501 and r.json()["error"]["code"] == "NOT_SUPPORTED", path
+    r = tc.post("/v1/images/generations", json={"model": "image-fixed", "prompt": "x"})
+    assert r.status_code == 401

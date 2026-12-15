@@ -1,9 +1,11 @@
-// The console's look: one light theme, Inter, a 4 px spacing grid and indigo for actions.
+// The console's look: one light theme, a teal brand with a yellow highlight, Public Sans,
+// pill buttons and fields, pastel figure tiles and a 4 px spacing grid.
 // Values come from the approved style guide; pages keep Mantine components and only
 // their styling changes here.
 import {
   ActionIcon,
   Alert,
+  Autocomplete,
   Badge,
   Button,
   Card,
@@ -12,100 +14,126 @@ import {
   InputWrapper,
   Menu,
   Modal,
+  MultiSelect,
+  NumberInput,
   Paper,
+  PasswordInput,
   Popover,
   Progress,
   rem,
   SegmentedControl,
+  Select,
   Table,
   Tabs,
+  Textarea,
+  TextInput,
   ThemeIcon,
   Tooltip,
   type CSSVariablesResolver,
   type MantineColorsTuple,
 } from "@mantine/core";
 
-/** Neutrals with a slight blue bias. 1 is the page, 3 card borders, 4 input borders,
- * 6 muted text (passes 4.5:1 on white and on the page), 8 body text. */
+/** Neutrals. 1 is the page, 3 card borders, 4 input borders, 6 muted text (passes 4.5:1 on
+ * white and on the mint page), 7 body text. */
 const gray: MantineColorsTuple = [
-  "#F9FAFB",
-  "#F4F6FA",
-  "#EEF0F4",
-  "#E4E7EC",
-  "#D0D5DD",
-  "#98A2B3",
-  "#5B6474",
-  "#475467",
-  "#344054",
-  "#1D2939",
+  "#F7F9FA",
+  "#F1F4F6",
+  "#EAEEF1",
+  "#E5E8EB",
+  "#CBD2D9",
+  "#919EAB",
+  "#5B6670",
+  "#495057",
+  "#343A40",
+  "#212529",
+];
+
+/** The brand: teal. Mantine's "indigo" is replaced by it, so every primary button, link,
+ * focus ring and chart colour follows. 8 is the main colour. */
+const brand: MantineColorsTuple = [
+  "#E6F5F3",
+  "#D2EEEA",
+  "#B0E0DA",
+  "#86CEC6",
+  "#5BB9AF",
+  "#34A398",
+  "#1B948A",
+  "#0E8A80",
+  "#088178",
+  "#056D6E",
 ];
 
 /** Design tokens used by the console's own components (also available as CSS variables). */
 export const C = {
-  page: "#F4F6FA",
+  page: "#EBF8F1",
   surface: "#FFFFFF",
-  subtle: "#F9FAFB",
-  line: "#E4E7EC",
-  lineSoft: "#EEF0F4",
-  control: "#D0D5DD",
-  muted: "#5B6474",
-  secondary: "#475467",
-  body: "#344054",
-  heading: "#0F172A",
-  accent: "#3B5BDB",
-  accentHover: "#364FC7",
-  accentSoft: "#EDF2FF",
-  accentTrack: "#DBE4FF",
-  chart: "#5C7CFA",
-  chartHover: "#364FC7",
-  spark: "#98A2B3",
-  other: "#98A2B3",
+  subtle: "#F7F9FA",
+  line: "#E5E8EB",
+  lineSoft: "#EEF1F3",
+  control: "#CBD2D9",
+  muted: "#5B6670",
+  secondary: "#495057",
+  body: "#495057",
+  heading: "#212529",
+  accent: "#088178",
+  accentHover: "#056D6E",
+  accentSoft: "#E1F3F0",
+  accentTrack: "#BFE5DF",
+  /** The yellow highlight: menu group names, the summary band, buttons on the dark menu. */
+  lime: "#FFE16A",
+  nav: "#04535C",
+  navActive: "#056D6E",
+  chart: "#088178",
+  chartHover: "#056D6E",
+  spark: "#919EAB",
+  other: "#919EAB",
 } as const;
 
 /** Status tones: text on a soft background, plus a stronger fill for meters and marks.
  * A status colour is always shown with an icon and words, never on its own. */
 export const TONES = {
   good: { text: "#006C10", bg: "#E9F7EC", fill: "#0AAC23", track: "#D7F0DC" },
-  info: { text: "#364FC7", bg: "#EDF2FF", fill: "#3B5BDB", track: "#DBE4FF" },
+  info: { text: "#1D4F91", bg: "#E8F1FD", fill: "#2F6FDB", track: "#D9E8FB" },
   warn: { text: "#8A5A00", bg: "#FFF4DB", fill: "#FBB315", track: "#FFF4DB" },
   serious: { text: "#9C3B00", bg: "#FFEFE3", fill: "#F47230", track: "#FFE3CF" },
   crit: { text: "#B42318", bg: "#FDECEC", fill: "#DC3C3D", track: "#FDECEC" },
-  neutral: { text: "#344054", bg: "#F2F4F7", fill: "#98A2B3", track: "#EEF0F4" },
+  neutral: { text: "#495057", bg: "#EEF1F3", fill: "#919EAB", track: "#EEF1F3" },
   violet: { text: "#5B3CC4", bg: "#F1EEFF", fill: "#6A4CE2", track: "#E5DFFF" },
 } as const;
 export type Tone = keyof typeof TONES;
 
 /** Chart colours, always used in this order (checked for colour-blind readers). Charts of
  * parts of a whole use the first four and group the rest as "Other" in C.other. */
-export const SERIES = ["#257DE0", "#F47230", "#00B894", "#F2A600", "#EE7FAC", "#008A17", "#6A4CE2", "#EC4647"];
+export const SERIES = ["#088178", "#F2A600", "#2F6FDB", "#7A5AF0", "#E5604D", "#34A398", "#E76FA6", "#919EAB"];
 
 export const theme = createTheme({
   primaryColor: "indigo",
   primaryShade: { light: 8, dark: 6 },
-  colors: { gray },
+  colors: { gray, indigo: brand },
   black: C.heading,
   white: C.surface,
-  fontFamily: '"Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+  fontFamily: '"Public Sans Variable", "Public Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
   fontFamilyMonospace: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
   fontSizes: { xs: rem(12), sm: rem(14), md: rem(14), lg: rem(16), xl: rem(18) },
   lineHeights: { xs: "1.34", sm: "1.43", md: "1.43", lg: "1.5", xl: "1.56" },
   headings: {
-    fontWeight: "600",
+    fontFamily: '"Public Sans Variable", "Public Sans", system-ui, sans-serif',
+    fontWeight: "700",
     sizes: {
       h1: { fontSize: rem(30), lineHeight: "1.27" },
-      h2: { fontSize: rem(24), lineHeight: "1.33" },
-      h3: { fontSize: rem(18), lineHeight: "1.56" },
+      h2: { fontSize: rem(20), lineHeight: "1.4" },
+      h3: { fontSize: rem(16), lineHeight: "1.5" },
       h4: { fontSize: rem(16), lineHeight: "1.5" },
       h5: { fontSize: rem(14), lineHeight: "1.43" },
       h6: { fontSize: rem(13), lineHeight: "1.38" },
     },
   },
-  radius: { xs: rem(4), sm: rem(6), md: rem(8), lg: rem(12), xl: rem(16) },
+  radius: { xs: rem(4), sm: rem(8), md: rem(10), lg: rem(16), xl: rem(999) },
   defaultRadius: "md",
   spacing: { xs: rem(8), sm: rem(12), md: rem(16), lg: rem(24), xl: rem(32) },
   shadows: {
-    xs: "0 1px 2px rgba(16, 24, 40, 0.05)",
-    sm: "0 1px 3px rgba(16, 24, 40, 0.08), 0 1px 2px rgba(16, 24, 40, 0.04)",
+    xs: "0 1px 2px rgba(33, 37, 41, 0.05)",
+    sm: "none",
     md: "0 10px 24px rgba(16, 24, 40, 0.14)",
     lg: "0 16px 32px rgba(16, 24, 40, 0.18)",
     xl: "0 24px 48px rgba(16, 24, 40, 0.22)",
@@ -117,7 +145,14 @@ export const theme = createTheme({
   components: {
     Paper: Paper.extend({ defaultProps: { radius: "lg" } }),
     Card: Card.extend({ defaultProps: { radius: "lg", withBorder: true, padding: "lg" } }),
-    Button: Button.extend({ styles: { root: { fontWeight: 600 } } }),
+    Button: Button.extend({ defaultProps: { radius: "xl" }, styles: { root: { fontWeight: 700 } } }),
+    TextInput: TextInput.extend({ defaultProps: { radius: "xl" } }),
+    PasswordInput: PasswordInput.extend({ defaultProps: { radius: "xl" } }),
+    NumberInput: NumberInput.extend({ defaultProps: { radius: "xl" } }),
+    Select: Select.extend({ defaultProps: { radius: "xl" } }),
+    MultiSelect: MultiSelect.extend({ defaultProps: { radius: "xl" } }),
+    Autocomplete: Autocomplete.extend({ defaultProps: { radius: "xl" } }),
+    Textarea: Textarea.extend({ defaultProps: { radius: "lg" } }),
     ActionIcon: ActionIcon.extend({ defaultProps: { radius: "md" } }),
     Badge: Badge.extend({
       defaultProps: { radius: "xl", variant: "light", size: "md" },
@@ -158,8 +193,8 @@ export const cssVariablesResolver: CSSVariablesResolver = () => {
     yellow: [TONES.warn.bg, "#FDEBC4", TONES.warn.text],
     orange: [TONES.serious.bg, "#FDE3D0", TONES.serious.text],
     red: [TONES.crit.bg, "#FADCDC", TONES.crit.text],
-    blue: ["#E8F1FD", "#D9E8FB", "#1559A6"],
-    indigo: [TONES.info.bg, "#DBE4FF", TONES.info.text],
+    blue: [TONES.info.bg, "#D9E8FB", TONES.info.text],
+    indigo: ["#E1F3F0", "#D2EEEA", "#056D6E"],
     violet: [TONES.violet.bg, "#E5DFFF", TONES.violet.text],
     grape: ["#F8EEFC", "#F0DDF8", "#862E9C"],
     cyan: ["#E3F6F9", "#D0EEF3", "#0B6475"],
@@ -169,7 +204,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => {
     "--mantine-color-body": C.surface,
     "--mantine-color-text": C.heading,
     "--mantine-color-dimmed": C.muted,
-    "--mantine-color-placeholder": "#667085",
+    "--mantine-color-placeholder": "#6B7580",
     "--mantine-color-default-border": C.control,
     "--mantine-color-default-hover": C.subtle,
   };
@@ -191,6 +226,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => {
       "--cp-heading": C.heading,
       "--cp-accent": C.accent,
       "--cp-accent-soft": C.accentSoft,
+      "--cp-lime": C.lime,
     },
     light,
     dark: {},

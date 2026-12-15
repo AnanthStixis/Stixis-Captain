@@ -10,6 +10,9 @@ Behaviour (deterministic):
 - model "drop-stream" stops a stream midway (to test mid-stream failure handling)
 - model "mock-judge" answers like a live-evaluation judge (JSON scores)
 - POST /v1/classify is a mock guard model (flags "ignore previous instructions")
+- POST /v1/images/generations returns n tiny fake images; model "mock-image-tokens" also
+  reports token usage (like gpt-image-1), other models report none (like dall-e-3)
+- POST /v1/audio/speech returns fake audio bytes that depend on the exact input text
 - streaming sends word chunks, then a usage chunk, then [DONE] (OpenAI format)
 """
 
@@ -138,6 +141,39 @@ def embeddings(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     }
 
 
+def images(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Fake images: a few bytes that depend on the exact prompt, base64-encoded."""
+    import base64
+
+    if err := _error(body):
+        return err
+    n = int(body.get("n") or 1)
+    prompt = str(body.get("prompt", ""))
+    data = [
+        {"b64_json": base64.b64encode(hashlib.sha256(f"{prompt}|{i}".encode()).digest()).decode()}
+        for i in range(n)
+    ]
+    out: dict[str, Any] = {"created": int(time.time()), "data": data}
+    if str(body.get("model", "")).startswith("mock-image-tokens"):
+        toks = max(len(prompt) // 4, 1)
+        out["usage"] = {
+            "input_tokens": toks,
+            "output_tokens": 272 * n,
+            "total_tokens": toks + 272 * n,
+            "input_tokens_details": {"text_tokens": toks, "image_tokens": 0},
+        }
+    return 200, out
+
+
+def speech(body: dict[str, Any]) -> tuple[int, bytes | dict[str, Any], str]:
+    """Fake audio: bytes that depend on the exact input text."""
+    if err := _error(body):
+        return err[0], err[1], "application/json"
+    fmt = str(body.get("response_format") or "mp3")
+    kind = {"mp3": "audio/mpeg", "wav": "audio/wav", "opus": "audio/ogg"}.get(fmt, "audio/" + fmt)
+    return 200, b"MOCKAUDIO" + hashlib.sha256(str(body.get("input", "")).encode()).digest(), kind
+
+
 def mock_transport() -> httpx.MockTransport:
     """In-process transport for tests (no server needed)."""
 
@@ -148,6 +184,14 @@ def mock_transport() -> httpx.MockTransport:
         if request.url.path.endswith("/embeddings"):
             code, payload = embeddings(body)
             return httpx.Response(code, json=payload)
+        if request.url.path.endswith("/images/generations"):
+            code, payload = images(body)
+            return httpx.Response(code, json=payload)
+        if request.url.path.endswith("/audio/speech"):
+            code, audio, kind = speech(body)
+            if isinstance(audio, dict):
+                return httpx.Response(code, json=audio)
+            return httpx.Response(code, content=audio, headers={"content-type": kind})
         if body.get("stream"):
             if err := _error(body):
                 return httpx.Response(err[0], json=err[1])
@@ -203,3 +247,19 @@ async def classify(request: Request) -> Any:
 async def embed(request: Request) -> Any:
     code, payload = embeddings(await request.json())
     return JSONResponse(payload, status_code=code)
+
+
+@app.post("/v1/images/generations")
+async def image_generations(request: Request) -> Any:
+    code, payload = images(await request.json())
+    return JSONResponse(payload, status_code=code)
+
+
+@app.post("/v1/audio/speech")
+async def audio_speech(request: Request) -> Any:
+    from fastapi.responses import Response as RawResponse
+
+    code, audio, kind = speech(await request.json())
+    if isinstance(audio, dict):
+        return JSONResponse(audio, status_code=code)
+    return RawResponse(audio, status_code=code, media_type=kind)

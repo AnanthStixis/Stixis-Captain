@@ -208,3 +208,13 @@ def resolve_usage(
         source=source,
         notes=tuple(dict.fromkeys(notes)),
     )
+
+
+def from_tokens(usage: Mapping[str, object]) -> TokenUsage:
+    """`usage` with input_tokens / output_tokens, as image models that report token usage
+    send it (gpt-image-1: input_tokens covers text and image input). A missing count is 0:
+    the media price decides whether the reported tokens are enough to cost the call."""
+    return TokenUsage(
+        input_tokens=_count(usage.get("input_tokens")) or 0,
+        output_tokens=_count(usage.get("output_tokens")) or 0,
+    )

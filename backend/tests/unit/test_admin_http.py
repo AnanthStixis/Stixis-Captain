@@ -4,7 +4,9 @@ import io
 import json
 import time
 import zipfile
+from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 import jwt
 import pytest
@@ -26,6 +28,7 @@ from captain.core.decision_api import AuthenticationError
 from captain.core.identity.oidc import IssuerConfig, StaticJwks
 from captain.core.models import (
     AutonomyLevel,
+    ContentRef,
     ContextHints,
     CostEstimate,
     Credential,
@@ -37,6 +40,7 @@ from tests.harness.adapters import CaptainCoreHarness
 
 DEV = "d" * 40
 VIEWER = "v" * 40
+REVIEWER = "r" * 40
 
 
 class StaticAuth:
@@ -66,6 +70,7 @@ def env(request: pytest.FixtureRequest) -> tuple[CaptainCoreHarness, TestClient]
         StaticAuth(
             {
                 VIEWER: AdminActor("viewer-1", frozenset({"viewer"})),
+                REVIEWER: AdminActor("rev-1", frozenset({"content_reviewer"})),
                 "a" * 40: AdminActor("fin-1", frozenset({"approver"})),
             }
         ),
@@ -98,6 +103,11 @@ def activity(h: CaptainCoreHarness, provider: str | None = None) -> None:
     )
     h.core.decide(model_call(ctx, model="forbidden"))
     h.core.m.ledger.write_pending()
+    # Views cover "since <= recorded < now". On a coarse clock (Windows) the next request
+    # can get the same "now" as the last entry and miss it, so let the clock move on.
+    written = datetime.now(UTC)
+    while datetime.now(UTC) <= written:
+        time.sleep(0.001)
 
 
 def test_authentication_required(env: Any) -> None:
@@ -650,9 +660,10 @@ def test_policy_view_and_simulator_are_read_only_questions(env: Any) -> None:
     h, c = env
     # The test double has no readable policy data: the view says so instead of guessing.
     assert c.get("/admin/v1/policy", headers=H()).status_code == 501
-    h.core.m.policy.data = lambda path: {"bundle": {"version": "9"}, "tiers": {"T": 1}}.get(path)  # type: ignore[attr-defined]
+    docs = {"bundle": {"version": "9"}, "tiers": {"T": {"a": 1}}}
+    h.core.m.policy.data = lambda path: docs.get(path)  # type: ignore[attr-defined]
     got = c.get("/admin/v1/policy", headers=H()).json()
-    assert got["bundle"] == {"version": "9"} and got["tiers"] == {"T": 1}
+    assert got["bundle"] == {"version": "9"} and got["tiers"] == {"T": {"a": 1}}
     body = {"tier": "TIER_2", "autonomy": "A3", "tool": "x.write", "tool_impact": "high",
             "findings": [{"type": "SECRET", "score": 0.9}]}  # fmt: skip
     r = c.post("/admin/v1/policy/simulate", headers=H(), json=body)
@@ -666,6 +677,43 @@ def test_policy_view_and_simulator_are_read_only_questions(env: Any) -> None:
         c.post("/admin/v1/policy/simulate", headers=H(), json={"tier": "TIER_9"}).status_code == 422
     )
     assert c.post("/admin/v1/policy/simulate", json=body).status_code == 401
+
+
+def test_attribute_rules_show_on_the_policy_page_and_can_be_simulated(env: Any) -> None:
+    h, c = env
+    rule = {
+        "id": "hr-no-restricted",
+        "effect": "block",
+        "message": "Not for HR.",
+        "when": [
+            {"attr": "principal.department", "any_of": ["HR"]},
+            {"attr": "register.data_classification", "none_of": ["public", "internal"]},
+        ],
+    }
+    data = {"bundle": {}, "tiers": {}, "attribute_rules": [rule]}
+    h.core.m.policy.data = data.get  # type: ignore[attr-defined]
+    got = c.get("/admin/v1/policy", headers=H()).json()
+    assert got["attribute_rules"] == [
+        {
+            **rule,
+            "summary": "principal.department is HR and "
+            "register.data_classification is not public or internal",
+        }
+    ]
+    seen: list[dict[str, Any]] = []
+    real = h.core.m.policy.evaluate
+    h.core.m.policy.evaluate = lambda p: seen.append(p) or real(p)  # type: ignore[method-assign]
+    body = {
+        "roles": ["developer"],
+        "person_attributes": {"Department": " HR "},
+        "system_attributes": {"data_classification": "restricted"},
+    }
+    assert c.post("/admin/v1/policy/simulate", headers=H(), json=body).status_code == 200
+    assert seen[-1]["principal"]["attributes"] == {"department": "HR"}
+    assert seen[-1]["principal"]["roles"] == ["developer"]
+    assert seen[-1]["register"]["attributes"] == {"data_classification": "restricted"}
+    bad = {"system_attributes": {"tier": "x"}}
+    assert c.post("/admin/v1/policy/simulate", headers=H(), json=bad).status_code == 422
 
 
 def test_rate_limits_can_be_defined_and_listed_and_are_recorded(env: Any) -> None:
@@ -784,6 +832,7 @@ def test_a_price_set_on_the_console_is_used_at_once(env: Any) -> None:
 
     h, c = env
     h.built.core.m.registry = reg = RegistryService(InMemoryRegistryStore())
+    h.built.infra.registry = reg  # the list the admin screens read
     h.built.core.m.prices = PriceCatalog()
     reg.upsert_provider(Provider("p1", ProviderKind.OPENAI, "external", "env:X"))
     reg.upsert_model(ModelEntry("new-model", "p1", "new-model", "external"))
@@ -804,6 +853,17 @@ def test_a_price_set_on_the_console_is_used_at_once(env: Any) -> None:
     assert listed["new-model"]["output_usd_per_m"] == 0.6
     assert c.put("/admin/v1/prices/nope", headers=H(),
                  json={"input_usd_per_m": 1, "output_usd_per_m": 1}).status_code == 404  # fmt: skip
+    # Media prices (ADR-012): per image and per 1M characters, shown and recorded.
+    r = c.put("/admin/v1/prices/new-model", headers=H(), json={
+        "input_usd_per_m": 0, "output_usd_per_m": 0, "usd_per_image": 0.04,
+        "usd_per_m_chars": 15})  # fmt: skip
+    assert r.status_code == 200, r.text
+    p = cat.price_at("new-model")
+    assert (p.per_image, p.per_m_chars) == (40_000, 15_000_000)
+    listed = {x["model"]: x for x in c.get("/admin/v1/prices", headers=H()).json()}
+    assert (listed["new-model"]["usd_per_image"], listed["new-model"]["usd_per_m_chars"]) == (
+        0.04, 15.0,
+    )  # fmt: skip
 
 
 def test_a_gateway_picks_up_a_price_stored_elsewhere() -> None:
@@ -831,6 +891,7 @@ def test_readiness_ticks_each_setup_step_from_the_live_configuration(env: Any) -
 
     h, c = env
     h.built.core.m.registry = reg = RegistryService(InMemoryRegistryStore())
+    h.built.infra.registry = reg  # the list the admin screens read
     h.built.core.m.prices = PriceCatalog()
 
     def done() -> dict[str, bool]:
@@ -838,18 +899,45 @@ def test_readiness_ticks_each_setup_step_from_the_live_configuration(env: Any) -
         return {s["key"]: s["done"] for s in r["steps"]} | {"ready": r["ready_for_keys"]}
 
     d = done()
-    assert d["ai_use"] and d["budget"] and d["captain_key"]  # from the harness
-    assert not d["model"] and not d["price"] and not d["ready"]
+    assert d["budget"] and d["captain_key"]  # from the harness
+    assert not d["model"] and not d["ai_use"] and not d["ready"]
+    order = [s["key"] for s in c.get("/admin/v1/readiness", headers=H()).json()["steps"]]
+    assert order == ["ai_key", "model", "ai_use", "budget", "captain_key"]
     reg.upsert_provider(Provider("p1", ProviderKind.OPENAI, "external", "env:X"))
     reg.upsert_model(ModelEntry("m1", "p1", "m1", "external"))
     reg.upsert_route(Route("m1", ("m1",)))
+    assert not done()["model"]  # added, but without a price
+    c.put("/admin/v1/prices/m1", headers=H(), json={"input_usd_per_m": 1, "output_usd_per_m": 2})
+    d = done()
+    assert d["model"] and not d["ai_use"]  # not picked by an AI use yet
     entry = c.get("/admin/v1/register", headers=H()).json()[0]
     wider = {**entry, "allowed_models": [*entry["allowed_models"], "m1"]}
     c.put(f"/admin/v1/register/{entry['id']}", headers=H(), json={"entry": wider})
     d = done()
-    assert d["model"] and not d["price"]
-    c.put("/admin/v1/prices/m1", headers=H(), json={"input_usd_per_m": 1, "output_usd_per_m": 2})
-    assert done()["price"]
+    assert d["model"] and d["ai_use"]
+
+
+def test_the_text_of_a_refused_request_is_read_by_org_admins_only_and_recorded(env: Any) -> None:
+    from captain.core.rejected import InMemoryRejectedStore, RejectedLog
+    from captain.core.secrets_store import LocalKeyWrapper
+
+    h, c = env
+    m = h.built.core.m
+    m.rejected = RejectedLog(InMemoryRejectedStore(), LocalKeyWrapper(bytes(32)), m.guardrails)
+    ctx = h.resolve(Credential(kind="virtual_key", secret="svc"), ContextHints())
+    sent = model_call(ctx, model="not-approved")
+    said = (ContentRef(text="mail ravi@example.com", role="user"),)
+    d = h.core.decide(sent.model_copy(update={"contents": said}))
+    url = f"/admin/v1/requests/{d.request_id}/input"
+    assert c.get(url, headers=H(VIEWER)).status_code == 403
+    assert c.get(url, headers=H(REVIEWER)).status_code == 403
+    kept = c.get(url, headers=H()).json()
+    assert kept["text"].startswith("mail ") and "ravi@example.com" not in kept["text"]
+    h.core.m.ledger.write_pending()
+    seen = c.get("/admin/v1/events?days=1&kind=admin", headers=H()).json()["items"]
+    assert any(e["event_type"] == "input.viewed" for e in seen)
+    other = c.get(f"/admin/v1/requests/{uuid4()}/input", headers=H())
+    assert other.status_code == 404 and "No text is kept" in other.text
 
 
 def test_vendor_risk_feed_groups_by_vendor_and_model(env: Any) -> None:

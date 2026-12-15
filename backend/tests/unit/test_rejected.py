@@ -1,0 +1,103 @@
+"""ADR-016: the text of a request is kept, masked and encrypted, for a short time."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from captain.core.decision_api import BudgetExceededError
+from captain.core.models import ContentRef, CostEstimate, GovernanceRequest, RiskTier
+from captain.core.rejected import InMemoryRejectedStore, RejectedLog
+from captain.core.secrets_store import LocalKeyWrapper
+from tests.harness.adapters import CaptainCoreHarness
+from tests.unit.test_engine import call, setup
+
+SECRET = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD"  # noqa: S105 - a made-up key
+
+
+def harness(
+    days: int = 30,
+) -> tuple[CaptainCoreHarness, Any, InMemoryRejectedStore, list[datetime]]:
+    h, ctx = setup(RiskTier.TIER_3)
+    store, now = InMemoryRejectedStore(), [datetime(2026, 12, 1, tzinfo=UTC)]
+    m = h.built.core.m
+    m.rejected = RejectedLog(
+        store, LocalKeyWrapper(bytes(range(32))), m.guardrails, days, lambda: now[0]
+    )
+    return h, ctx, store, now
+
+
+def request(ctx: Any, text: str, model: str = "not-approved") -> GovernanceRequest:
+    return call(ctx, model=model).model_copy(update={"contents": (
+        ContentRef(text="You are helpful.", role="system"),
+        ContentRef(text="an earlier message", role="user"),
+        ContentRef(text=text, role="user"),
+    )})  # fmt: skip
+
+
+def test_a_refused_request_keeps_the_latest_message_masked_and_encrypted() -> None:
+    h, ctx, store, _ = harness()
+    req = request(ctx, f"Use {SECRET} and mail ravi@example.com")
+    d = h.built.core.decide(req)
+    assert not d.permits_execution
+    row = store.rows[str(req.request_id)]
+    assert b"mail" not in row.ciphertext  # encrypted
+    log = h.built.core.m.rejected
+    assert log is not None
+    kept = log.read(str(req.request_id))
+    assert kept is not None
+    assert SECRET not in kept["text"] and "ravi@example.com" not in kept["text"]
+    assert kept["text"].startswith("Use <") and "earlier" not in kept["text"]
+    assert "helpful" not in kept["text"]
+
+
+def test_an_allowed_request_is_kept_too_but_never_the_answer() -> None:
+    h, ctx, store, _ = harness()
+    req = request(ctx, f"hello {SECRET}", model="claude-sonnet")
+    assert h.built.core.decide(req).permits_execution
+    log = h.built.core.m.rejected
+    assert log is not None
+    kept = log.read(str(req.request_id))
+    assert kept is not None and kept["text"].startswith("hello <") and SECRET not in kept["text"]
+
+
+def test_capture_in_the_background_does_not_hold_up_the_call() -> None:
+    h, ctx, store, now = harness()
+    m = h.built.core.m
+    m.rejected = RejectedLog(store, LocalKeyWrapper(bytes(range(32))), m.guardrails, 30,
+                             lambda: now[0], background=True)  # fmt: skip
+    req = request(ctx, "hello", model="claude-sonnet")
+    assert h.built.core.decide(req).permits_execution
+    import time
+
+    for _ in range(100):
+        if str(req.request_id) in store.rows:
+            break
+        time.sleep(0.05)
+    assert str(req.request_id) in store.rows
+
+
+def test_kept_text_expires_and_is_forgotten_with_the_person() -> None:
+    h, ctx, store, now = harness(days=30)
+    log = h.built.core.m.rejected
+    assert log is not None
+    first = request(ctx, "one")
+    h.built.core.decide(first)
+    now[0] += timedelta(days=31)
+    assert log.read(str(first.request_id)) is None and store.rows == {}
+    second = request(ctx, "two")
+    h.built.core.decide(second)
+    assert log.forget(second.context.principal.id) == 1 and store.rows == {}
+
+
+def test_a_budget_refusal_keeps_the_text_too() -> None:
+    h, ctx, store, _ = harness()
+    h.set_budget("org:org-1", 1)
+    d = h.built.core.decide(request(ctx, "too dear", model="claude-sonnet"))
+    assert d.permits_execution and str(d.request_id) in store.rows
+    with pytest.raises(BudgetExceededError):
+        big = CostEstimate(amount=100, input_tokens=1, max_output_tokens=1, price_version="1")
+        h.built.core.reserve(d, big)
+    assert str(d.request_id) in store.rows

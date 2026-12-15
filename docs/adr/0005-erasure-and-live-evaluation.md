@@ -12,7 +12,7 @@ Both items change what the evidence ledger holds or how Tier 1-2 calls are judge
 The ledger is hash-chained and signed, so an entry can never be edited or deleted. Events carry a `principal_id` (for people this may be an email-like id) and some `details` (client IP on security events). A data-protection erasure request ("forget this person") cannot be met by deleting rows without breaking the chain.
 
 ### What is already true
-- Prompt and response content is never stored: events hold decisions, reason codes, counts and finding kinds only.
+- Prompt and response content is never stored in events: they hold decisions, reason codes, counts and finding kinds only. (The text of requests is kept separately for a short time: ADR-0016.)
 - Vendor-imported identities that are not mapped are already stored as a short hash, not an email.
 - Events carry an optional keyed hash field (`payload_hmac`); nothing writes it yet.
 

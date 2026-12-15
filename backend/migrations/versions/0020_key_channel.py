@@ -1,7 +1,7 @@
 """Virtual keys: the integration channel a key was registered for (API or SDK), or none.
 
-Revision ID: 0015
-Revises: 0014
+Revision ID: 0020
+Revises: 0019
 
 A key with channel API or SDK may be exempt from content inspection, only while the
 release gate CAPTAIN_ALLOW_INSPECTION_EXEMPT_KEYS=1 is on and the register entry allows it.
@@ -14,8 +14,8 @@ inspected keys; re-registering a key for the API or SDK means issuing a new key.
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0015"
-down_revision = "0014"
+revision = "0020"
+down_revision = "0019"
 branch_labels = None
 depends_on = None
 

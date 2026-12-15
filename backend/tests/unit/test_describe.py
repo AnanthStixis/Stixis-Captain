@@ -180,3 +180,22 @@ def test_a_noticed_prompt_injection_is_not_called_hidden() -> None:
          "details": {"detected": "INJECTION:prompt_injection x1"}}
     )  # fmt: skip
     assert " hid " not in alone["headline"] and alone["outcome"] == "Allowed"
+
+
+def test_an_editor_report_reads_as_a_sentence() -> None:
+    fine = {"editor": "vscode", "editor_version": "1.96.2", "extension_version": "0.2.0"}
+    ok = describe(ev("ide.reported", details=fine))
+    assert ok["headline"].endswith(
+        "VS Code 1.96.2 has the Captain extension 0.2.0. It is set up correctly."
+    )
+    assert ok["outcome"] == "Connected" and ok["why"] is None
+    assert ok["category"] == "Connected tools"
+    found = {
+        "editor": "cursor",
+        "editor_version": "0.44",
+        "extension_version": "0.2.0",
+        "problems": "plain_http,project_mismatch",
+    }
+    bad = describe(ev("ide.reported", details=found))
+    assert bad["outcome"] == "Needs attention" and "Cursor 0.44" in bad["headline"]
+    assert "plain http" in bad["why"] and "charged to the key's project" in bad["why"]

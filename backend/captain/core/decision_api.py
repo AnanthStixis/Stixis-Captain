@@ -23,6 +23,7 @@ from typing import Any, Protocol, runtime_checkable
 from uuid import UUID
 
 from captain.core.models import (
+    ActiveStop,
     ActualUsage,
     ApprovalTicket,
     Channel,
@@ -166,6 +167,17 @@ class GatewayCoreAPI(CoreDecisionAPI, Protocol):
         fallback_output_chars: int,
         output_expected: bool = True,
     ) -> PricedUsage: ...
+    def estimate_media_cost(
+        self, decision: Decision, kind: str, units: int, input_chars: int
+    ) -> CostEstimate: ...
+    def price_media(
+        self,
+        target: ProviderTarget,
+        kind: str,
+        units: int,
+        input_chars: int,
+        raw_usage: dict[str, object] | None,
+    ) -> PricedUsage: ...
     def output_guard(self, decision: Decision) -> OutputGuard: ...
     def usage(self, ctx: ResolvedContext) -> list[ScopeUsage]: ...
     def record_browser_submission(
@@ -175,6 +187,7 @@ class GatewayCoreAPI(CoreDecisionAPI, Protocol):
         channel: Channel,
         platform: str,
     ) -> LedgerReceipt: ...
+    def stops(self, ctx: ResolvedContext) -> list[ActiveStop]: ...
     def evaluate(self, decision: Decision, messages: list[dict[str, Any]], answer: str) -> None: ...
     def withhold_unsupported(
         self, decision: Decision, messages: list[dict[str, Any]], answer: str

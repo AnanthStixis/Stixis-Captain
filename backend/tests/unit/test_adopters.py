@@ -18,6 +18,8 @@ from captain.api.admin_queries import InMemoryAdminQueries
 from captain.api.adopters import CATALOG, REPO_ROOT, Urls
 from captain.core.admin import AdminActor
 from captain.core.identity.rbac import PermissionDenied
+from captain.core.models import AutonomyLevel, PrincipalType, RiskTier
+from tests.conftest import make_context
 from tests.harness.adapters import CaptainCoreHarness
 
 GW = "https://captain.abc.example"
@@ -126,7 +128,8 @@ def test_desktop_and_claude_code_packages_carry_the_address(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     "download_id",
-    ["vscode-copilot-model", "mcp-vscode", "mcp-claude-desktop", "mcp-cursor", "browser-policy"],
+    ["vscode-copilot-model", "mcp-vscode", "mcp-claude-desktop", "mcp-cursor", "mcp-antigravity",
+     "browser-policy"],
 )
 def test_config_files_use_this_install_and_hold_no_key(tmp_path: Path, download_id: str) -> None:
     _, c = rig(tmp_path)
@@ -135,6 +138,16 @@ def test_config_files_use_this_install_and_hold_no_key(tmp_path: Path, download_
     text = r.text
     assert GW in text
     assert "cpt_" not in text  # never a real key: placeholders or ${env:...} only
+
+
+def test_the_chat_model_file_lists_the_models_the_ai_uses_allow(tmp_path: Path) -> None:
+    h, c = rig(tmp_path)
+    h.register_key("k", make_context("svc", RiskTier.TIER_3, AutonomyLevel.A2,
+                                     PrincipalType.APPLICATION))  # fmt: skip
+    (provider,) = c.get("/admin/v1/downloads/vscode-copilot-model").json()
+    assert [m["id"] for m in provider["models"]] == ["claude-sonnet"]
+    assert provider["models"][0]["url"] == f"{GW}/v1/chat/completions"
+    assert provider["apiKey"] == "<your Captain key>"
 
 
 def test_missing_artifacts_and_unknown_downloads(tmp_path: Path) -> None:
@@ -203,3 +216,49 @@ def test_browser_package_allows_plain_http_only_from_a_plain_http_install(tmp_pa
     assert preset("http://glixify.10.0.0.16.nip.io") == {
         "captainUrl": "http://glixify.10.0.0.16.nip.io", "allowPlainHttp": True}  # fmt: skip
     assert "allowPlainHttp" not in preset("https://abc.stixis.com")
+
+
+def test_the_console_lists_the_latest_editor_report_per_person_and_computer(
+    tmp_path: Path,
+) -> None:
+    from captain.core.models import Channel, CoverageClass, EventType, UsageEvent
+
+    h, c = rig(tmp_path)
+
+    def report(who: str, device: str, version: str, problems: str | None = None) -> None:
+        h.core.record(
+            UsageEvent(
+                trace_id="ide-test", event_type=EventType.IDE_REPORTED, channel=Channel.IDE,
+                coverage=CoverageClass.GOVERNED, principal_id=who, register_id="AI-DEV",
+                details={"editor": "vscode", "editor_version": "1.96.2", "device": device,
+                         "extension_version": version, "problems": problems},
+            )
+        )  # fmt: skip
+
+    report("ravi@abc.example", "a" * 16, "0.1.0", "plain_http")
+    report("ravi@abc.example", "a" * 16, "0.2.0")  # the same computer, updated later
+    report("ravi@abc.example", "b" * 16, "0.2.0", "project_mismatch")  # his second computer
+    report("meera@abc.example", "c" * 16, "0.2.0")
+    h.core.m.ledger.write_pending()
+    body = c.get("/admin/v1/ide/extensions").json()
+    assert body["days"] == 30 and len(body["items"]) == 3
+    assert body["versions"] == {"0.2.0": 3} and body["with_problems"] == 1
+    mine = [i for i in body["items"] if i["who"] == "ravi@abc.example"]
+    assert sorted(i["problems"] != [] for i in mine) == [False, True]
+    assert all(i["editor"] == "VS Code" and i["last_report"] for i in body["items"])
+    problem = next(i for i in mine if i["problems"])["problems"][0]
+    assert "charged to the key's project" in problem  # in words, not a code
+
+
+def test_only_people_who_can_read_the_register_see_editor_reports(tmp_path: Path) -> None:
+    _, c = rig(tmp_path, frozenset({"viewer-without-register"}))
+    assert c.get("/admin/v1/ide/extensions").status_code == 403
+
+
+def test_every_guide_has_a_video_and_it_is_served() -> None:
+    from captain.api.adopters import CATALOG
+
+    videos = REPO_ROOT / "docs" / "guides" / "videos"
+    for item in CATALOG:
+        assert (videos / f"{item.guide}.mp4").is_file(), f"{item.guide}: run tools/guide-videos"
+        assert (videos / f"{item.guide}.jpg").is_file(), f"{item.guide}: run posters.py"

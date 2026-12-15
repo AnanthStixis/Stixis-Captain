@@ -45,6 +45,7 @@ from captain.core.identity.service import IdentityService
 from captain.core.ledger.service import LedgerService
 from captain.core.models import (
     ActionType,
+    ActiveStop,
     ActualUsage,
     ApprovalState,
     ApprovalTicket,
@@ -77,12 +78,20 @@ from captain.core.models import (
     ToolOutputVerdict,
     ToolTarget,
     UsageEvent,
+    UsageSource,
 )
-from captain.core.policy.opa import PolicyEngine, PolicyUnavailableError, build_input
+from captain.core.policy.company import CompanyPolicy
+from captain.core.policy.opa import (
+    PolicyEngine,
+    PolicyResult,
+    PolicyUnavailableError,
+    build_input,
+)
 from captain.core.purpose.base import PurposeClassifier, PurposeInput
 from captain.core.registry.service import RegistryService
+from captain.core.rejected import RejectedLog
 from captain.core.risk import RiskAssessment, ToolFacts, assess
-from captain.core.usage.normalize import resolve_usage
+from captain.core.usage.normalize import from_tokens, resolve_usage
 
 if TYPE_CHECKING:
     from captain.core.addresses import AddressWatch
@@ -94,6 +103,8 @@ from captain.core.usage.pricing import (
     cost_breakdown,
     estimate_cost,
     estimate_input_tokens,
+    estimate_media,
+    price_media,
 )
 
 CORE_BUNDLE = "captain-core"
@@ -133,6 +144,8 @@ class CoreModules:
     inspection_exempt_keys: bool = False
     answer_check: bool = True  # log answers that may be made up (guardrails/reliability)
     answer_block: bool = False  # withhold answers the judge finds unsupported (needs a judge)
+    rejected: RejectedLog | None = None  # text of refused requests (ADR-016); None = off
+    company_policy: CompanyPolicy | None = None  # the org's own settings (ADR-017)
 
 
 def summarize_findings(findings: tuple[GuardrailFinding, ...]) -> str | None:
@@ -354,6 +367,38 @@ class CaptainCore:
             cost_caveats=c.caveats,
         )
 
+    def estimate_media_cost(
+        self, decision: Decision, kind: str, units: int, input_chars: int
+    ) -> CostEstimate:
+        """Upper-bound cost of an image or speech call (ADR-012), for budget reservation.
+        Refused (ModelNotPricedError) when the model has no price for this kind of call."""
+        if not decision.model:
+            raise ModelNotPricedError("decision has no model")
+        try:
+            return estimate_media(self._price(decision.model), kind, units, input_chars)
+        except PriceNotFoundError as e:
+            raise ModelNotPricedError(f"{e}; budget cannot be reserved") from e
+
+    def price_media(
+        self,
+        target: ProviderTarget,
+        kind: str,
+        units: int,
+        input_chars: int,
+        raw_usage: dict[str, object] | None,
+    ) -> PricedUsage:
+        """Cost a finished image or speech call: per image, per provider-reported token, or
+        per character, whichever the model's price uses (ADR-012)."""
+        price = self._price(target.alias)
+        reported = from_tokens(raw_usage) if raw_usage else None
+        usage, cost, exact = price_media(price, kind, units, input_chars, reported)
+        return PricedUsage(
+            usage=usage,
+            cost=cost,
+            price_version=price.version,
+            source=UsageSource.PROVIDER_REPORTED if exact else UsageSource.ESTIMATED,
+        )
+
     def output_guard(self, decision: Decision) -> StreamGuard:
         return self.stream_guard(decision)
 
@@ -370,6 +415,28 @@ class CaptainCore:
                 reserved=st.reserved,
             )
             for d, st in self.m.budget.usage_for(scopes)
+        ]
+
+    def stops(self, ctx: ResolvedContext) -> list[ActiveStop]:
+        """Emergency stops that refuse some or all of this caller's AI calls: one on the
+        caller, its key, application, project, AI system or organisation (every call), on
+        a channel (calls made that way) or on a model it may use. A stop on a single tool
+        or tool server is reported when that tool is called."""
+        own = {
+            KillScope.ORG: ctx.principal.org_id,
+            KillScope.PRINCIPAL: ctx.principal.id,
+            KillScope.KEY: ctx.key_id,
+            KillScope.APPLICATION: ctx.application_id,
+            KillScope.PROJECT: ctx.project_id,
+            KillScope.REGISTER_ENTRY: ctx.register_entry.id,
+        }
+        models = ctx.register_entry.allowed_models
+        return [
+            ActiveStop(scope=e.scope.value, target=e.target, reason=e.reason, since=e.activated_at)
+            for e in sorted(self.m.killswitch.active(), key=lambda e: e.activated_at)
+            if own.get(e.scope) == e.target
+            or e.scope is KillScope.CHANNEL
+            or (e.scope is KillScope.MODEL and e.target in models)
         ]
 
     # ================================================================== MCP
@@ -615,7 +682,13 @@ class CaptainCore:
                     "Evidence could not be recorded; Tier 1–2 actions are refused.",
                 )
             d = d.model_copy(update={"fail_open_applied": True})
+        self._remember(request, d)
         return d
+
+    def _remember(self, request: GovernanceRequest, d: Decision) -> None:
+        """ADR-016: keep what every request sent (masked), whatever was decided."""
+        if self.m.rejected is not None:
+            self.m.rejected.capture(request)
 
     def _tool_rate_check(self, request: GovernanceRequest, d: Decision) -> Decision:
         """Per-tool requests-per-minute limits (scopes `tool:<name>` and `ptool:<who>:<name>`).
@@ -705,7 +778,7 @@ class CaptainCore:
         risk = assess(request, findings, tool_facts) if inspect_content else None
         purpose = self._assess_purpose(request)
         try:
-            r = self.m.policy.evaluate(build_input(request, findings, tool_facts, risk, purpose))
+            r, own = self._ask_policy(build_input(request, findings, tool_facts, risk, purpose))
         except PolicyUnavailableError as e:
             if tier.fails_closed:
                 return self._core_decision(
@@ -747,7 +820,7 @@ class CaptainCore:
             channel=self._channel_of(request),
             model=request.model,
             policy_bundle=r.policy_bundle,
-            policy_version=r.policy_version,
+            policy_version=f"{r.policy_version}+company.{own}" if own else r.policy_version,
             matched_policy_ids=r.policy_ids,
             risk_tier=tier,
             limits=Limits(
@@ -811,6 +884,22 @@ class CaptainCore:
         ):
             return {}
         return {"purpose_assessed": False}
+
+    def _ask_policy(self, payload: dict[str, Any]) -> tuple[PolicyResult, int | None]:
+        """Ask OPA, with the company's own settings when it has any. Returns their version."""
+        own = None
+        if self.m.company_policy is not None:
+            try:
+                own = self.m.company_policy.current()
+            except Exception as e:
+                raise PolicyUnavailableError(f"company policy settings not readable: {e}") from e
+        if own is None or not own.tiers:
+            return self.m.policy.evaluate(payload), None
+        payload = {**payload, "company_policy": own.tiers, "company_version": own.version}
+        r = self.m.policy.evaluate(payload)
+        if r.company_version != own.version:  # an older bundle would silently ignore them
+            raise PolicyUnavailableError("the active policy does not apply company settings")
+        return r, own.version
 
     def _registry_check(self, request: GovernanceRequest) -> Decision | ToolFacts | None:
         """What exists and is enabled (registry) — before policy decides what is allowed."""

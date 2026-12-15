@@ -1,4 +1,4 @@
-"""Migration 0015 on real PostgreSQL: add the key channel column, and roll it back."""
+"""Migration 0020 on real PostgreSQL: add the key channel column, and roll it back."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def test_upgrade_downgrade_upgrade_keeps_keys_and_returns_them_to_inspection(pg:
     assert store.get_key("kbound").channel is Channel.SDK  # type: ignore[union-attr]
     cfg = _alembic(URL)
     assert "channel" in _cols(pg)
-    command.downgrade(cfg, "0014")
+    command.downgrade(cfg, "0019")
     pg.dispose()
     assert "channel" not in _cols(pg)
     with pg.connect() as c:  # the keys themselves survive the rollback

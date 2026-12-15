@@ -8,7 +8,8 @@ variables by the client's secret store; they are never in code or config files.
 | CAPTAIN_DATABASE_URL              | yes      | postgresql+psycopg://user:pw@host:5432/db       |
 | CAPTAIN_KEY_PEPPER                | yes      | ≥ 32 bytes as hex; HMAC pepper for virtual keys |
 | CAPTAIN_OPA_URL                   |          | default http://127.0.0.1:8181                   |
-| CAPTAIN_LEDGER_KEY                | yes      | pem:<path> (dev) or azurekv:<Key Vault key URL>  |
+| CAPTAIN_LEDGER_KEY                | yes      | pem:<path> (dev), azurekv:<Key Vault key URL> or |
+|                                   |          | awskms:<KMS key ARN> (ECC_NIST_P256, sign)       |
 | CAPTAIN_LEDGER_KEY_ID             |          | default "ledger-1"                              |
 | CAPTAIN_LEDGER_PUBLIC_KEYS_DIR    |          | <key_id>.pem files of retired keys (rotation)   |
 | CAPTAIN_WORM                      | yes      | dir:<path> (dev) · s3:<bucket>[/<prefix>] ·     |
@@ -17,6 +18,7 @@ variables by the client's secret store; they are never in code or config files.
 | CAPTAIN_WORM_RETENTION_DAYS       |          | anchor retention, default 400 (min 183)         |
 | CAPTAIN_GUARD_URLS                |          | comma list of guard endpoints (≥2 for HA)       |
 | CAPTAIN_GUARD_FALLBACK            |          | approved hosted fallback guard endpoint         |
+| CAPTAIN_GUARD_TIMEOUT_MS          |          | wait per guard call, default 300                |
 | CAPTAIN_PRESIDIO                  |          | "1" to add Presidio NER (needs the extra)       |
 | CAPTAIN_APPROVERS                 |          | JSON {"<register_id>": ["approver", …], "*": […]}|
 | CAPTAIN_ESCALATION_APPROVERS      |          | comma list of backup approvers                  |
@@ -45,7 +47,8 @@ variables by the client's secret store; they are never in code or config files.
 | CAPTAIN_EVAL_RUBRIC               |          | rubric file (policies/evaluation/rubric.json)    |
 | CAPTAIN_EVAL_SAMPLE_RATE          |          | share of Tier 1-2 calls judged, default 0.05    |
 | CAPTAIN_SECRETS_KEY               |          | AI keys entered on screen: hex:<64 hex> (dev) or |
-|                                   |          | azurekv:<Key Vault RSA key URL>; unset = off     |
+|                                   |          | azurekv:<Key Vault RSA key URL> or awskms:<KMS   |
+|                                   |          | symmetric key ARN>; unset = off                  |
 | CAPTAIN_EVAL_RATES                |          | JSON {"<register_id>": rate} per-entry overrides|
 | CAPTAIN_ALLOW_INSPECTION_EXEMPT_KEYS |       | "1" lets API/SDK-bound keys skip content        |
 |                                   |          | inspection. Default off; needs owner approval.  |
@@ -72,18 +75,26 @@ from captain.core.guardrails.personal_use_model import HttpPersonalUseModel
 from captain.core.identity.oidc import HttpJwks, IssuerConfig, WorkloadAuthenticator
 from captain.core.ledger.chain import KeyRingVerifier, PublicKey, Signer, load_public_key_pem
 from captain.core.ledger.service import DirectoryWormStore, WormStore
-from captain.core.ledger.signers import AzureKeyVaultSigner, PemFileSigner, parse_key_url
+from captain.core.ledger.signers import (
+    AwsKmsSigner,
+    AzureKeyVaultSigner,
+    PemFileSigner,
+    parse_key_url,
+    parse_kms_key_arn,
+)
 from captain.core.ledger.worm_cloud import AzureImmutableBlobWormStore, S3ObjectLockWormStore
 from captain.core.models import ApprovalTicket, GovernanceRequest
 from captain.core.policy.opa import OpaPolicyEngine
 from captain.core.purpose.base import PurposeClassifier
 from captain.core.purpose.rules import RulesPurposeClassifier
 from captain.core.registry.service import RegistryService
-from captain.core.secrets_store import SecretsService, build_wrapper
+from captain.core.secrets_store import KeyWrapper, SecretsService, build_wrapper
 from captain.core.servicenow import ServiceNowNotifier
 from captain.core.teams import TeamsNotifier
 from captain.db.bus import PostgresBus
+from captain.db.policy_store import PgPolicyDocuments, PgPolicySettings
 from captain.db.registry_store import PgRegistryStore
+from captain.db.rejected_store import PgRejectedStore
 from captain.db.scrub import PgScrubber
 from captain.db.stores import (
     PgAddressStore,
@@ -118,7 +129,7 @@ class Settings:
     pepper: bytes
     opa_url: str
     ledger_key_path: Path
-    ledger_key_spec: str  # pem:<path> | azurekv:<key URL>
+    ledger_key_spec: str  # pem:<path> | azurekv:<key URL> | awskms:<key ARN>
     ledger_key_id: str
     public_keys_dir: Path | None
     worm: str  # dir:<path> | s3:<bucket>[/<prefix>] | azure:<account_url>|<container>
@@ -147,6 +158,7 @@ class Settings:
     classifier_model: str | None = None
     classifier_key: str | None = None
     classifier_timeout_s: float = 3.0
+    guard_timeout_ms: int = 300
     work_terms: tuple[str, ...] = ()  # CAPTAIN_WORK_TERMS: company product/project names
     answer_check: bool = True  # CAPTAIN_ANSWER_CHECK: off/false/0/no turns the answer check off
     answer_block: bool = False  # CAPTAIN_ANSWER_CHECK=block: also withhold unsupported answers
@@ -177,15 +189,18 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     if len(pepper) < 32:
         raise ConfigError("CAPTAIN_KEY_PEPPER must be at least 32 bytes")
     signer = need("CAPTAIN_LEDGER_KEY")
-    if not signer.startswith(("pem:", "azurekv:")):
+    if not signer.startswith(("pem:", "azurekv:", "awskms:")):
         raise ConfigError(
-            "CAPTAIN_LEDGER_KEY must be pem:<path> (development) or azurekv:<Key Vault key URL>"
+            "CAPTAIN_LEDGER_KEY must be pem:<path> (development), azurekv:<Key Vault key URL> "
+            "or awskms:<KMS key ARN>"
         )
-    if signer.startswith("azurekv:"):
-        try:
+    try:
+        if signer.startswith("azurekv:"):
             parse_key_url(signer[len("azurekv:") :])
-        except ValueError as e:
-            raise ConfigError(f"CAPTAIN_LEDGER_KEY: {e}") from e
+        if signer.startswith("awskms:"):
+            parse_kms_key_arn(signer[len("awskms:") :])
+    except ValueError as e:
+        raise ConfigError(f"CAPTAIN_LEDGER_KEY: {e}") from e
     approvers_raw = json.loads(env.get("CAPTAIN_APPROVERS", "{}"))
     issuers = json.loads(env.get("CAPTAIN_OIDC_ISSUERS", "[]"))
     pk_dir = env.get("CAPTAIN_LEDGER_PUBLIC_KEYS_DIR")
@@ -208,6 +223,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         inspection_exempt_keys=env.get("CAPTAIN_ALLOW_INSPECTION_EXEMPT_KEYS") == "1",
         guard_urls=_csv(env.get("CAPTAIN_GUARD_URLS")),
         guard_fallback=env.get("CAPTAIN_GUARD_FALLBACK") or None,
+        guard_timeout_ms=int(env.get("CAPTAIN_GUARD_TIMEOUT_MS", "300")),
         presidio=env.get("CAPTAIN_PRESIDIO") == "1",
         purpose_classifier=env.get("CAPTAIN_PURPOSE_CLASSIFIER", "off").strip().lower(),
         approvers={k: tuple(v) for k, v in approvers_raw.items()},
@@ -358,6 +374,8 @@ def build_from_settings(s: Settings) -> BuiltCore:
     signer: Signer
     if s.ledger_key_spec.startswith("azurekv:"):
         signer, public = AzureKeyVaultSigner.from_key_url(s.ledger_key_spec[len("azurekv:") :])
+    elif s.ledger_key_spec.startswith("awskms:"):
+        signer, public = AwsKmsSigner.from_key_arn(s.ledger_key_spec[len("awskms:") :])
     else:
         pem = PemFileSigner(s.ledger_key_id, s.ledger_key_path)
         signer, public = pem, pem.public_key()
@@ -394,7 +412,13 @@ def build_from_settings(s: Settings) -> BuiltCore:
         CoreInfra(
             pepper=s.pepper,
             policy=OpaPolicyEngine(s.opa_url),
-            guard=HttpGuardClient(list(s.guard_urls), s.guard_fallback) if s.guard_urls else None,
+            guard=(
+                HttpGuardClient(
+                    list(s.guard_urls), s.guard_fallback, timeout_s=s.guard_timeout_ms / 1000
+                )
+                if s.guard_urls
+                else None
+            ),
             signer=signer,
             verifier=KeyRingVerifier(keys),
             approvers=approvers,
@@ -440,6 +464,13 @@ def build_from_settings(s: Settings) -> BuiltCore:
             eval_rates=s.eval_rates,
             subject_store=PgSubjectStore(engine),
             scrubber=PgScrubber(engine),
+            # ADR-016: requests' text, only with a key to encrypt it.
+            policy_settings=PgPolicySettings(engine),
+            policy_documents=PgPolicyDocuments(engine),
+            rejected_store=PgRejectedStore(engine),
+            rejected_wrapper=_wrapper(s),
+            rejected_background=True,
+            rejected_days=int(current_env().get("CAPTAIN_REJECTED_INPUT_DAYS", "30")),
         )
     )
 
@@ -459,12 +490,17 @@ def escalation_approvers_from_env() -> Callable[[ApprovalTicket], tuple[str, ...
     return resolve
 
 
-def build_secrets(s: Settings, engine: Any) -> SecretsService | None:
-    """Company AI keys stored encrypted in Captain (plan step 3); None when not configured."""
+def _wrapper(s: Settings) -> KeyWrapper | None:
+    """The master key that wraps what Captain stores encrypted; None when not configured."""
     if not s.secrets_key:
         return None
     try:
-        wrapper = build_wrapper(s.secrets_key)
+        return build_wrapper(s.secrets_key)
     except ValueError as e:
         raise ConfigError(f"CAPTAIN_SECRETS_KEY: {e}") from e
-    return SecretsService(PgSecretStore(engine), wrapper)
+
+
+def build_secrets(s: Settings, engine: Any) -> SecretsService | None:
+    """Company AI keys stored encrypted in Captain (plan step 3); None when not configured."""
+    wrapper = _wrapper(s)
+    return SecretsService(PgSecretStore(engine), wrapper) if wrapper else None

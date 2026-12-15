@@ -45,15 +45,15 @@ function authHeaders(method: string): Record<string, string> {
   return method !== "GET" && csrfToken ? { "X-CSRF-Token": csrfToken } : {};
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, file?: File): Promise<T> {
   const res = await fetch(`/admin/v1${path}`, {
     method,
     credentials: "same-origin", // sends the session cookie
     headers: {
       ...authHeaders(method),
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(file ? { "Content-Type": "application/octet-stream" } : body !== undefined ? { "Content-Type": "application/json" } : {}),
     },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    body: file ?? (body !== undefined ? JSON.stringify(body) : undefined),
   });
   if (!res.ok) {
     let code = "ERROR";
@@ -81,9 +81,18 @@ export const api = {
   post: <T>(p: string, b?: unknown) => request<T>("POST", p, b ?? {}),
   put: <T>(p: string, b: unknown) => request<T>("PUT", p, b),
   del: <T>(p: string) => request<T>("DELETE", p),
+  /** Send one file as the request body (the name goes in the path). */
+  upload: <T>(p: string, f: File) => request<T>("POST", p, undefined, f),
 };
 
 /** Authenticated file download (evidence zip, XLSX, CSV). */
+/** A file as a blob address a <video> can play (the request carries the sign-in; the tag cannot). */
+export async function getBlobUrl(path: string): Promise<string> {
+  const res = await fetch(`/admin/v1${path}`, { credentials: "same-origin", headers: authHeaders("GET") });
+  if (!res.ok) throw new ApiError(res.status, "ERROR", `could not load (${res.status})`);
+  return URL.createObjectURL(await res.blob());
+}
+
 /** Plain text (for example a guide in markdown). */
 export async function getText(path: string): Promise<string> {
   const res = await fetch(`/admin/v1${path}`, { credentials: "same-origin", headers: authHeaders("GET") });
@@ -106,6 +115,11 @@ export async function download(path: string, fallbackName: string): Promise<void
   const blob = await res.blob();
   const cd = res.headers.get("Content-Disposition") ?? "";
   const name = /filename="([^"]+)"/.exec(cd)?.[1] ?? fallbackName;
+  saveFile(blob, name);
+}
+
+/** Save something already in the browser as a file. */
+export function saveFile(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -444,6 +458,8 @@ export interface RegisterEntry {
   active: boolean;
   eu_ai_act_high_risk: boolean;
   version: number;
+  /** Facts for attribute rules (ADR-011), e.g. { data_classification: "restricted" }. */
+  attributes?: Record<string, string>;
 }
 
 export interface Budget {
@@ -525,10 +541,32 @@ export interface AgentRow {
   eval_failed: number;
 }
 
+export interface AttributeRule {
+  id: string;
+  effect: "block" | "require_approval";
+  message: string;
+  description?: string;
+  when: { attr: string; any_of?: string[]; none_of?: string[] }[];
+  /** The conditions in words, e.g. "principal.department is HR and ...". */
+  summary: string;
+}
+export interface PolicyDocument {
+  id: string;
+  version: number;
+  filename: string;
+  size: number;
+  uploaded_by: string;
+  uploaded_at: string;
+}
 export interface PolicyInfo {
   bundle: { name?: string; version?: string } | null;
+  /** What applies now: the standard rules with the company's own changes. */
   tiers: Record<string, Record<string, unknown>> | null;
+  standard?: Record<string, Record<string, unknown>> | null;
+  configurable?: boolean;
+  company?: { version: number; changed_by: string; at: string; reason: string } | null;
   tools: Record<string, unknown> | null;
+  attribute_rules?: AttributeRule[];
 }
 export interface SimulationResult {
   decision: string;
@@ -557,6 +595,8 @@ export interface UserView {
   roles: string[];
   active: boolean;
   keys_revoked?: number;
+  /** Facts for attribute rules (ADR-011), e.g. { department: "HR" }. */
+  attributes?: Record<string, string>;
 }
 
 export interface Contact {
