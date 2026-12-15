@@ -301,7 +301,7 @@ function GuideVideo({ guide }: { guide: string }) {
       {/* eslint-disable-next-line jsx-a11y/media-has-caption -- the steps are written out below */}
       <video src={q.data} controls preload="metadata" style={{ width: "100%", maxWidth: 720, borderRadius: 8, background: "#141b34" }} aria-label="Install video" />
       <Text fz={12} c="dimmed" mt={6}>
-        An illustrated walk-through of the written steps below, with a voice-over. Your own screen may look slightly different.
+        A recording of the Captain console doing these steps, with a voice-over. What happens inside your own editor or app is in the written steps below.
       </Text>
     </Paper>
   );
