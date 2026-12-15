@@ -12,12 +12,16 @@ with `playwright` and its Chromium, ffmpeg, and Windows (System.Speech for the v
     python tools/guide-videos/record.py            # every tool
     python tools/guide-videos/record.py cursor     # one
 
-The recordings show the console only. What happens inside the person's own editor is in the
-written steps under the video.
+The recordings show the console. For VS Code they continue in a clean VS Code of its own (its
+own profile, filmed through the debugging port), installing the file that was just downloaded.
+For the other tools, what happens inside the person's own app is in the written steps under
+the video.
 """
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import subprocess
 import sys
@@ -49,7 +53,14 @@ OVERLAY = """
   const add = () => {
     document.head.appendChild(css);
     const c = document.createElement('div'); c.id = 'cp-cur';
-    c.innerHTML = '<svg viewBox="0 0 24 24" width="26" height="26"><path d="M3 2l7 19 2.8-7.6L21 10.6z" fill="#fff" stroke="#111" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+    // Built node by node: VS Code refuses innerHTML (trusted types).
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '26'); svg.setAttribute('height', '26');
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', 'M3 2l7 19 2.8-7.6L21 10.6z'); path.setAttribute('fill', '#fff');
+    path.setAttribute('stroke', '#111'); path.setAttribute('stroke-width', '1.6'); path.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(path); c.appendChild(svg);
     const cap = document.createElement('div'); cap.id = 'cp-cap'; cap.style.display = 'none';
     const ring = document.createElement('div'); ring.id = 'cp-ring';
     document.body.append(ring, c, cap);
@@ -122,7 +133,24 @@ def choose(tape: Tape, label: str, option: str) -> None:
     page.wait_for_timeout(400)
 
 
-def record(tool: dict, browser, work: Path) -> Path:
+def finish(tape: Tape, webm: Path, target: Path, offset: float = 0.0) -> Path:
+    """The silent screen video plus the voice, each step's words placed where it began."""
+    inputs, filters = [], []
+    for i, (at, wav) in enumerate(tape.marks):
+        inputs += ["-i", str(wav)]
+        ms = max(int((at + offset) * 1000), 0)
+        filters.append(f"[{i + 1}:a]adelay={ms}|{ms}[a{i}]")
+    mix = "".join(f"[a{i}]" for i in range(len(tape.marks))) + f"amix=inputs={len(tape.marks)}:normalize=0[a]"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(webm), *inputs,
+                    "-filter_complex", ";".join([*filters, mix]), "-map", "0:v", "-map", "[a]",
+                    "-vf", f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2",
+                    "-r", "25", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "27", "-preset", "slow",
+                    "-c:a", "aac", "-b:a", "80k", "-ar", "44100", "-shortest", str(target)],
+                   check=True)  # fmt: skip
+    return target
+
+
+def record(tool: dict, browser, work: Path, downloads: Path) -> Path:
     ctx = browser.new_context(viewport={"width": W, "height": H}, accept_downloads=True,
                               record_video_dir=str(work), record_video_size={"width": W, "height": H})  # fmt: skip
     ctx.add_init_script(OVERLAY)
@@ -165,8 +193,9 @@ def record(tool: dict, browser, work: Path) -> Path:
                 b = buttons.nth(i)
                 if not b.is_enabled():
                     continue
-                with page.expect_download():
+                with page.expect_download() as got:
                     tape.click(b)
+                got.value.save_as(downloads / got.value.suggested_filename)
                 page.wait_for_timeout(500)
 
         tape.step("Now the downloads are ready. Download each file, with your key and models already inside.", download_all)
@@ -191,20 +220,162 @@ def record(tool: dict, browser, work: Path) -> Path:
     page.evaluate("window.__caption && window.__caption('')")
     ctx.close()  # writes the video
 
-    webm = next(work.glob("*.webm"))
-    target = OUT / f"{tool['guide']}.mp4"
-    inputs, filters = [], []
-    for i, (at, wav) in enumerate(tape.marks):
-        inputs += ["-i", str(wav)]
-        ms = int(at * 1000)
-        filters.append(f"[{i + 1}:a]adelay={ms}|{ms}[a{i}]")
-    mix = "".join(f"[a{i}]" for i in range(len(tape.marks))) + f"amix=inputs={len(tape.marks)}:normalize=0[a]"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(webm), *inputs,
-                    "-filter_complex", ";".join(filters + [mix]), "-map", "0:v", "-map", "[a]",
+    return finish(tape, next(work.glob("*.webm")), work / "console.mp4")
+
+
+# ------------------------------------------------------------------ the VS Code side
+SETTINGS = {
+    "workbench.startupEditor": "none", "telemetry.telemetryLevel": "off", "update.mode": "none",
+    "security.workspace.trust.enabled": False, "workbench.tips.enabled": False,
+    "chat.disableAIFeatures": True, "extensions.autoUpdate": False, "extensions.ignoreRecommendations": True,
+    "window.commandCenter": False, "workbench.layoutControl.enabled": False,
+    "workbench.secondarySideBar.defaultVisibility": "hidden", "editor.minimap.enabled": False,
+}  # fmt: skip
+
+
+def record_vscode(p, work: Path, downloads: Path) -> Path:
+    """A clean VS Code (its own profile, so the person's own VS Code is never touched) opens
+    the folder the files were downloaded to and installs the extension from it. It is driven
+    over the Chrome debugging port and filmed with ffmpeg's window capture."""
+    code = os.environ.get("CAPTAIN_VSCODE", str(Path.home() / "AppData/Local/Programs/Microsoft VS Code/Code.exe"))
+    profile, ext, port = work / "profile", work / "ext", 9333
+    (profile / "User").mkdir(parents=True)
+    (profile / "User" / "settings.json").write_text(json.dumps(SETTINGS))
+    proc = subprocess.Popen([code, str(downloads), f"--user-data-dir={profile}", f"--extensions-dir={ext}",
+                             f"--remote-debugging-port={port}", "--disable-workspace-trust", "--new-window",
+                             "--disable-gpu"])  # fmt: skip
+    try:
+        browser = None
+        for _ in range(60):
+            try:
+                browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+                break
+            except Exception:  # noqa: BLE001 - not listening yet
+                time.sleep(1)
+        assert browser, "VS Code did not start"
+        page = None
+        for _ in range(60):
+            page = next((pg for c in browser.contexts for pg in c.pages if "workbench" in pg.url), None)
+            if page:
+                break
+            time.sleep(1)
+        assert page, "VS Code window not found"
+        try:  # a tidy size; if this build refuses, the window keeps its own size
+            session = browser.new_browser_cdp_session()
+            target = session.send("Target.getTargets")["targetInfos"]
+            tid = next(t["targetId"] for t in target if t["type"] == "page" and "workbench" in t["url"])
+            win = session.send("Browser.getWindowForTarget", {"targetId": tid})
+            session.send("Browser.setWindowBounds", {"windowId": win["windowId"],
+                         "bounds": {"windowState": "normal", "left": 40, "top": 40, "width": W, "height": H}})  # fmt: skip
+        except Exception as e:  # noqa: BLE001
+            print("window size not set:", str(e)[:80])
+        page.evaluate(OVERLAY)  # the window is already open: add the cursor and captions now
+        # VS Code's own menu and tabs are at the top: keep the caption at the bottom, clear of them.
+        page.evaluate("() => { const c = document.getElementById('cp-cap'); c.style.top = 'auto'; c.style.bottom = '48px'; }")
+        page.wait_for_selector(".monaco-workbench", timeout=60000)
+        page.wait_for_timeout(2500)
+        # Frames come from the page itself (the screencast), so nothing else on the desktop
+        # can end up in the video, and a GPU-drawn window is not a problem.
+        frames: list[tuple[float, bytes]] = []
+        cast = browser.contexts[0].new_cdp_session(page)
+
+        def on_frame(f: dict) -> None:
+            frames.append((f["metadata"]["timestamp"], base64.b64decode(f["data"])))
+            cast.send("Page.screencastFrameAck", {"sessionId": f["sessionId"]})
+
+        cast.on("Page.screencastFrame", on_frame)
+        cast.send("Page.startScreencast", {"format": "jpeg", "quality": 85, "maxWidth": W, "maxHeight": H,
+                                           "everyNthFrame": 1})  # fmt: skip
+        page.wait_for_timeout(600)
+        wall0 = time.time()
+        tape = Tape(page, work)
+
+        def row(text: str):  # noqa: ANN202
+            return page.locator(".explorer-viewlet .monaco-list-row", has_text=text).first
+
+        tape.step("Now open VS Code. Open the folder you downloaded the files into.",
+                  lambda: page.wait_for_timeout(1500))  # fmt: skip
+        tape.step("You can see the extension file, the model settings, and the agent tools file.",
+                  lambda: tape.point(row(".vsix")))  # fmt: skip
+
+        def install() -> None:
+            tape.point(row(".vsix"))
+            page.mouse.down(button="right")
+            page.mouse.up(button="right")
+            item = page.get_by_role("menuitem", name="Install Extension VSIX")
+            item.wait_for(timeout=10000)
+            page.wait_for_timeout(1500)  # long enough to read the menu
+            tape.click(item)
+
+        tape.step("Right-click the extension file, and choose Install Extension VSIX.", install)
+
+        def wait_done() -> None:
+            page.get_by_text("Completed installing").first.wait_for(timeout=60000)
+
+        tape.step("VS Code installs it. You will see a message when it is done.", wait_done)
+
+        def open_extensions() -> None:
+            tape.click(page.get_by_role("tab", name="Extensions"))
+            page.wait_for_timeout(1500)
+
+        tape.step("It now shows in the Extensions list as Stixis Captain.", open_extensions)
+
+        def set_key() -> None:
+            page.keyboard.press("Control+Shift+P")
+            page.wait_for_timeout(500)
+            page.keyboard.type("Captain: Set Key", delay=60)
+            page.wait_for_timeout(700)
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(900)
+            page.keyboard.type(DEMO_KEY, delay=60)
+            page.wait_for_timeout(900)
+            page.keyboard.press("Escape")
+
+        tape.step("Press Control Shift P, run Captain Set Key, and paste your key. Press Enter to save it.", set_key)
+
+        def show_models() -> None:
+            page.keyboard.press("Control+Shift+E")
+            tape.click(row("chatLanguageModels"))
+            page.wait_for_timeout(1500)
+
+        tape.step("The model settings file already has your key and models inside.", show_models)
+
+        def last() -> None:
+            page.wait_for_timeout(500)
+
+        tape.step("Copy it into your VS Code user folder, restart VS Code, and pick a Captain model in Copilot Chat.", last)
+        page.evaluate("window.__caption && window.__caption('')")
+        page.wait_for_timeout(800)
+        cast.send("Page.stopScreencast")
+        return finish(tape, film_from(frames, work), work / "vscode.mp4", offset=wall0 - frames[0][0])
+    finally:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+
+
+def film_from(frames: list[tuple[float, bytes]], work: Path) -> Path:
+    """Screencast frames (they arrive only when the page changes) as a steady video."""
+    folder = work / "frames"
+    folder.mkdir()
+    lines = []
+    for i, (ts, data) in enumerate(frames):
+        (folder / f"{i:05d}.jpg").write_bytes(data)
+        nxt = frames[i + 1][0] if i + 1 < len(frames) else ts + 0.5
+        lines.append(f"file 'frames/{i:05d}.jpg'\nduration {max(nxt - ts, 0.01):.3f}\n")
+    (work / "frames.txt").write_text("".join(lines) + f"file 'frames/{len(frames) - 1:05d}.jpg'\n")
+    out = work / "film.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(work / "frames.txt"),
+                    "-vf", f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,fps=25",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", str(out)], check=True)  # fmt: skip
+    return out
+
+
+def join(parts: list[Path], target: Path) -> None:
+    ins = [x for p_ in parts for x in ("-i", str(p_))]
+    chain = "".join(f"[{i}:v][{i}:a]" for i in range(len(parts)))
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *ins, "-filter_complex",
+                    f"{chain}concat=n={len(parts)}:v=1:a=1[v][a]", "-map", "[v]", "-map", "[a]",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "27", "-preset", "slow",
-                    "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", "-shortest", str(target)],
-                   check=True)  # fmt: skip
-    return target
+                    "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", str(target)], check=True)  # fmt: skip
 
 
 def main() -> None:
@@ -221,7 +392,14 @@ def main() -> None:
             if wanted and tool["guide"] not in wanted:
                 continue
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
-                print(record(tool, browser, Path(t)), flush=True)
+                work = Path(t)
+                (work / "dl").mkdir()
+                parts = [record(tool, browser, work, work / "dl")]
+                if tool["guide"] == "vscode":
+                    (work / "code").mkdir()
+                    parts.append(record_vscode(p, work / "code", work / "dl"))
+                join(parts, OUT / f"{tool['guide']}.mp4")
+                print(OUT / f"{tool['guide']}.mp4", flush=True)
         browser.close()
 
 

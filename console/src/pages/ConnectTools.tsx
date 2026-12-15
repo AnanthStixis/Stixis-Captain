@@ -289,6 +289,7 @@ interface ChatProvider {
 
 /** The short narrated video for a guide. Shown only when there is one. */
 function GuideVideo({ guide }: { guide: string }) {
+  const inEditor = guide === "vscode";
   const q = useQuery({ queryKey: ["guide-video", guide], queryFn: () => getBlobUrl(`/guides/${guide}/video`), retry: false, staleTime: Infinity });
   useEffect(() => () => void (q.data && URL.revokeObjectURL(q.data)), [q.data]);
   if (q.isLoading) return <Loader size="sm" />;
@@ -301,7 +302,9 @@ function GuideVideo({ guide }: { guide: string }) {
       {/* eslint-disable-next-line jsx-a11y/media-has-caption -- the steps are written out below */}
       <video src={q.data} controls preload="metadata" style={{ width: "100%", maxWidth: 720, borderRadius: 8, background: "#141b34" }} aria-label="Install video" />
       <Text fz={12} c="dimmed" mt={6}>
-        A recording of the Captain console doing these steps, with a voice-over. What happens inside your own editor or app is in the written steps below.
+        {inEditor
+          ? "A recording of these steps in the Captain console and in VS Code, with a voice-over."
+          : "A recording of the Captain console doing these steps, with a voice-over. What happens inside your own app is in the written steps below."}
       </Text>
     </Paper>
   );
