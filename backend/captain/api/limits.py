@@ -21,15 +21,20 @@ class _TooLarge(Exception):
 
 
 class BodyLimitMiddleware:
-    def __init__(self, app: Any, max_bytes: int = DEFAULT_MAX_BODY_BYTES) -> None:
-        self.app, self.max_bytes = app, max_bytes
+    def __init__(
+        self,
+        app: Any,
+        max_bytes: int = DEFAULT_MAX_BODY_BYTES,
+        larger: dict[tuple[str, str], int] | None = None,  # (method, path) -> its own limit
+    ) -> None:
+        self.app, self.max_bytes, self.larger = app, max_bytes, larger or {}
 
-    async def _refuse(self, send: Any) -> None:
+    async def _refuse(self, send: Any, limit: int) -> None:
         body = json.dumps(
             {
                 "error": {
                     "code": "CONTENT_TOO_LARGE",
-                    "message": f"request body exceeds the {self.max_bytes}-byte limit",
+                    "message": f"request body exceeds the {limit}-byte limit",
                     "type": "captain_governance",
                 }
             }
@@ -51,9 +56,10 @@ class BodyLimitMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        limit = self.larger.get((scope.get("method", ""), scope.get("path", "")), self.max_bytes)
         declared = dict(scope.get("headers") or []).get(b"content-length")
-        if declared is not None and declared.isdigit() and int(declared) > self.max_bytes:
-            await self._refuse(send)
+        if declared is not None and declared.isdigit() and int(declared) > limit:
+            await self._refuse(send, limit)
             return
         seen = 0
         started = False
@@ -64,12 +70,12 @@ class BodyLimitMiddleware:
             msg = await receive()
             if msg["type"] == "http.request":
                 seen += len(msg.get("body") or b"")
-                if seen > self.max_bytes:
+                if seen > limit:
                     # Answer 413 NOW, from here: frameworks (FastAPI) turn an error raised while
                     # reading a body into their own generic 400, which would hide the real reason.
                     if not started and not refused:
                         refused = True
-                        await self._refuse(send)
+                        await self._refuse(send, limit)
                     raise _TooLarge
             return msg
 
@@ -85,5 +91,5 @@ class BodyLimitMiddleware:
             await self.app(scope, counting_receive, tracking_send)
         except _TooLarge:
             if not started and not refused:
-                await self._refuse(send)
+                await self._refuse(send, limit)
             # If a response is already under way there is nothing safe left to send.

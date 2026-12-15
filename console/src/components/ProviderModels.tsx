@@ -5,7 +5,6 @@ import {
   Group,
   Loader,
   Modal,
-  MultiSelect,
   NumberInput,
   ScrollArea,
   Stack,
@@ -17,7 +16,7 @@ import { IconCircleCheck, IconSearch } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { api, type RegisterEntry } from "../api";
+import { api } from "../api";
 import { C } from "../theme";
 import { notifyError, notifyOk } from "./common";
 import { SetupSteps } from "./SetupSteps";
@@ -41,8 +40,8 @@ interface Pick {
 
 /** Right after an AI key is saved (or from its row): the provider's chat models, fetched
  * live with that key. Tick the ones people may use; the price is pre-filled from the
- * provider's list price where Captain knows it (check it), and the models are allowed for
- * the chosen AI uses. Then the remaining setup steps (budget...) show their state. */
+ * provider's list price where Captain knows it (check it). Which AI uses may use them is
+ * set on the AI Register only. Then the remaining setup steps show their state. */
 export function ProviderModelsModal({
   providerId,
   onClose,
@@ -59,17 +58,10 @@ export function ProviderModelsModal({
       ),
     retry: false,
   });
-  const reg = useQuery({
-    queryKey: ["register"],
-    queryFn: () => api.get<RegisterEntry[]>("/register"),
-  });
-  const uses = (reg.data ?? []).filter((r) => r.active);
   const [picks, setPicks] = useState<Record<string, Pick>>({});
-  const [forUses, setForUses] = useState<string[] | null>(null);
   const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
-  const chosenUses = forUses ?? uses.map((u) => u.id);
 
   const pick = (m: LiveModel): Pick =>
     picks[m.id] ?? {
@@ -205,15 +197,6 @@ export function ProviderModelsModal({
               </Text>
             )}
           </ScrollArea>
-          {uses.length > 0 && (
-            <MultiSelect
-              label="Allow them for these AI uses"
-              description="Keys of these AI uses may then use the models"
-              data={uses.map((u) => ({ value: u.id, label: u.name }))}
-              value={chosenUses}
-              onChange={setForUses}
-            />
-          )}
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>
               Skip for now
@@ -224,7 +207,6 @@ export function ProviderModelsModal({
               onClick={async () => {
                 setBusy(true);
                 try {
-                  const names: string[] = [];
                   for (const m of chosen) {
                     const p = pick(m);
                     await api.put("/registry/model", {
@@ -242,17 +224,8 @@ export function ProviderModelsModal({
                       input_usd_per_m: Number(p.input),
                       output_usd_per_m: Number(p.output),
                     });
-                    names.push(m.id);
                   }
-                  for (const r of uses.filter((u) => chosenUses.includes(u.id))) {
-                    const add = names.filter((n) => !r.allowed_models.includes(n));
-                    if (add.length)
-                      await api.put(`/register/${r.id}`, {
-                        entry: { ...r, allowed_models: [...r.allowed_models, ...add] },
-                        approval_ref: null,
-                      });
-                  }
-                  notifyOk(`${names.length} model(s) added`);
+                  notifyOk(`${chosen.length} model(s) added`);
                   await Promise.all(
                     ["registry", "register", "prices", "readiness", "provider-models"].map(
                       (k) => qc.invalidateQueries({ queryKey: [k] }),

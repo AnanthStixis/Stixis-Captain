@@ -57,9 +57,18 @@ from captain.core.ledger.service import (
     WormStore,
 )
 from captain.core.models import GovernanceRequest, PrincipalType, RegisterEntry
+from captain.core.policy.company import (
+    CompanyPolicy,
+    InMemoryPolicyDocuments,
+    InMemoryPolicySettings,
+    PolicyDocumentStore,
+    PolicySettingsStore,
+)
 from captain.core.policy.opa import PolicyEngine
 from captain.core.registry.service import RegistryService
+from captain.core.rejected import RejectedLog, RejectedStore
 from captain.core.scrub import InMemoryScrubber, Scrubber
+from captain.core.secrets_store import KeyWrapper
 from captain.core.subjects import Pseudonymiser, SubjectStore
 from captain.core.usage.pricing import PriceCatalog
 
@@ -116,6 +125,14 @@ class CoreInfra:
     # Erasure of the editable records (ADR-005). None with a subject store = the
     # in-memory scrubber, which only works over the in-memory stores.
     scrubber: Scrubber | None = None
+    # Text of requests (ADR-016): needs a store and a key to encrypt with.
+    rejected_store: RejectedStore | None = None
+    rejected_wrapper: KeyWrapper | None = None
+    rejected_days: int = 30
+    rejected_background: bool = False  # production: masking must not slow a call
+    # The org's own policy settings and policy document (ADR-017).
+    policy_settings: PolicySettingsStore = field(default_factory=InMemoryPolicySettings)
+    policy_documents: PolicyDocumentStore = field(default_factory=InMemoryPolicyDocuments)
     alert_store: AlertStore = field(default_factory=InMemoryAlertStore)
     notifiers: tuple[Notifier, ...] = (LogNotifier(),)
     alert_recipients: RecipientResolver = lambda a: ()
@@ -196,17 +213,27 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
         if (e := approval_event(t)) is not None:
             ledger.enqueue(e)
 
+    guardrails = GuardrailService(
+        infra.guard,
+        pii=infra.pii,
+        banned_terms=infra.banned_terms,
+        personal_model=infra.personal_model,
+        work_terms=infra.work_terms,
+    )
     modules = CoreModules(
         identity=IdentityService(infra.identity_store, infra.pepper, infra.bus),
         context=ContextService(register, infra.context_store),
         killswitch=KillSwitch(infra.killswitch_store, infra.bus),
-        guardrails=GuardrailService(
-            infra.guard,
-            pii=infra.pii,
-            banned_terms=infra.banned_terms,
-            personal_model=infra.personal_model,
-            work_terms=infra.work_terms,
-        ),
+        guardrails=guardrails,
+        company_policy=CompanyPolicy(infra.policy_settings),
+        rejected=RejectedLog(
+            infra.rejected_store, infra.rejected_wrapper, guardrails, infra.rejected_days,
+            background=infra.rejected_background,
+        )
+        if infra.rejected_store is not None
+        and infra.rejected_wrapper is not None
+        and infra.rejected_days > 0
+        else None,
         policy=infra.policy,
         budget=BudgetService(
             infra.budget_catalog,

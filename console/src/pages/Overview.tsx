@@ -196,6 +196,7 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
   return (
     <SimpleGrid cols={{ base: 1, xs: 2, lg: 4 }} spacing={20}>
       <KpiCard
+        to={`/usage?days=${days}`}
         label="AI spend"
         icon={IconCoin}
         value={moneyShort(o.spend_micros)}
@@ -205,6 +206,7 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
         note={o.estimated_spend_micros ? `${vs} · incl. ${money(o.estimated_spend_micros)} estimated` : vs}
       />
       <KpiCard
+        to={`/activity?days=${days}`}
         label="AI calls"
         icon={IconActivity}
         value={o.governed_calls.toLocaleString()}
@@ -214,6 +216,7 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
         note={vs}
       />
       <KpiCard
+        to={`/activity?days=${days}&decision=BLOCK`}
         label="Stopped by Captain"
         icon={IconBan}
         value={refused.toLocaleString()}
@@ -223,6 +226,7 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
         note={vs}
       />
       <KpiCard
+        to={`/activity?days=${days}&decision=ALLOW_WITH_REDACTION`}
         label="Messages with data hidden"
         icon={IconEyeOff}
         value={hidden.toLocaleString()}

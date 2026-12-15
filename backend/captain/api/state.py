@@ -3,6 +3,7 @@
 Kept server-side so clients can only reference ids, never send state. PostgreSQL makes
 it shared by every API replica (no sticky routing needed). Records expire after a TTL.
 
+(Each request's text is kept, masked, separately: ADR-016.)
 What is NEVER stored here: prompt/response content. Requests are saved without their
 `contents`, and decisions without `redacted_contents`. Content was already inspected
 during decide(); approval release re-checks kill switch, policy and registry facts.

@@ -1,8 +1,9 @@
-import { Accordion, Box, Button, Collapse, Drawer, Group, ScrollArea, Select, Stack, Table, Text, Title, Tooltip, UnstyledButton } from "@mantine/core";
+import { Accordion, Box, Button, Collapse, Drawer, Group, Loader, ScrollArea, Select, Stack, Table, Text, Title, Tooltip, UnstyledButton } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { IconActivity, IconChevronRight, IconDownload, IconFilterOff } from "@tabler/icons-react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { api, type EventItem, type RegisterEntry } from "../api";
 import { can, useMe } from "../App";
@@ -68,8 +69,10 @@ function Cost({ e }: { e: EventItem }) {
 export function EventsPage() {
   const me = useMe().data;
   const phone = useMediaQuery("(max-width: 40em)");
-  const [days, setDays] = useState("7");
-  const [decision, setDecision] = useState<string>("all");
+  // A dashboard figure opens this page already filtered (?days=30&decision=BLOCK).
+  const [params] = useSearchParams();
+  const [days, setDays] = useState(PERIODS.find((p) => p.value === params.get("days"))?.value ?? "7");
+  const [decision, setDecision] = useState<string>(RESULTS.find((r) => r.value === params.get("decision"))?.value ?? "all");
   const [principal, setPrincipal] = useState<string | null>(null);
   const [system, setSystem] = useState<string | null>(null);
   const [page, setPage] = useState(1);
@@ -115,7 +118,7 @@ export function EventsPage() {
     <>
       <PageHeader
         title="Activity"
-        description="What happened with AI in your organisation: who used it, what Captain decided and why, and what it cost. The text people typed and the AI's answers are never stored or shown here."
+        description="What happened with AI in your organisation: who used it, what Captain decided and why, and what it cost. The AI's answers are never stored. The text of each request is kept, masked, for 30 days: open its row to see it."
         actions={
           <Button component="a" variant="default" leftSection={<IconDownload size={16} />} download href={`/admin/v1/events.csv?${csv}`}>
             Download CSV
@@ -303,12 +306,56 @@ function RequestDrawer({ id, onClose }: { id: string | null; onClose: () => void
               </Stack>
             </Box>
           ))}
+          {id && <SentText key={id} id={id} />}
           <Text fz={12} c="dimmed">
             Request <Code>{id}</Code>
           </Text>
         </Stack>
       </QueryState>
     </Drawer>
+  );
+}
+
+/** What a request sent, masked. Fetched only on the button: each read is recorded. */
+function SentText({ id }: { id: string }) {
+  const me = useMe().data;
+  const [shown, setShown] = useState(false);
+  const q = useQuery({
+    queryKey: ["request-input", id],
+    queryFn: () => api.get<{ text: string; expires_at: string }>(`/requests/${id}/input`),
+    enabled: shown,
+    retry: false,
+  });
+  if (!can(me, "content:read") || !me?.roles.some((r) => r === "org-admin" || r === "admin")) return null;
+  return (
+    <Box p={16} style={{ border: `1px solid ${C.line}`, borderRadius: 12 }}>
+      <Title order={4} fz={15} lh="22px" mb={8}>
+        What was sent
+      </Title>
+      {!shown ? (
+        <Button size="xs" variant="default" onClick={() => setShown(true)}>
+          Show the text
+        </Button>
+      ) : q.isLoading ? (
+        <Loader size="sm" />
+      ) : q.error ? (
+        <Text size="sm" c="dimmed">
+          {q.error.message}
+        </Text>
+      ) : (
+        <Stack gap={6}>
+          <Box p={10} style={{ background: C.subtle, borderRadius: 8, maxHeight: 280, overflow: "auto" }}>
+            <Text size="sm" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+              {q.data?.text}
+            </Text>
+          </Box>
+          <Text fz={12} c="dimmed">
+            Passwords and personal data that Captain detected are masked. Deleted on {q.data && when(q.data.expires_at)}. Reading it
+            is recorded in the audit trail.
+          </Text>
+        </Stack>
+      )}
+    </Box>
   );
 }
 

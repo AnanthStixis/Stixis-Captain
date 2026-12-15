@@ -6,13 +6,13 @@ import {
   Group,
   Menu,
   Modal,
+  MultiSelect,
   ScrollArea,
   Select,
   SimpleGrid,
   Stack,
   Switch,
   Table,
-  TagsInput,
   Text,
   Textarea,
   TextInput,
@@ -59,7 +59,7 @@ import {
 } from "../components/ui";
 import { C } from "../theme";
 
-/** Risk levels and autonomy in plain words (the checks follow policies/captain/data.json). */
+/** Risk levels in plain words (the checks follow policies/captain/data.json). */
 const TIERS = [
   {
     value: "TIER_1",
@@ -82,16 +82,14 @@ const TIERS = [
     help: "Light checks, for experiments with no sensitive data.",
   },
 ];
-const AUTONOMY = [
-  { value: "A0", label: "Answers questions only" },
-  { value: "A1", label: "Suggests; a person does the action" },
-  { value: "A2", label: "Does low-risk steps itself" },
-  { value: "A3", label: "Acts on its own; a person can step in" },
-  { value: "A4", label: "Fully autonomous agent" },
-];
-export const AUTONOMY_NAME: Record<string, string> = Object.fromEntries(
-  AUTONOMY.map((t) => [t.value, t.label]),
-);
+/** Autonomy levels in plain words, where an agent's level is shown. */
+export const AUTONOMY_NAME: Record<string, string> = {
+  A0: "Answers questions only",
+  A1: "Suggests; a person does the action",
+  A2: "Does low-risk steps itself",
+  A3: "Acts on its own; a person can step in",
+  A4: "Fully autonomous agent",
+};
 
 type View = "all" | "active" | "retired";
 const VIEWS: { value: View; label: string; test: (e: RegisterEntry) => boolean }[] = [
@@ -241,7 +239,6 @@ export function RegisterPage() {
                     <Table.Tr>
                       <Table.Th>AI use</Table.Th>
                       <Table.Th>Risk level</Table.Th>
-                      <Table.Th>What it may do</Table.Th>
                       <Table.Th>Owner</Table.Th>
                       <Table.Th>Models</Table.Th>
                       <Table.Th>Status</Table.Th>
@@ -275,9 +272,6 @@ export function RegisterPage() {
                               </StatusBadge>
                             )}
                           </Stack>
-                        </Table.Td>
-                        <Table.Td maw={220}>
-                          <Text size="sm">{AUTONOMY_NAME[e.autonomy] ?? e.autonomy}</Text>
                         </Table.Td>
                         <Table.Td maw={240}>
                           <Who name={nameOf(e.owner_id)} sub={e.cost_centre ? `Cost centre: ${e.cost_centre}` : undefined} />
@@ -415,7 +409,11 @@ export function EntryModal({
   });
   const modelsQ = useQuery({
     queryKey: ["registry", "model"],
-    queryFn: () => api.get<{ alias: string }[]>("/registry/model"),
+    queryFn: () => api.get<{ alias: string; active?: boolean }[]>("/registry/model"),
+  });
+  const register = useQuery({
+    queryKey: ["register"],
+    queryFn: () => api.get<RegisterEntry[]>("/register"),
   });
   const [name, setName] = useState(entry?.name ?? "");
   const [purpose, setPurpose] = useState(entry?.purpose ?? "");
@@ -424,7 +422,7 @@ export function EntryModal({
   );
   const [costCentre, setCostCentre] = useState(entry?.cost_centre ?? "");
   const [tier, setTier] = useState(entry?.risk_tier ?? "TIER_3");
-  const [autonomy, setAutonomy] = useState(entry?.autonomy ?? "A1");
+  const autonomy = entry?.autonomy ?? "A1"; // not asked here; an existing level is kept
   const [models, setModels] = useState<string[]>(entry?.allowed_models ?? []);
   const [highRisk, setHighRisk] = useState(entry?.eu_ai_act_high_risk ?? false);
   const [active, setActive] = useState(entry?.active ?? true);
@@ -432,6 +430,22 @@ export function EntryModal({
   const [approval, setApproval] = useState("");
   const [needsApproval, setNeedsApproval] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [centreSearch, setCentreSearch] = useState("");
+  // Cost centres already in use, plus the one being typed so a new one can be added.
+  const centres = [...new Set(["general", ...(register.data ?? []).map((r) => r.cost_centre), costCentre])]
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b));
+  const typed = centreSearch.trim();
+  const centreData = [
+    ...centres.map((c) => ({ value: c, label: c })),
+    ...(typed && !centres.some((c) => c.toLowerCase() === typed.toLowerCase())
+      ? [{ value: typed, label: typed }]
+      : []),
+  ];
+  // Models added on Models & tools, plus any this AI use already has.
+  const modelNames = [
+    ...new Set([...(modelsQ.data ?? []).filter((m) => m.active !== false).map((m) => m.alias), ...models]),
+  ].filter(Boolean);
   const owners = (users.data ?? [])
     .filter((u) => u.active)
     .map((u) => ({ value: u.id, label: `${u.name} (${u.email})` }));
@@ -474,12 +488,15 @@ export function EntryModal({
             onChange={setOwner}
             searchable
           />
-          <TextInput
+          <Select
             label="Cost centre"
             description="Where its AI spending is charged"
-            placeholder="e.g. Engineering"
-            value={costCentre}
-            onChange={(x) => setCostCentre(x.currentTarget.value)}
+            placeholder="Choose, or type a new one"
+            data={centreData}
+            value={costCentre || null}
+            onChange={(v) => setCostCentre(v ?? "")}
+            searchable
+            onSearchChange={setCentreSearch}
           />
         </SimpleGrid>
         <Select
@@ -490,20 +507,15 @@ export function EntryModal({
           onChange={(v) => setTier(v ?? tier)}
           allowDeselect={false}
         />
-        <Select
-          label="What may the AI do?"
-          data={AUTONOMY}
-          value={autonomy}
-          onChange={(v) => setAutonomy(v ?? autonomy)}
-          allowDeselect={false}
-        />
-        <TagsInput
+        <MultiSelect
           label="Models it may use"
-          description="Pick from Models & tools, or type a model name and press Enter. Requests for any other model are refused."
-          data={(modelsQ.data ?? []).map((m) => m.alias).filter(Boolean)}
+          description="Requests for any other model are refused."
+          data={modelNames}
           value={models}
           onChange={setModels}
-          placeholder="e.g. gpt-4o, claude-sonnet"
+          placeholder={modelNames.length ? "Choose models" : "Add a model on Models & tools first"}
+          searchable
+          nothingFoundMessage="Add it on Models & tools first"
         />
         <AttributesInput
           value={attrs}
@@ -526,8 +538,8 @@ export function EntryModal({
         {needsApproval && (
           <>
             <Alert color="yellow">
-              This change makes the checks weaker (lower risk level, more
-              autonomy or high-risk removed). Enter the approval reference, e.g.
+              This change makes the checks weaker (lower risk level or
+              high-risk removed). Enter the approval reference, e.g.
               a ticket number.
             </Alert>
             <TextInput

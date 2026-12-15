@@ -1,9 +1,10 @@
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import * as apiModule from "../api";
 import { api } from "../api";
 import "../App"; // loaded first, as in the app: App's routes import this page
 import { ConnectToolsPage } from "./ConnectTools";
@@ -11,7 +12,7 @@ import { ConnectToolsPage } from "./ConnectTools";
 const vscode = {
   id: "vscode",
   name: "VS Code (GitHub Copilot)",
-  group: "Developer tools",
+  group: "IDE and coding tools",
   governs: "Copilot chat through Captain.",
   channel: "API",
   guide: "vscode",
@@ -75,11 +76,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderPage(editors: unknown) {
+function renderPage(editors: unknown, adopter: unknown = vscode) {
   const seen: string[] = [];
   vi.spyOn(api, "get").mockImplementation(async (path: string) => {
     seen.push(path);
-    if (path === "/adopters") return { urls: { gateway: "g", mcp: "m", core: "c", console: "x" }, items: [vscode] } as never;
+    if (path === "/adopters") return { urls: { gateway: "g", mcp: "m", core: "c", console: "x" }, items: [adopter] } as never;
     if (path === "/organization") return organization as never;
     if (path === "/ide/extensions") return editors as never;
     return { csrf_token: "t", id: "priya@abc.example", roles: ["viewer"], permissions: ["register:read"] } as never;
@@ -113,5 +114,37 @@ describe("editors with the Captain extension", () => {
     renderPage({ days: 30, items: [], versions: {}, with_problems: 0 });
     expect(await screen.findByText("No editor has reported the Captain extension in the last 30 days.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Show editors" })).toBeNull();
+  });
+});
+
+describe("the install guide", () => {
+  it("puts the pasted key and chosen models into the file without sending the key", async () => {
+    const chatFile = [{ name: "Stixis Captain", apiKey: "<your Captain key>", models: [{ id: "gpt-4o" }] }];
+    const texts = vi.spyOn(apiModule, "getText").mockImplementation(async (path: string) =>
+      path.startsWith("/guides/") ? "# Guide" : JSON.stringify(chatFile),
+    );
+    const saved = vi.spyOn(apiModule, "saveFile").mockImplementation(() => {});
+    const withFile = {
+      ...vscode,
+      downloads: [{ id: "vscode-copilot-model", label: "Copilot model settings", filename: "chatLanguageModels.json", note: "" }],
+    };
+    renderPage({ days: 30, items: [], versions: {}, with_problems: 0 }, withFile);
+    const button = async () => (await screen.findByRole("button", { name: "Download chatLanguageModels.json" })) as HTMLButtonElement;
+    expect((await button()).disabled).toBe(true); // no key yet
+    expect(screen.getByText("Downloads unlock when you enter your Captain key.")).toBeTruthy();
+    fireEvent.change(await screen.findByLabelText("Your Captain key"), { target: { value: "cpt_secret_1" } });
+    await screen.findByText("Models to put in the settings file");
+    expect((await button()).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Download chatLanguageModels.json" }));
+    await waitFor(() => expect(saved).toHaveBeenCalled());
+    const [blob, name] = saved.mock.calls[0]!;
+    expect(name).toBe("chatLanguageModels.json");
+    const written = await new Promise<string>((done) => {
+      const r = new FileReader();
+      r.onload = () => done(String(r.result));
+      r.readAsText(blob);
+    });
+    expect(JSON.parse(written)[0].apiKey).toBe("cpt_secret_1");
+    expect(texts.mock.calls.flat().join(" ")).not.toContain("cpt_secret_1");
   });
 });

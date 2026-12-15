@@ -77,8 +77,10 @@ from captain.core.models import (
     UsageEvent,
     UsageSource,
 )
-from captain.core.policy.opa import PolicyEngine, PolicyUnavailableError, build_input
+from captain.core.policy.company import CompanyPolicy
+from captain.core.policy.opa import PolicyEngine, PolicyResult, PolicyUnavailableError, build_input
 from captain.core.registry.service import RegistryService
+from captain.core.rejected import RejectedLog
 from captain.core.risk import RiskAssessment, ToolFacts, assess
 from captain.core.usage.normalize import from_tokens, normalize
 
@@ -127,6 +129,8 @@ class CoreModules:
     evaluation: EvaluationService | None = None  # live evaluation (ADR-005); None = off
     answer_check: bool = True  # log answers that may be made up (guardrails/reliability)
     answer_block: bool = False  # withhold answers the judge finds unsupported (needs a judge)
+    rejected: RejectedLog | None = None  # text of refused requests (ADR-016); None = off
+    company_policy: CompanyPolicy | None = None  # the org's own settings (ADR-017)
 
 
 def summarize_findings(findings: tuple[GuardrailFinding, ...]) -> str | None:
@@ -603,7 +607,13 @@ class CaptainCore:
                     "Evidence could not be recorded; Tier 1–2 actions are refused.",
                 )
             d = d.model_copy(update={"fail_open_applied": True})
+        self._remember(request, d)
         return d
+
+    def _remember(self, request: GovernanceRequest, d: Decision) -> None:
+        """ADR-016: keep what every request sent (masked), whatever was decided."""
+        if self.m.rejected is not None:
+            self.m.rejected.capture(request)
 
     def _tool_rate_check(self, request: GovernanceRequest, d: Decision) -> Decision:
         """Per-tool requests-per-minute limits (scopes `tool:<name>` and `ptool:<who>:<name>`).
@@ -684,7 +694,7 @@ class CaptainCore:
         findings = tuple(report.findings)
         risk = assess(request, findings, tool_facts)
         try:
-            r = self.m.policy.evaluate(build_input(request, findings, tool_facts, risk))
+            r, own = self._ask_policy(build_input(request, findings, tool_facts, risk))
         except PolicyUnavailableError as e:
             if tier.fails_closed:
                 return self._core_decision(
@@ -722,7 +732,7 @@ class CaptainCore:
             channel=request.channel,
             model=request.model,
             policy_bundle=r.policy_bundle,
-            policy_version=r.policy_version,
+            policy_version=f"{r.policy_version}+company.{own}" if own else r.policy_version,
             matched_policy_ids=r.policy_ids,
             risk_tier=tier,
             limits=Limits(
@@ -737,6 +747,22 @@ class CaptainCore:
             risk_factors=risk.factors,
             budget_scopes=budget_scopes(ctx, request.model, request.tool),
         )
+
+    def _ask_policy(self, payload: dict[str, Any]) -> tuple[PolicyResult, int | None]:
+        """Ask OPA, with the company's own settings when it has any. Returns their version."""
+        own = None
+        if self.m.company_policy is not None:
+            try:
+                own = self.m.company_policy.current()
+            except Exception as e:
+                raise PolicyUnavailableError(f"company policy settings not readable: {e}") from e
+        if own is None or not own.tiers:
+            return self.m.policy.evaluate(payload), None
+        payload = {**payload, "company_policy": own.tiers, "company_version": own.version}
+        r = self.m.policy.evaluate(payload)
+        if r.company_version != own.version:  # an older bundle would silently ignore them
+            raise PolicyUnavailableError("the active policy does not apply company settings")
+        return r, own.version
 
     def _registry_check(self, request: GovernanceRequest) -> Decision | ToolFacts | None:
         """What exists and is enabled (registry) — before policy decides what is allowed."""

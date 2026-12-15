@@ -7,7 +7,18 @@ package captain.decision
 
 import rego.v1
 
-tier := data.captain.tiers[input.register.tier]
+# A company may change these settings for itself (ADR-017); the rest of a level is fixed.
+company_settings := {
+	"secrets", "pii", "injection", "injection_threshold", "personal_use", "work_only",
+	"approval_scope", "approval_autonomy", "max_output_tokens", "streaming",
+}
+
+company_tier := object.filter(
+	object.get(object.get(input, "company_policy", {}), input.register.tier, {}),
+	company_settings,
+)
+
+tier := object.union(data.captain.tiers[input.register.tier], company_tier)
 
 bundle := data.captain.bundle
 
@@ -171,6 +182,7 @@ out(decision, code, msg, rule) := {
 	"policy_bundle": bundle.name,
 	"policy_version": bundle.version,
 	"limits": limits,
+	"company_version": object.get(input, "company_version", null),
 }
 
 result := out("OBSERVE_ONLY", "OBSERVED_ONLY", "Event was observed, not routed through Captain; no pre-enforcement was possible.", "coverage") if {

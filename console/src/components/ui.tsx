@@ -20,7 +20,7 @@ import {
   type Icon,
 } from "@tabler/icons-react";
 import { useCallback, useEffect, useId, type CSSProperties, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { C, TONES, type Tone } from "../theme";
 
@@ -187,6 +187,7 @@ export function KpiCard({
   delta,
   note,
   valueColor,
+  to,
 }: {
   label: string;
   value: ReactNode;
@@ -196,8 +197,10 @@ export function KpiCard({
   delta?: ReactNode;
   note?: ReactNode;
   valueColor?: string;
+  /** The page with the detail behind this figure: the whole card opens it. */
+  to?: string;
 }) {
-  return (
+  const card = (
     <Paper withBorder p={20} style={{ display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>
       <Group justify="space-between" wrap="nowrap" gap="xs">
         <Text fw={500} c={C.secondary} lineClamp={2}>
@@ -218,6 +221,12 @@ export function KpiCard({
         </Group>
       )}
     </Paper>
+  );
+  if (!to) return card;
+  return (
+    <Link to={to} className="cp-kpi-link" aria-label={`${label}: see details`}>
+      {card}
+    </Link>
   );
 }
 

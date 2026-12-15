@@ -95,8 +95,8 @@ def test_rbac() -> None:
     require(frozenset({"auditor"}), Permission.AUDIT_EXPORT)
     with pytest.raises(PermissionDenied):
         require(frozenset({"auditor"}), Permission.KILL_SWITCH)
-    with pytest.raises(PermissionDenied):  # admin does not see content by default
-        require(frozenset({"admin"}), Permission.CONTENT_READ)
+    with pytest.raises(PermissionDenied):  # only org admins and content reviewers see content
+        require(frozenset({"auditor"}), Permission.CONTENT_READ)
     with pytest.raises(PermissionDenied):
         require(frozenset({"made-up-role"}), Permission.USAGE_READ)
 

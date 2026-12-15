@@ -37,7 +37,7 @@ class Permission(StrEnum):
 # mappings keep working.
 # Managing other companies is Stixis's job, never a client org admin's.
 _ORG_ADMIN = frozenset(
-    p for p in Permission if p not in (Permission.CONTENT_READ, Permission.COMPANIES_WRITE)
+    p for p in Permission if p is not Permission.COMPANIES_WRITE
 )
 
 

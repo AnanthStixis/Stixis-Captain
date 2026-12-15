@@ -72,7 +72,7 @@ export function SetupSteps({
     ? all.slice(0, all.findIndex((s) => s.key === upTo) + 1 || all.length)
     : all;
   const next = steps.find((s) => !s.done)?.key;
-  const price = all.find((s) => s.key === "price");
+  const unpriced = all.find((s) => s.key === "model")?.missing?.[0];
   return (
     <Stack gap={0}>
       <Box style={{ border: `1px solid ${C.line}`, borderRadius: 12, overflow: "hidden" }}>
@@ -153,13 +153,8 @@ export function SetupSteps({
           onClose={close}
         />
       )}
-      {open === "model" && <AddModel onClose={close} />}
-      {open === "price" && price?.missing?.[0] && (
-        <SetPrice alias={price.missing[0]} onClose={close} />
-      )}
-      {open === "price" && !price?.missing?.length && (
-        <AddModel onClose={close} />
-      )}
+      {open === "model" &&
+        (unpriced ? <SetPrice alias={unpriced} onClose={close} /> : <AddModel onClose={close} />)}
       {open === "budget" && (
         <BudgetModal opened onClose={close} onSaved={() => void refresh()} />
       )}

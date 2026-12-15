@@ -59,10 +59,15 @@ describe("attributes as text", () => {
 });
 
 describe("attribute rules on the policy page", () => {
-  it("lists each rule and sends attributes to the simulator", async () => {
+  it("lists each rule in plain words and tries a request with the AI use's own facts", async () => {
     vi.spyOn(api, "get").mockImplementation(async (path: string) => {
       if (path === "/policy") return policy as never;
-      return { csrf_token: "t", id: "a@abc.example", roles: ["org-admin"], permissions: [] } as never;
+      if (path === "/policy/documents") return [] as never;
+      if (path === "/register")
+        return [{ id: "AI-1", name: "Helper", risk_tier: "TIER_3", autonomy: "A1", active: true, allowed_models: ["gpt-4o"], allowed_tools: [], eu_ai_act_high_risk: false, attributes: { data_classification: "restricted" } }] as never;
+      if (path === "/registry/model") return [{ alias: "gpt-4o" }] as never;
+      if (path === "/users") return [{ id: "u1", name: "Asha", active: true, roles: ["viewer"], attributes: { department: "HR" } }] as never;
+      return { csrf_token: "t", id: "a@abc.example", roles: ["org-admin"], permissions: ["keys:read"] } as never;
     });
     const post = vi.spyOn(api, "post").mockResolvedValue({
       decision: "BLOCK",
@@ -84,14 +89,12 @@ describe("attribute rules on the policy page", () => {
     );
     expect(await screen.findByText("hr-no-restricted-data")).toBeTruthy();
     expect(screen.getByText("principal.department is HR and register.data_classification is restricted")).toBeTruthy();
-    expect(screen.getByText("Block")).toBeTruthy();
-    const [person, system] = screen.getAllByLabelText("Attributes");
-    fireEvent.change(person!, { target: { value: "department = HR" } });
-    fireEvent.change(system!, { target: { value: "data_classification = restricted" } });
-    fireEvent.click(screen.getByRole("button", { name: "Ask the policy" }));
+    expect(screen.getByText("Refused")).toBeTruthy();
+    expect(screen.getByText("Allowed, recorded")).toBeTruthy(); // secrets at Medium risk
+    fireEvent.click(await screen.findByRole("button", { name: "Check" }));
     await waitFor(() => expect(post).toHaveBeenCalled());
     const body = post.mock.calls[0]![1] as Record<string, unknown>;
-    expect(body.person_attributes).toEqual({ department: "HR" });
+    expect(body).toMatchObject({ tier: "TIER_3", model: "gpt-4o", allowed_models: ["gpt-4o"] });
     expect(body.system_attributes).toEqual({ data_classification: "restricted" });
     expect(await screen.findByText("ATTRIBUTE_RULE_BLOCKED")).toBeTruthy();
   });

@@ -83,11 +83,13 @@ from captain.core.ledger.worm_cloud import AzureImmutableBlobWormStore, S3Object
 from captain.core.models import ApprovalTicket, GovernanceRequest
 from captain.core.policy.opa import OpaPolicyEngine
 from captain.core.registry.service import RegistryService
-from captain.core.secrets_store import SecretsService, build_wrapper
+from captain.core.secrets_store import KeyWrapper, SecretsService, build_wrapper
 from captain.core.servicenow import ServiceNowNotifier
 from captain.core.teams import TeamsNotifier
 from captain.db.bus import PostgresBus
+from captain.db.policy_store import PgPolicyDocuments, PgPolicySettings
 from captain.db.registry_store import PgRegistryStore
+from captain.db.rejected_store import PgRejectedStore
 from captain.db.scrub import PgScrubber
 from captain.db.stores import (
     PgAlertStore,
@@ -435,6 +437,13 @@ def build_from_settings(s: Settings) -> BuiltCore:
             eval_rates=s.eval_rates,
             subject_store=PgSubjectStore(engine),
             scrubber=PgScrubber(engine),
+            # ADR-016: requests' text, only with a key to encrypt it.
+            policy_settings=PgPolicySettings(engine),
+            policy_documents=PgPolicyDocuments(engine),
+            rejected_store=PgRejectedStore(engine),
+            rejected_wrapper=_wrapper(s),
+            rejected_background=True,
+            rejected_days=int(current_env().get("CAPTAIN_REJECTED_INPUT_DAYS", "30")),
         )
     )
 
@@ -454,12 +463,17 @@ def escalation_approvers_from_env() -> Callable[[ApprovalTicket], tuple[str, ...
     return resolve
 
 
-def build_secrets(s: Settings, engine: Any) -> SecretsService | None:
-    """Company AI keys stored encrypted in Captain (plan step 3); None when not configured."""
+def _wrapper(s: Settings) -> KeyWrapper | None:
+    """The master key that wraps what Captain stores encrypted; None when not configured."""
     if not s.secrets_key:
         return None
     try:
-        wrapper = build_wrapper(s.secrets_key)
+        return build_wrapper(s.secrets_key)
     except ValueError as e:
         raise ConfigError(f"CAPTAIN_SECRETS_KEY: {e}") from e
-    return SecretsService(PgSecretStore(engine), wrapper)
+
+
+def build_secrets(s: Settings, engine: Any) -> SecretsService | None:
+    """Company AI keys stored encrypted in Captain (plan step 3); None when not configured."""
+    wrapper = _wrapper(s)
+    return SecretsService(PgSecretStore(engine), wrapper) if wrapper else None

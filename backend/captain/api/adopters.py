@@ -63,7 +63,7 @@ class Adopter:
 
 CATALOG: tuple[Adopter, ...] = (
     Adopter(
-        "vscode", "VS Code (GitHub Copilot)", "Developer tools",
+        "vscode", "VS Code (GitHub Copilot)", "IDE and coding tools",
         "Copilot chat and agent requests made with the Captain model, and MCP tools in agent mode.",
         "API", "vscode",
         (Download("vscode-extension", "Captain extension for VS Code", "captain-vscode.vsix",
@@ -75,18 +75,38 @@ CATALOG: tuple[Adopter, ...] = (
                   "Routes agent tool calls through Captain.")),
     ),
     Adopter(
-        "claude-code", "Claude Code", "Developer tools",
+        "cursor", "Cursor", "IDE and coding tools",
+        "Chat with your own model key settings (needs a Captain address Cursor's servers can "
+        "reach), and agent tools (MCP).", "API", "cursor",
+        (Download("vscode-extension", "Captain extension (also installs in Cursor)",
+                  "captain-vscode.vsix", "Shows the connection status and warns when calls are "
+                  "stopped. Preset with your address."),
+         Download("mcp-cursor", "MCP settings for Cursor", "cursor-mcp.json",
+                  "Routes agent tool calls through Captain.")),
+    ),
+    Adopter(
+        "antigravity", "Google Antigravity", "IDE and coding tools",
+        "Agent tools (MCP) only. Antigravity's own chat does not go through Captain.",
+        "MCP", "antigravity",
+        (Download("vscode-extension", "Captain extension (also installs in Antigravity)",
+                  "captain-vscode.vsix", "Shows the connection status and warns when calls are "
+                  "stopped. Preset with your address."),
+         Download("mcp-antigravity", "MCP settings for Antigravity", "mcp_config.json",
+                  "Routes agent tool calls through Captain. Add your key.")),
+    ),
+    Adopter(
+        "claude-code", "Claude Code", "IDE and coding tools",
         "Every tool Claude Code runs (file edits, shell commands) is checked by Captain first.",
         "HOOK", "claude-code",
         (Download("claude-code-hook", "Captain hook for Claude Code", "captain-claude-code.zip",
                   "The hook script and a settings snippet, preset with your address."),),
     ),
     Adopter(
-        "continue", "Continue (VS Code / JetBrains)", "Developer tools",
+        "continue", "Continue (VS Code / JetBrains)", "IDE and coding tools",
         "Chat and autocomplete requests from Continue.", "API", "continue",
     ),
     Adopter(
-        "browser", "Browser extension (ChatGPT, Claude, Gemini websites)", "Everyday AI use",
+        "browser", "Browser extension (ChatGPT, Claude, Gemini websites)", "Browser (AI websites)",
         "Text typed into AI websites is checked before it is sent: personal data is hidden, "
         "secrets are blocked.", "BROWSER", "browser",
         (Download("browser-extension", "Browser extension (Chrome / Edge)", "captain-browser.zip",
@@ -95,7 +115,7 @@ CATALOG: tuple[Adopter, ...] = (
                   "Sets the address for every employee. Add each user's key with your tool.")),
     ),
     Adopter(
-        "mcp", "MCP tools for AI agents", "Agents",
+        "mcp", "MCP tools for AI agents", "AI agents (MCP)",
         "Tool calls from AI agents: allowed tools only, risky actions wait for a person's "
         "approval.", "MCP", "mcp",
         (Download("mcp-vscode", "MCP settings for VS Code", "mcp.json", ""),
@@ -103,30 +123,33 @@ CATALOG: tuple[Adopter, ...] = (
          Download("mcp-cursor", "MCP settings for Cursor", "cursor-mcp.json", "")),
     ),
     Adopter(
-        "sdk-python", "Python SDK", "Applications",
+        "sdk-python", "Python SDK", "SDK",
         "Model calls from your own Python applications.", "API", "sdk-python",
     ),
     Adopter(
-        "sdk-js", "JavaScript / TypeScript SDK", "Applications",
+        "sdk-js", "JavaScript / TypeScript SDK", "SDK",
         "Model calls from your own Node.js applications.", "API", "sdk-js",
     ),
     Adopter(
-        "sdk-dotnet", ".NET SDK", "Applications",
+        "sdk-dotnet", ".NET SDK", "SDK",
         "Model calls from your own .NET applications.", "API", "sdk-dotnet",
     ),
     Adopter(
-        "api", "Direct API (OpenAI, Anthropic, Gemini compatible)", "Applications",
+        "api", "Direct API (OpenAI, Anthropic, Gemini compatible)", "API",
         "Any tool that lets you change its AI address: point it at Captain instead of the "
         "provider.", "API", "api",
     ),
     Adopter(
-        "desktop-agent", "Desktop agent (Windows)", "Visibility",
+        "desktop-agent", "Desktop agent (Windows)", "Desktop apps",
         "Shows which AI desktop apps are installed or running, and MCP tools set up outside "
         "Captain. Observe only: it blocks nothing.", "DESKTOP", "desktop-agent",
         (Download("desktop-agent", "Desktop agent for Windows", "captain-desktop-agent.zip",
                   "Preset with your address. Deploy with Intune as a user-context script."),),
     ),
 )  # fmt: skip
+
+# (model name, what it can do) for each model people may ask for.
+Models = tuple[tuple[str, tuple[str, ...]], ...]
 
 BY_ID = {a.id: a for a in CATALOG}
 DOWNLOAD_IDS = {d.id for a in CATALOG for d in a.downloads}
@@ -217,18 +240,27 @@ def claude_code_zip(artifacts: Path, urls: Urls) -> bytes:
     return out.getvalue()
 
 
-def text_download(download_id: str, urls: Urls) -> bytes:
-    """Small config files generated for this install. Keys are never included: each person
-    or device uses its own Captain key."""
+def _chat_model(model: str, capabilities: tuple[str, ...], urls: Urls) -> dict[str, Any]:
+    return {"id": model, "name": f"Captain ({model})",
+            "toolCalling": "tools" in capabilities if capabilities else True,
+            "url": f"{urls.gateway}/v1/chat/completions", "vision": "vision" in capabilities,
+            "maxInputTokens": 128000, "maxOutputTokens": 4096}  # fmt: skip
+
+
+def text_download(download_id: str, urls: Urls, models: Models = ()) -> bytes:
+    """Small config files generated for this install, listing its models. Keys are never
+    included: each person or device uses its own Captain key (the console can put it into the
+    file in the browser; it is never sent here)."""
     mcp_header = {"Authorization": "Bearer ${env:CAPTAIN_AGENT_KEY}"}
     docs: dict[str, Any] = {
         "vscode-copilot-model": [{
             "name": "Stixis Captain", "vendor": "customendpoint", "apiType": "chat-completions",
             "apiKey": "<your Captain key>",
-            "models": [{"id": "claude-sonnet", "name": "Captain", "toolCalling": True,
-                        "url": f"{urls.gateway}/v1/chat/completions", "vision": False,
-                        "maxInputTokens": 128000, "maxOutputTokens": 4096}],
+            "models": [_chat_model(m, caps, urls) for m, caps in models or (("<model name>", ()),)],
         }],
+        "mcp-antigravity": {"mcpServers": {"captain": {
+            "serverUrl": urls.mcp,
+            "headers": {"Authorization": "Bearer <your Captain key>"}}}},
         "mcp-vscode": {"servers": {"captain": {"type": "http", "url": urls.mcp,
                                               "headers": mcp_header}}},
         "mcp-claude-desktop": {"mcpServers": {"captain": {
@@ -245,7 +277,9 @@ def text_download(download_id: str, urls: Urls) -> bytes:
     return json.dumps(docs[download_id], indent=2).encode()
 
 
-def build_download(download_id: str, artifacts: Path, urls: Urls) -> tuple[bytes, str, str]:
+def build_download(
+    download_id: str, artifacts: Path, urls: Urls, models: Models = ()
+) -> tuple[bytes, str, str]:
     """(content, filename, media type)."""
     name = next(d.filename for a in CATALOG for d in a.downloads if d.id == download_id)
     if download_id == "vscode-extension":
@@ -256,7 +290,7 @@ def build_download(download_id: str, artifacts: Path, urls: Urls) -> tuple[bytes
         return desktop_zip(artifacts, urls), name, "application/zip"
     if download_id == "claude-code-hook":
         return claude_code_zip(artifacts, urls), name, "application/zip"
-    return text_download(download_id, urls), name, "application/json"
+    return text_download(download_id, urls, models), name, "application/json"
 
 
 def guide_text(guides: Path, name: str, urls: Urls) -> str:

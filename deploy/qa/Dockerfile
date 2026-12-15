@@ -21,7 +21,7 @@ COPY ide/ ide/
 COPY browser/extension/ browser/extension/
 COPY desktop/windows/ desktop/windows/
 COPY docs/guides/ docs/guides/
-RUN cd ide/vscode && npm run package  && cd /src/browser/extension && node build.mjs --captain http://127.0.0.1:8000 --out dist  && mkdir -p /artifacts/ide/vscode /artifacts/ide/claude-code /artifacts/browser/extension              /artifacts/desktop/windows /artifacts/docs/guides  && cp /src/ide/vscode/captain-vscode-*.vsix /artifacts/ide/vscode/  && cp -r /src/browser/extension/dist /artifacts/browser/extension/dist  && cp /src/desktop/windows/* /artifacts/desktop/windows/  && cp /src/ide/claude-code/captain_hook.py /artifacts/ide/claude-code/  && cp /src/docs/guides/*.md /artifacts/docs/guides/
+RUN cd ide/vscode && npm run package  && cd /src/browser/extension && node build.mjs --captain http://127.0.0.1:8000 --out dist  && mkdir -p /artifacts/docs/guides/videos /artifacts/ide/vscode /artifacts/ide/claude-code /artifacts/browser/extension              /artifacts/desktop/windows /artifacts/docs/guides  && cp /src/ide/vscode/captain-vscode-*.vsix /artifacts/ide/vscode/  && cp -r /src/browser/extension/dist /artifacts/browser/extension/dist  && cp /src/desktop/windows/* /artifacts/desktop/windows/  && cp /src/ide/claude-code/captain_hook.py /artifacts/ide/claude-code/  && cp /src/docs/guides/*.md /artifacts/docs/guides/ && cp /src/docs/guides/videos/*.mp4 /artifacts/docs/guides/videos/
 
 # ---- backend (Python) -------------------------------------------------------------------
 FROM python:3.12-slim AS build

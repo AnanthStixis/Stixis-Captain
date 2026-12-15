@@ -1,10 +1,10 @@
-import { Alert, Box, Button, Checkbox, Code, Group, List, Loader, Modal, Paper, SimpleGrid, Stack, Table, Text, Title } from "@mantine/core";
+import { Alert, Box, Button, Checkbox, Code, Group, List, Loader, Modal, MultiSelect, Paper, PasswordInput, Select, SimpleGrid, Stack, Table, Text, Title } from "@mantine/core";
 import { CopyButton } from "../components/CopyButton";
-import { IconActivity, IconAlertTriangle, IconBook, IconCheck, IconCopy, IconDownload } from "@tabler/icons-react";
+import { IconActivity, IconAlertTriangle, IconCheck, IconCopy, IconDownload } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 
-import { api, download, getText, type Organization } from "../api";
+import { api, download, getBlobUrl, getText, saveFile, type Organization } from "../api";
 import { can, useMe } from "../App";
 import { notifyError, notifyOk, PageHeader, QueryState } from "../components/common";
 import { Section, StatusBadge } from "../components/ui";
@@ -58,7 +58,9 @@ export function ConnectToolsPage() {
   const write = can(me, "org:write");
   const adopters = useQuery({ queryKey: ["adopters"], queryFn: () => api.get<AdoptersResponse>("/adopters") });
   const org = useQuery({ queryKey: ["organization"], queryFn: () => api.get<Organization>("/organization") });
-  const [guide, setGuide] = useState<AdopterItem | null>(null);
+  // The type of tool, then the tool; the first of each until one is chosen.
+  const [type, setType] = useState<string | null>(null);
+  const [toolId, setToolId] = useState<string | null>(null);
   const [showEditors, setShowEditors] = useState(false);
   const chosen = new Set(org.data?.adopters ?? []);
   const editors = useQuery({
@@ -89,7 +91,11 @@ export function ConnectToolsPage() {
     }
   };
 
-  const groups = [...new Set(adopters.data?.items.map((a) => a.group) ?? [])];
+  const items = adopters.data?.items ?? [];
+  const groups = [...new Set(items.map((a) => a.group))];
+  const group = type ?? groups[0] ?? null;
+  const inGroup = items.filter((a) => a.group === group);
+  const item = inGroup.find((a) => a.id === toolId) ?? inGroup[0];
   return (
     <>
       <PageHeader
@@ -106,94 +112,61 @@ export function ConnectToolsPage() {
               </Stack>
             </Section>
           )}
-          {groups.map((g) => (
-            <Box key={g} component="section" aria-label={g}>
-              <Text className="cp-overline" mb={10}>
-                {g}
-              </Text>
-              <SimpleGrid cols={{ base: 1, md: 2 }} spacing={20}>
-                {adopters.data?.items
-                  .filter((a) => a.group === g)
-                  .map((a) => (
-                    <Paper key={a.id} withBorder p={20} style={{ display: "flex", flexDirection: "column" }}>
-                      <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
-                        <Checkbox
-                          label={
-                            <Text fw={600} c={C.heading}>
-                              {a.name}
-                            </Text>
-                          }
-                          description={chosen.has(a.id) ? "Your company uses this" : "Tick if your company uses this"}
-                          checked={chosen.has(a.id)}
-                          disabled={!write}
-                          onChange={(e) => void toggle(a.id, e.currentTarget.checked)}
-                        />
-                        {a.calls_last_7_days > 0 ? (
-                          <span title={a.channel_shared ? `Counts every ${a.channel} call: this channel is shared by several tools.` : undefined}>
-                            <StatusBadge tone="good" icon={IconActivity} size="sm">
-                              {a.channel_shared
-                                ? `${a.calls_last_7_days.toLocaleString()} ${a.channel} uses, 7 days`
-                                : `${a.calls_last_7_days.toLocaleString()} uses, 7 days`}
-                            </StatusBadge>
-                          </span>
-                        ) : (
-                          <StatusBadge tone="neutral" size="sm">
-                            No use yet
-                          </StatusBadge>
-                        )}
-                      </Group>
-                      <Text size="sm" c={C.body} mt="sm">
-                        {a.governs}
-                      </Text>
-                      {a.id === "vscode" && editors.data && <EditorsLine data={editors.data} onOpen={() => setShowEditors(true)} />}
-                      {a.downloads.length > 0 && (
-                        <Box mt="md" style={{ border: `1px solid ${C.lineSoft}`, borderRadius: 10 }}>
-                          {a.downloads.map((d, n) => (
-                            <Group
-                              key={d.id}
-                              justify="space-between"
-                              wrap="nowrap"
-                              gap="sm"
-                              px={12}
-                              py={10}
-                              style={n ? { borderTop: `1px solid ${C.lineSoft}` } : undefined}
-                            >
-                              <Box miw={0}>
-                                <Text size="sm" c={C.heading}>
-                                  {d.label}
-                                </Text>
-                                {d.note && (
-                                  <Text fz={12} c="dimmed">
-                                    {d.note}
-                                  </Text>
-                                )}
-                              </Box>
-                              <Button
-                                size="xs"
-                                variant="default"
-                                style={{ flexShrink: 0 }}
-                                leftSection={<IconDownload size={14} />}
-                                onClick={() => download(`/downloads/${d.id}`, d.filename).catch(notifyError)}
-                              >
-                                Download
-                              </Button>
-                            </Group>
-                          ))}
-                        </Box>
-                      )}
-                      <Box mt="auto" pt="md">
-                        <Button variant="default" leftSection={<IconBook size={16} />} onClick={() => setGuide(a)}>
-                          Install and test guide
-                        </Button>
-                      </Box>
-                    </Paper>
-                  ))}
+          {item && (
+            <Paper withBorder p={20}>
+              <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+                <Select label="Type of tool" data={groups} value={group} onChange={(v) => { setType(v); setToolId(null); }} allowDeselect={false} />
+                <Select
+                  label="Tool"
+                  data={inGroup.map((a) => ({ value: a.id, label: chosen.has(a.id) ? `${a.name} (in use)` : a.name }))}
+                  value={item.id}
+                  onChange={setToolId}
+                  allowDeselect={false}
+                />
               </SimpleGrid>
-            </Box>
-          ))}
+            </Paper>
+          )}
+          {item && (
+            <Paper withBorder p={20}>
+              <Group justify="space-between" align="flex-start" gap="sm">
+                <Box miw={0}>
+                  <Title order={3} fz={18} lh="26px">
+                    {item.name}
+                  </Title>
+                  <Text size="sm" c={C.body} mt={4}>
+                    {item.governs}
+                  </Text>
+                </Box>
+                {item.calls_last_7_days > 0 ? (
+                  <span title={item.channel_shared ? `Counts every ${item.channel} call: this channel is shared by several tools.` : undefined}>
+                    <StatusBadge tone="good" icon={IconActivity} size="sm">
+                      {item.channel_shared
+                        ? `${item.calls_last_7_days.toLocaleString()} ${item.channel} uses, 7 days`
+                        : `${item.calls_last_7_days.toLocaleString()} uses, 7 days`}
+                    </StatusBadge>
+                  </span>
+                ) : (
+                  <StatusBadge tone="neutral" size="sm">
+                    No use yet
+                  </StatusBadge>
+                )}
+              </Group>
+              <Checkbox
+                mt="sm"
+                label="Our company uses this"
+                checked={chosen.has(item.id)}
+                disabled={!write}
+                onChange={(e) => void toggle(item.id, e.currentTarget.checked)}
+              />
+              {item.id === "vscode" && editors.data && <EditorsLine data={editors.data} onOpen={() => setShowEditors(true)} />}
+              <Box mt="lg">
+                {/* Keyed by tool, so a pasted key is gone when another tool is chosen. */}
+                <Guide key={item.id} item={item} />
+              </Box>
+            </Paper>
+          )}
         </Stack>
       </QueryState>
-      <GuideModal item={guide} onClose={() => setGuide(null)} />
       {editors.data && <EditorsModal data={editors.data} opened={showEditors} onClose={() => setShowEditors(false)} />}
     </>
   );
@@ -305,12 +278,123 @@ function AddressRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-function GuideModal({ item, onClose }: { item: AdopterItem | null; onClose: () => void }) {
-  const q = useQuery({ queryKey: ["guide", item?.guide], queryFn: () => getText(`/guides/${item!.guide}`), enabled: !!item });
+// The downloads that need the person's own values put into them.
+const CHAT_FILE = "vscode-copilot-model";
+const KEY_FILES = [CHAT_FILE, "mcp-antigravity"];
+
+interface ChatProvider {
+  apiKey: string;
+  models: { id: string }[];
+}
+
+/** The short narrated video for a guide. Shown only when there is one. */
+function GuideVideo({ guide }: { guide: string }) {
+  const q = useQuery({ queryKey: ["guide-video", guide], queryFn: () => getBlobUrl(`/guides/${guide}/video`), retry: false, staleTime: Infinity });
+  useEffect(() => () => void (q.data && URL.revokeObjectURL(q.data)), [q.data]);
+  if (q.isLoading) return <Loader size="sm" />;
+  if (!q.data) return null;
   return (
-    <Modal opened={!!item} onClose={onClose} title={item?.name} size="xl">
+    <Paper withBorder p="md">
+      <Text fw={600} size="sm" mb={6}>
+        Watch the steps (about 2 minutes)
+      </Text>
+      {/* eslint-disable-next-line jsx-a11y/media-has-caption -- the steps are written out below */}
+      <video src={q.data} controls preload="metadata" style={{ width: "100%", maxWidth: 720, borderRadius: 8, background: "#141b34" }} aria-label="Install video" />
+      <Text fz={12} c="dimmed" mt={6}>
+        An illustrated walk-through of the written steps below, with a voice-over. Your own screen may look slightly different.
+      </Text>
+    </Paper>
+  );
+}
+
+/** The files to download, with the person's key and models already in them, above the steps.
+ * The key stays in this browser window: it is written into the file here and never sent. */
+function Guide({ item }: { item: AdopterItem }) {
+  const q = useQuery({ queryKey: ["guide", item.guide], queryFn: () => getText(`/guides/${item.guide}`) });
+  const hasChat = item.downloads.some((d) => d.id === CHAT_FILE);
+  const chat = useQuery({
+    queryKey: ["chat-file"],
+    queryFn: async () => JSON.parse(await getText(`/downloads/${CHAT_FILE}`)) as ChatProvider[],
+    enabled: hasChat,
+  });
+  const [key, setKey] = useState("");
+  const [picked, setPicked] = useState<string[] | null>(null);
+  const all = chat.data?.[0]?.models.map((m) => m.id).filter((id) => id !== "<model name>") ?? [];
+  const models = picked ?? all;
+
+  // Nothing downloads until the person has given what goes into the files.
+  const needsKey = item.downloads.some((d) => KEY_FILES.includes(d.id));
+  const missing = [needsKey && !key.trim() ? "your Captain key" : "", hasChat && models.length === 0 ? "at least one model" : ""].filter(Boolean);
+  const locked = missing.length > 0;
+
+  const get = async (d: DownloadItem) => {
+    if (!KEY_FILES.includes(d.id)) return download(`/downloads/${d.id}`, d.filename);
+    const file = JSON.parse(await getText(`/downloads/${d.id}`));
+    const secret = key.trim();
+    if (d.id === CHAT_FILE) {
+      const provider = (file as ChatProvider[])[0]!;
+      if (models.length) provider.models = provider.models.filter((m) => models.includes(m.id));
+      if (secret) provider.apiKey = secret;
+    } else if (secret) {
+      file.mcpServers.captain.headers.Authorization = `Bearer ${secret}`;
+    }
+    saveFile(new Blob([JSON.stringify(file, null, 2)], { type: "application/json" }), d.filename);
+  };
+
+  return (
+    <Stack>
+      {item.downloads.length > 0 && (
+        <Paper withBorder p={16}>
+          <Stack gap="sm">
+            <Text fw={600} c={C.heading}>
+              Your files
+            </Text>
+            {item.downloads.some((d) => KEY_FILES.includes(d.id)) && (
+              <PasswordInput
+                label="Your Captain key"
+                description="Written into the settings file here in your browser. It is not sent or saved anywhere."
+                placeholder="Paste the key"
+                autoComplete="off"
+                value={key}
+                onChange={(e) => setKey(e.currentTarget.value)}
+              />
+            )}
+            {hasChat && all.length > 0 && (
+              <MultiSelect label="Models to put in the settings file" data={all} value={models} onChange={setPicked} />
+            )}
+            {hasChat && chat.data && all.length === 0 && (
+              <Alert color="yellow">No model is set up yet. Add one on Models &amp; tools and pick it in an AI use.</Alert>
+            )}
+            {locked && <Text fz={12} c="dimmed">Downloads unlock when you enter {missing.join(" and ")}.</Text>}
+            {item.downloads.map((d) => (
+              <Group key={d.id} justify="space-between" wrap="nowrap" gap="sm">
+                <Box miw={0}>
+                  <Text size="sm" c={C.heading}>
+                    {d.label}
+                  </Text>
+                  <Text fz={12} c="dimmed">
+                    {d.filename}
+                  </Text>
+                </Box>
+                <Button
+                  size="xs"
+                  variant="default"
+                  style={{ flexShrink: 0 }}
+                  leftSection={<IconDownload size={14} />}
+                  aria-label={`Download ${d.filename}`}
+                  disabled={locked}
+                  onClick={() => get(d).catch(notifyError)}
+                >
+                  Download
+                </Button>
+              </Group>
+            ))}
+          </Stack>
+        </Paper>
+      )}
+      <GuideVideo guide={item.guide} />
       {q.isLoading ? <Loader /> : q.error ? <Alert color="red">This guide could not be loaded.</Alert> : <Markdown text={q.data ?? ""} />}
-    </Modal>
+    </Stack>
   );
 }
 

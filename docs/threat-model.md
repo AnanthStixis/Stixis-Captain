@@ -34,7 +34,7 @@ evidence ledger and its signing key; budgets; people's identities in the evidenc
 | Risk | Handling |
 |---|---|
 | LLM01 Prompt injection | Pattern checks and an optional guard model; tool results treated as untrusted. **Weak without a guard model** |
-| LLM02 Sensitive information disclosure | Masking, secret detection, no content stored |
+| LLM02 Sensitive information disclosure | Masking, secret detection; each request's text kept, masked, encrypted, org admin only, 30 days (ADR-0016) |
 | LLM03 Supply chain | Pinned versions, secret scan, model registry. No licence register yet |
 | LLM04 Data and model poisoning | Out of scope: Captain trains no model |
 | LLM05 Improper output handling | Output checks, JSON schema check when the caller asks, CSV formula neutralising |

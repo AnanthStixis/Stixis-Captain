@@ -215,3 +215,15 @@ body {
   color: var(--cp-body);
   background: #fff;
 }
+
+/* A key figure that opens its detail page. */
+.cp-kpi-link {
+  display: grid;
+  color: inherit;
+  text-decoration: none;
+}
+.cp-kpi-link:hover > *,
+.cp-kpi-link:focus-visible > * {
+  border-color: var(--mantine-color-indigo-4);
+  box-shadow: var(--mantine-shadow-sm);
+}

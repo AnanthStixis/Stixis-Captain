@@ -16,6 +16,7 @@ CAPTAIN_ARTIFACTS_DIR (release packages; default: this repository), CAPTAIN_GUID
 """
 
 # No `from __future__ import annotations`: FastAPI must resolve the local `Actor` alias.
+import re
 from collections import Counter
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -23,7 +24,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 
 from captain.api.admin_queries import AdminQueries
 from captain.api.adopters import (
@@ -102,13 +103,21 @@ def install_adopter_routes(
             ],
         }
 
+    def install_models() -> tuple[tuple[str, tuple[str, ...]], ...]:
+        """The models an AI use allows (else every model added), for the chat settings file."""
+        added = {str(m.get("alias")): m for m in queries.registry("model") if m.get("active", True)}
+        picked = {m for e in queries.register_entries() if e.active for m in e.allowed_models}
+        names = sorted(picked & added.keys() or picked or added.keys())
+        caps = {n: added.get(n, {}).get("capabilities") or () for n in names}
+        return tuple((n, tuple(str(c) for c in caps[n])) for n in names)
+
     @app.get("/admin/v1/downloads/{download_id}")
     def download(a: Actor, download_id: str) -> Response:
         require(a.roles, Permission.REGISTER_READ)
         if download_id not in DOWNLOAD_IDS:
             raise HTTPException(404, {"error": "NOT_FOUND"})
         try:
-            data, name, media = build_download(download_id, artifacts, urls)
+            data, name, media = build_download(download_id, artifacts, urls, install_models())
         except ArtifactMissingError as e:
             raise HTTPException(
                 503, {"error": "NOT_BUILT", "message": f"{e}. Ask your platform team to build "
@@ -158,3 +167,14 @@ def install_adopter_routes(
             return guide_text(guides, name, urls)
         except KeyError as e:
             raise HTTPException(404, {"error": "NOT_FOUND"}) from e
+
+    @app.get("/admin/v1/guides/{name}/video")
+    def guide_video(a: Actor, name: str) -> Response:
+        """The short narrated video for a guide, if one was built (tools/guide-videos)."""
+        require(a.roles, Permission.REGISTER_READ)
+        path = guides / "videos" / f"{name}.mp4"
+        if not re.fullmatch(r"[a-z0-9-]{1,40}", name) or not path.is_file():
+            raise HTTPException(404, {"error": "NOT_FOUND"})
+        return FileResponse(
+            path, media_type="video/mp4", headers={"X-Content-Type-Options": "nosniff"}
+        )

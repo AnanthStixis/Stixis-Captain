@@ -93,6 +93,7 @@ interface NavItem {
   group: string; // side menu group (see GROUPS in components/Shell)
   needs: string; // permission required to see the page
   element: JSX.Element;
+  hidden?: boolean; // not in the side menu or search; links to the page still work
 }
 
 export const NAV: NavItem[] = [
@@ -122,6 +123,7 @@ export const NAV: NavItem[] = [
   },
   {
     path: "/approvals",
+    hidden: true,
     group: "governance",
     label: "Approvals",
     icon: IconChecklist,
@@ -146,6 +148,7 @@ export const NAV: NavItem[] = [
   },
   {
     path: "/alerts",
+    hidden: true,
     group: "governance",
     label: "Alerts",
     icon: IconBellRinging,
@@ -186,6 +189,7 @@ export const NAV: NavItem[] = [
   },
   {
     path: "/observed",
+    hidden: true,
     group: "inventory",
     label: "Observed usage",
     icon: IconEye,
@@ -472,7 +476,7 @@ function Login({ onSignedIn }: { onSignedIn: () => void }) {
   });
   const stixisCfg = !!cfg.data?.stixis_console;
   return (
-    <AuthFrame footer="Captain records who used AI, what was decided and what it cost. The text people type and the AI's answers are never stored.">
+    <AuthFrame footer="Captain records who used AI, what was decided and what it cost. The AI's answers are never stored; the text of each request is kept, masked, for 30 days.">
       <Stack gap="lg">
         <div>
           <Title order={2} fz={22} lh="30px">
@@ -616,7 +620,7 @@ export function App() {
       roleLabel={roleText(me.data.roles, stixis)}
       stixis={stixis}
       canSetup={can(me.data, "org:write") && visible.some((n) => n.path === "/setup")}
-      items={visible.map((n) => ({
+      items={visible.filter((n) => !n.hidden).map((n) => ({
         path: n.path,
         label: n.label,
         icon: n.icon as Icon,

@@ -38,6 +38,8 @@ class PolicyResult(BaseModel):
     policy_bundle: str
     policy_version: str
     limits: dict[str, Any] = {}
+    # Echoed by a bundle that applied the company's own settings (ADR-017).
+    company_version: int | None = None
 
 
 class PolicyEngine(Protocol):

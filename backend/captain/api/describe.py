@@ -89,6 +89,7 @@ OUTCOMES: dict[str, tuple[str, str]] = {
     "flagged": ("Worth a check", "orange"),
     "failed": ("Failed", "red"),
     "erased": ("Erased", "violet"),
+    "viewed": ("Viewed", "violet"),
     "connected": ("Connected", "green"),
     "attention": ("Needs attention", "orange"),
 }
@@ -119,6 +120,7 @@ CATEGORIES: dict[str, str] = {
     EventType.EVALUATION_FAILED: "Answer quality",
     EventType.ANSWER_FLAGGED: "Answer quality",
     EventType.SUBJECT_ERASED: "Privacy",
+    EventType.INPUT_VIEWED: "Privacy",
     EventType.AIKEY_CHANGED: "Settings change",
     EventType.COMPANY_CHANGED: "Companies",
     "user.changed": "Users",
@@ -579,6 +581,10 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
             f"{who} erased a person's identity from the records (data-protection request).",
             cat, who, d.get("reason"),
         )  # fmt: skip
+    if et == EventType.INPUT_VIEWED:
+        return _result(
+            "viewed", f"{who} read what a request had sent.", cat, who, None
+        )  # fmt: skip
     return _settings(et, v, d, who, cat)
 
 
@@ -688,6 +694,10 @@ def _settings(et: str, v: dict[str, Any], d: dict[str, Any], who: str, cat: str)
         text = (
             f"{who} gave {scope_label(d.get('scope'))} an extra {money(d.get('extra'))} of budget."
         )
+    elif et == EventType.POLICY_CHANGED and d.get("document"):  # ADR-017
+        text = f"{who} {d.get('action')} the policy document {d['document']}."
+    elif et == EventType.POLICY_CHANGED and d.get("change"):
+        text = f"{who} changed the policy (version {d.get('version')}): {d['change']}."
     elif et == EventType.POLICY_CHANGED:
         text = f"Policy version {d.get('version')} was put into use."
     elif et == "user.changed":

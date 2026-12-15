@@ -209,6 +209,7 @@ class EventType(StrEnum):
     EVALUATION_FAILED = "evaluation.failed"
     ANSWER_FLAGGED = "answer.flagged"
     SUBJECT_ERASED = "subject.erased"
+    INPUT_VIEWED = "input.viewed"  # someone read a request's text (ADR-016)
     AIKEY_CHANGED = "aikey.changed"
     COMPANY_CHANGED = "company.changed"
     USER_CHANGED = "user.changed"

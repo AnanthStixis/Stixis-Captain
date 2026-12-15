@@ -18,6 +18,8 @@ from captain.api.admin_queries import InMemoryAdminQueries
 from captain.api.adopters import CATALOG, REPO_ROOT, Urls
 from captain.core.admin import AdminActor
 from captain.core.identity.rbac import PermissionDenied
+from captain.core.models import AutonomyLevel, PrincipalType, RiskTier
+from tests.conftest import make_context
 from tests.harness.adapters import CaptainCoreHarness
 
 GW = "https://captain.abc.example"
@@ -126,7 +128,8 @@ def test_desktop_and_claude_code_packages_carry_the_address(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     "download_id",
-    ["vscode-copilot-model", "mcp-vscode", "mcp-claude-desktop", "mcp-cursor", "browser-policy"],
+    ["vscode-copilot-model", "mcp-vscode", "mcp-claude-desktop", "mcp-cursor", "mcp-antigravity",
+     "browser-policy"],
 )
 def test_config_files_use_this_install_and_hold_no_key(tmp_path: Path, download_id: str) -> None:
     _, c = rig(tmp_path)
@@ -135,6 +138,16 @@ def test_config_files_use_this_install_and_hold_no_key(tmp_path: Path, download_
     text = r.text
     assert GW in text
     assert "cpt_" not in text  # never a real key: placeholders or ${env:...} only
+
+
+def test_the_chat_model_file_lists_the_models_the_ai_uses_allow(tmp_path: Path) -> None:
+    h, c = rig(tmp_path)
+    h.register_key("k", make_context("svc", RiskTier.TIER_3, AutonomyLevel.A2,
+                                     PrincipalType.APPLICATION))  # fmt: skip
+    (provider,) = c.get("/admin/v1/downloads/vscode-copilot-model").json()
+    assert [m["id"] for m in provider["models"]] == ["claude-sonnet"]
+    assert provider["models"][0]["url"] == f"{GW}/v1/chat/completions"
+    assert provider["apiKey"] == "<your Captain key>"
 
 
 def test_missing_artifacts_and_unknown_downloads(tmp_path: Path) -> None:
@@ -240,3 +253,11 @@ def test_the_console_lists_the_latest_editor_report_per_person_and_computer(
 def test_only_people_who_can_read_the_register_see_editor_reports(tmp_path: Path) -> None:
     _, c = rig(tmp_path, frozenset({"viewer-without-register"}))
     assert c.get("/admin/v1/ide/extensions").status_code == 403
+
+
+def test_every_guide_has_a_video_and_it_is_served() -> None:
+    from captain.api.adopters import CATALOG
+
+    videos = REPO_ROOT / "docs" / "guides" / "videos"
+    for item in CATALOG:
+        assert (videos / f"{item.guide}.mp4").is_file(), f"{item.guide}: run tools/guide-videos"

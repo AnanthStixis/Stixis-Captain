@@ -1082,7 +1082,7 @@ def create_gateway_app(
         """Pre-submit check for the browser extension: would Captain allow this text to be
         sent to this AI website? The text is inspected (secrets, personal data, injection)
         and the answer is ALLOW, ALLOW_WITH_REDACTION (masked text returned) or BLOCK. The
-        decision is recorded on the BROWSER channel; the text itself is never stored.
+        decision is recorded on the BROWSER channel; only a refused text is kept (ADR-016).
 
         Honest limit: this governs what the extension submits through it. It cannot see
         another browser, another profile, a direct API call or a desktop app."""

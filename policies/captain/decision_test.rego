@@ -89,7 +89,7 @@ test_block_beats_redaction if {
 }
 
 test_result_always_names_version if {
-	decision.result.policy_version == "0.6.0" with input as base_input("TIER_4", "A0")
+	decision.result.policy_version == "0.7.0" with input as base_input("TIER_4", "A0")
 }
 
 test_registry_tool_impact_drives_tier_3_approval if {
@@ -255,4 +255,31 @@ test_a_rule_without_conditions_never_applies if {
 
 test_no_rules_changes_nothing if {
 	decision.result.decision == "ALLOW" with input as as_person(base_input("TIER_3", "A1"), {"department": "HR"})
+}
+
+own(tier, settings) := {"company_policy": {tier: settings}, "company_version": 4}
+
+test_company_setting_replaces_the_standard_one if {
+	inp := object.union(
+		with_findings(base_input("TIER_3", "A1"), [{"type": "SECRET", "entity": "k", "score": 1}]),
+		own("TIER_3", {"secrets": "block"}),
+	)
+	decision.result.reason_code == "SECRET_DETECTED" with input as inp
+	decision.result.company_version == 4 with input as inp
+}
+
+test_company_settings_for_another_level_change_nothing if {
+	inp := object.union(
+		with_findings(base_input("TIER_3", "A1"), [{"type": "SECRET", "entity": "k", "score": 1}]),
+		own("TIER_2", {"secrets": "block"}),
+	)
+	decision.result.decision == "ALLOW" with input as inp
+}
+
+test_company_cannot_change_the_model_list if {
+	inp := object.union(
+		object.union(base_input("TIER_3", "A1"), {"request": {"model": "other"}}),
+		own("TIER_3", {"allowed_models": ["other"]}),
+	)
+	decision.result.reason_code == "MODEL_NOT_ALLOWED" with input as inp
 }

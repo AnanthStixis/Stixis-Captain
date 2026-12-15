@@ -83,7 +83,7 @@ def env() -> Env:
 def test_org_admin_has_every_install_permission_and_admin_is_an_alias() -> None:
     org = ROLE_PERMISSIONS["org-admin"]
     assert {Permission.USERS_WRITE, Permission.AIKEYS_WRITE, Permission.ORG_WRITE} <= org
-    assert Permission.CONTENT_READ not in org  # content stays an explicit grant
+    assert Permission.CONTENT_READ in org  # ADR-016: the text of refused requests
     assert ROLE_PERMISSIONS["admin"] == org
     assert permissions_for(frozenset({"viewer"})).isdisjoint(
         {Permission.USERS_WRITE, Permission.ORG_WRITE}

@@ -33,6 +33,11 @@ export function KillSwitchPage() {
   const [confirm, setConfirm] = useState<"on" | KillEntry | null>(null);
   const write = can(me, "killswitch:write");
   const n = q.data?.length ?? 0;
+  const models = useQuery({
+    queryKey: ["registry", "model"],
+    queryFn: () => api.get<{ alias: string }[]>("/registry/model"),
+    enabled: write && scope === "model",
+  });
 
   return (
     <>
@@ -47,14 +52,26 @@ export function KillSwitchPage() {
             description="Pick what to stop. Matching calls are refused right away (KILL_SWITCH_ACTIVE) until someone releases the switch."
           >
             <Group align="flex-end" wrap="wrap" gap="sm">
-              <Select label="What to stop" data={SCOPES} value={scope} onChange={setScope} allowDeselect={false} w={{ base: "100%", xs: 260 }} />
-              <TextInput
-                label="Which one"
-                placeholder="e.g. claude-sonnet, AI-0042, org-1"
-                value={target}
-                onChange={(e) => setTarget(e.currentTarget.value)}
-                w={{ base: "100%", xs: 280 }}
-              />
+              <Select label="What to stop" data={SCOPES} value={scope} onChange={(v) => { setScope(v); setTarget(""); }} allowDeselect={false} w={{ base: "100%", xs: 260 }} />
+              {scope === "model" ? (
+                <Select
+                  label="Which model"
+                  placeholder="Choose a model"
+                  data={(models.data ?? []).map((m) => m.alias)}
+                  value={target || null}
+                  onChange={(v) => setTarget(v ?? "")}
+                  searchable
+                  w={{ base: "100%", xs: 280 }}
+                />
+              ) : (
+                <TextInput
+                  label="Which one"
+                  placeholder="e.g. AI-0042, org-1"
+                  value={target}
+                  onChange={(e) => setTarget(e.currentTarget.value)}
+                  w={{ base: "100%", xs: 280 }}
+                />
+              )}
               <Button color="red" leftSection={<IconPower size={16} />} disabled={!scope || !target.trim()} onClick={() => setConfirm("on")}>
                 Activate
               </Button>
