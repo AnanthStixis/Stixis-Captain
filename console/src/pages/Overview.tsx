@@ -195,7 +195,7 @@ function Hero({ o, label }: { o: Overview; label: string }) {
       </span>
       <Box miw={0} style={{ flex: "1 1 280px" }}>
         <h2>{o.governed_calls === 0 ? "Captain is ready to check every request" : "Captain checked every request"}</h2>
-        <Text c="inherit" fz={14} mt={4} style={{ color: "#C3E3D6" }}>
+        <Text fz={14} mt={4} c={C.body}>
           {o.governed_calls === 0
             ? `No AI calls in the ${label}. Connect a tool to start.`
             : `${o.governed_calls.toLocaleString()} AI calls in the ${label}: ${refused.toLocaleString()} stopped and ${hidden.toLocaleString()} with personal data hidden.`}
@@ -204,6 +204,9 @@ function Hero({ o, label }: { o: Overview; label: string }) {
       <Group gap={8} wrap="wrap">
         <span className="cp-hero-chip">{refused.toLocaleString()} stopped</span>
         <span className="cp-hero-chip">{hidden.toLocaleString()} data hidden</span>
+        <Button component={Link} to="/activity" rightSection={<IconArrowRight size={16} />}>
+          See the activity
+        </Button>
       </Group>
     </section>
   );
@@ -307,7 +310,7 @@ function SpendChart({ o, days }: { o: Overview; days: number }) {
           h={260}
           data={data}
           dataKey="day"
-          series={[{ name: show, color: "indigo.5", label: show === "spend" ? "Spend" : "AI calls" }]}
+          series={[{ name: show, color: "indigo.8", label: show === "spend" ? "Spend" : "AI calls" }]}
           valueFormatter={fmt}
           gridAxis="y"
           tickLine="none"
