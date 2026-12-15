@@ -100,7 +100,7 @@ export function IconTile({ icon: I, tone, size = 32 }: { icon: Icon; tone?: Tone
         flex: "none",
         width: size,
         height: size,
-        borderRadius: 8,
+        borderRadius: "50%",
         background: t ? t.bg : C.page,
         color: t ? t.text : C.secondary,
       }}
@@ -187,6 +187,7 @@ export function KpiCard({
   delta,
   note,
   valueColor,
+  tone,
   to,
 }: {
   label: string;
@@ -197,6 +198,8 @@ export function KpiCard({
   delta?: ReactNode;
   note?: ReactNode;
   valueColor?: string;
+  /** Tints the icon circle. */
+  tone?: Tone;
   /** The page with the detail behind this figure: the whole card opens it. */
   to?: string;
 }) {
@@ -206,10 +209,10 @@ export function KpiCard({
         <Text fw={500} c={C.secondary} lineClamp={2}>
           {label}
         </Text>
-        {icon && <IconTile icon={icon} />}
+        {icon && <IconTile icon={icon} tone={tone} size={40} />}
       </Group>
       <Group justify="space-between" align="flex-end" wrap="nowrap" gap="sm">
-        <Text className="tnum" fz={30} lh="38px" fw={600} c={valueColor ?? C.heading} style={{ letterSpacing: "-0.02em", whiteSpace: "nowrap" }}>
+        <Text className="tnum" fz={32} lh="40px" fw={800} c={valueColor ?? C.heading} style={{ letterSpacing: "-0.02em", whiteSpace: "nowrap", fontFamily: "var(--mantine-font-family-headings)" }}>
           {value}
         </Text>
         {spark && spark.length > 1 && <Sparkline values={spark} label={sparkLabel ?? `${label} trend`} />}

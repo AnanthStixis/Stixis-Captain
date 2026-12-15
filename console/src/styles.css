@@ -5,6 +5,13 @@ body {
   background: var(--cp-page);
 }
 
+h1,
+h2,
+h3,
+h4 {
+  letter-spacing: -0.015em;
+}
+
 body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -20,9 +27,9 @@ body {
   font-size: 12px;
 }
 
-/* Cards: a hairline border and a soft shadow. */
+/* Cards: a hairline border and a soft, green-tinted shadow. */
 .mantine-Paper-root[data-with-border] {
-  box-shadow: var(--mantine-shadow-xs);
+  box-shadow: var(--mantine-shadow-sm);
 }
 
 /* Tables: a quiet header row, light row lines and numbers that line up. */
@@ -81,7 +88,7 @@ body {
 
 /* Segmented controls: a grey track with a white thumb. */
 .mantine-SegmentedControl-root {
-  background: #f2f4f7;
+  background: var(--cp-line-soft);
 }
 
 /* Accordions inside cards. */
@@ -104,35 +111,36 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 36px;
-  padding: 0 10px;
-  border-radius: 8px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 12px;
   color: var(--cp-body);
   font-size: 14px;
   font-weight: 500;
   text-decoration: none;
 }
 .cp-nav-item svg {
-  color: #667085;
+  color: var(--cp-muted);
 }
 .cp-nav-item:hover {
-  background: var(--cp-page);
+  background: var(--cp-line-soft);
   color: var(--cp-heading);
 }
 .cp-nav-item[data-active] {
-  background: var(--cp-accent-soft);
-  color: #364fc7;
+  background: var(--cp-accent);
+  color: #fff;
   font-weight: 600;
+  box-shadow: 0 8px 18px rgba(27, 94, 79, 0.28);
 }
 .cp-nav-item[data-active] svg {
-  color: var(--cp-accent);
+  color: #fff;
 }
 .cp-nav-count {
   min-width: 22px;
   height: 20px;
   padding: 0 7px;
   border-radius: 10px;
-  background: #f2f4f7;
+  background: var(--cp-line-soft);
   color: var(--cp-secondary);
   font-size: 12px;
   font-weight: 600;
@@ -140,8 +148,8 @@ body {
   text-align: center;
 }
 .cp-nav-item[data-active] .cp-nav-count {
-  background: #fff;
-  color: #364fc7;
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
 }
 
 /* Top bar. */
@@ -181,7 +189,7 @@ body {
   height: 32px;
   border-radius: 50%;
   background: var(--cp-accent-soft);
-  color: #364fc7;
+  color: var(--cp-accent);
   font-size: 12px;
   font-weight: 600;
 }
@@ -201,7 +209,7 @@ body {
   background: var(--cp-subtle);
 }
 .cp-row[data-unread] {
-  background: #f7f8ff;
+  background: var(--cp-accent-soft);
 }
 .cp-row[data-active] {
   background: var(--cp-accent-soft);
@@ -226,4 +234,72 @@ body {
 .cp-kpi-link:focus-visible > * {
   border-color: var(--mantine-color-indigo-4);
   box-shadow: var(--mantine-shadow-sm);
+}
+
+/* The key message at the top of the Overview: a deep green band with a lime highlight. */
+.cp-hero {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 20px 24px;
+  padding: 28px 32px;
+  border-radius: 22px;
+  background: var(--cp-accent);
+  color: #d6efe5;
+}
+.cp-hero::after {
+  content: "";
+  position: absolute;
+  right: -60px;
+  top: -80px;
+  width: 300px;
+  height: 300px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.06);
+  pointer-events: none;
+}
+.cp-hero h2 {
+  color: #fff;
+  font-size: 24px;
+  line-height: 1.25;
+}
+.cp-hero-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 60px;
+  height: 60px;
+  border-radius: 18px;
+  background: var(--cp-lime);
+  color: var(--cp-heading);
+}
+.cp-hero-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.09);
+  color: #fff;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.cp-hero-chip::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--cp-lime);
+}
+@media (max-width: 36em) {
+  .cp-hero {
+    padding: 22px 20px;
+    border-radius: 18px;
+  }
+  .cp-hero h2 {
+    font-size: 20px;
+  }
 }

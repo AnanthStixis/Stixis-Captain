@@ -86,7 +86,7 @@ export function SetupSteps({
                 alignItems: "center",
                 padding: "12px 16px",
                 ...(i === 0 ? { borderTop: 0 } : {}),
-                ...(current ? { background: "#F7F8FF" } : {}),
+                ...(current ? { background: "var(--cp-accent-soft)" } : {}),
               }}
             >
               <Box

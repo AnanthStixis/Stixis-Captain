@@ -10,6 +10,7 @@ import {
   IconChecklist,
   IconChevronDown,
   IconCoin,
+  IconShieldCheck,
   IconDownload,
   IconEyeOff,
   IconKey,
@@ -154,6 +155,7 @@ export function OverviewPage() {
       <QueryState isLoading={q.isLoading} error={q.error}>
         {o && (
           <Stack gap="lg">
+            <Hero o={o} label={period.label.toLowerCase()} />
             <Kpis o={o} p={p} days={n} />
             <Grid gutter={20}>
               <Grid.Col span={{ base: 12, xl: can(me, "budget:read") ? 8 : 12 }}>
@@ -181,6 +183,32 @@ export function OverviewPage() {
   );
 }
 
+// ---------------------------------------------------------------- top band
+/** What Captain did in the period, in one line; only figures from the report. */
+function Hero({ o, label }: { o: Overview; label: string }) {
+  const refused = sum(o.refusals_by_reason);
+  const hidden = o.decisions.ALLOW_WITH_REDACTION ?? 0;
+  return (
+    <section className="cp-hero" aria-label="Summary">
+      <span className="cp-hero-mark" aria-hidden>
+        <IconShieldCheck size={30} stroke={1.9} />
+      </span>
+      <Box miw={0} style={{ flex: "1 1 280px" }}>
+        <h2>{o.governed_calls === 0 ? "Captain is ready to check every request" : "Captain checked every request"}</h2>
+        <Text c="inherit" fz={14} mt={4} style={{ color: "#C3E3D6" }}>
+          {o.governed_calls === 0
+            ? `No AI calls in the ${label}. Connect a tool to start.`
+            : `${o.governed_calls.toLocaleString()} AI calls in the ${label}: ${refused.toLocaleString()} stopped and ${hidden.toLocaleString()} with personal data hidden.`}
+        </Text>
+      </Box>
+      <Group gap={8} wrap="wrap">
+        <span className="cp-hero-chip">{refused.toLocaleString()} stopped</span>
+        <span className="cp-hero-chip">{hidden.toLocaleString()} data hidden</span>
+      </Group>
+    </section>
+  );
+}
+
 // ------------------------------------------------------------ key figures
 function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: number }) {
   const filled = useMemo(() => fillDays(o.daily, days), [o.daily, days]);
@@ -199,6 +227,7 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
         to={`/usage?days=${days}`}
         label="AI spend"
         icon={IconCoin}
+        tone="info"
         value={moneyShort(o.spend_micros)}
         spark={filled.map((d) => d.spend_micros)}
         sparkLabel="Spend per day"
@@ -209,6 +238,7 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
         to={`/activity?days=${days}`}
         label="AI calls"
         icon={IconActivity}
+        tone="good"
         value={o.governed_calls.toLocaleString()}
         spark={filled.map((d) => d.calls)}
         sparkLabel="AI calls per day"
@@ -219,6 +249,7 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
         to={`/activity?days=${days}&decision=BLOCK`}
         label="Stopped by Captain"
         icon={IconBan}
+        tone="crit"
         value={refused.toLocaleString()}
         spark={filled.map((d) => d.refused)}
         sparkLabel="Calls stopped per day"
@@ -229,6 +260,7 @@ function Kpis({ o, p, days }: { o: Overview; p: Overview | undefined; days: numb
         to={`/activity?days=${days}&decision=ALLOW_WITH_REDACTION`}
         label="Messages with data hidden"
         icon={IconEyeOff}
+        tone="warn"
         value={hidden.toLocaleString()}
         delta={<Delta pct={change(hidden, before?.hidden)} good={null} />}
         note={vs}
