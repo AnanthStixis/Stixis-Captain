@@ -74,7 +74,7 @@ export function ReleasesPage() {
     <>
       <PageHeader
         title="Releases"
-        description="Which Captain version each company's install should run, and which it runs. Nothing is pushed to an install: whoever runs it upgrades it with Helm. Versions come from each install's health check (Check now on Companies)."
+        description="Which Captain version each company's install should run, and which it runs. Nothing is pushed to an install: whoever runs it upgrades it with Helm. Versions come from each install's health check (Refresh status on Companies)."
       />
       <QueryState isLoading={q.isLoading} error={q.error}>
         {d && (

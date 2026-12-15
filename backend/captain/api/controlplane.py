@@ -4,7 +4,8 @@ Runs on Stixis's own Captain install (CAPTAIN_CONTROL_PLANE=1), so Stixis staff 
 Stixis SSO and every change lands in Stixis's evidence ledger. Role `platform-admin`.
 
     GET  /admin/v1/companies                     the company list (with last health check)
-    POST /admin/v1/companies                     add a company (makes its platform token)
+    POST /admin/v1/companies                     add a company (makes its platform token,
+                                                 and its code from the name if none is given)
     GET  /admin/v1/companies/{code}              one company
     PUT  /admin/v1/companies/{code}              details, status, org admin
     PUT  /admin/v1/companies/{code}/install      where its install is reached
@@ -45,6 +46,7 @@ import json
 import re
 import secrets as pysecrets
 import threading
+import unicodedata
 import zipfile
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -67,6 +69,8 @@ from captain.tenant_destroy import NothingRemoved
 from captain.version import VERSION_PATTERN, is_version, running_version
 
 CODE = r"^[a-z][a-z0-9]{1,11}$"  # also the OpenTofu `client` code
+# Never generated from a name: these are usual addresses of other things.
+RESERVED_CODES = frozenset({"www", "api", "admin", "captain", "console", "platform"})
 DELETED = "deleted"  # set by delete only, never through an update
 SETTLE = timedelta(minutes=2)  # after delete: every service has let go of the company
 CHANNELS = ("stable", "early")  # ADR-013; a new install follows "stable"
@@ -91,7 +95,7 @@ class CompanyDetails(BaseModel):
 
 class NewCompany(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    code: str = Field(pattern=CODE)
+    code: str | None = Field(default=None, pattern=CODE)  # None: made from the name
     details: CompanyDetails
     region: str = Field(default="westeurope", max_length=40)
     environment: Literal["pilot", "prod"] = "pilot"
@@ -178,6 +182,20 @@ def _check_url(url: str) -> str:
     raise HTTPException(400, {"error": "BAD_URL", "message": "the address must be https://"})
 
 
+def code_from_name(name: str, taken: Callable[[str], bool]) -> str:
+    """A free company code made from the name: "ABC Pvt Ltd" -> "abcpvtltd", then
+    "abcpvtltd2". A deleted company's code counts as taken."""
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    base = re.sub(r"[^a-z0-9]", "", plain).lstrip("0123456789")[:12]
+    if len(base) < 2:  # e.g. a name in a non-Latin script
+        base = "company"
+    code, n = base, 1
+    while code in RESERVED_CODES or taken(code):
+        n += 1
+        code = f"{base[: 12 - len(str(n))]}{n}"
+    return code
+
+
 def _fail(error: str, message: str) -> None:
     raise HTTPException(502, {"error": error, "message": message})
 
@@ -254,7 +272,7 @@ def install_files(doc: dict[str, Any], token: str, version: str | None = None) -
         "2. Store platform-token.txt in the install's Key Vault as the secret\n"
         "   'captain-platform-token', then DELETE platform-token.txt. Merge\n"
         "   helm-values-extra.yaml into the Helm values so the install reads it.\n"
-        "3. In the Stixis console, set the install's address, then press Bootstrap to\n"
+        "3. In the Stixis console, set the install's address, then press Generate URL to\n"
         "   create the org admin's one-time sign-in link.\n"
         "4. Upgrades: the Releases page of the Stixis console shows the version this\n"
         "   install should run. Upgrade with\n"
@@ -289,6 +307,7 @@ def install_controlplane_routes(
 
         destroy = getattr(active().get("tenancy"), "destroy", None)
     destroying = threading.Lock()
+    adding = threading.Lock()
 
     def do_provision(a: AdminActor, doc: dict[str, Any]) -> None:
         assert provision is not None
@@ -411,11 +430,11 @@ def install_controlplane_routes(
                 usage.append({"code": d["code"], "name": name, "calls_last_7_days": calls})
                 if not d.get("bootstrapped_at") and not s.get("org_admins"):
                     attention.append({"code": d["code"], "name": name,
-                                      "reason": "No org admin yet: press Bootstrap"})  # fmt: skip
+                                      "reason": "No org admin: press Generate URL"})  # fmt: skip
             else:
                 health["not_checked"] += 1
                 attention.append({"code": d["code"], "name": name,
-                                  "reason": "Not checked yet: press Check now"})  # fmt: skip
+                                  "reason": "Not checked yet: press Refresh status"})  # fmt: skip
         recent: list[dict[str, Any]] = []
         if queries is not None:
             _, rows = queries.events_page(None, None, {"company.changed"}, None, None, None, 8, 0)
@@ -441,28 +460,32 @@ def install_controlplane_routes(
     def add_company(a: Actor, body: NewCompany) -> dict[str, Any]:
         require(a.roles, Permission.COMPANIES_WRITE)
         svc = need_secrets()
-        taken = store.get(body.code)
-        if taken is not None:
-            why = "that code is taken"
-            if taken.get("status") == DELETED:
-                why = "that code belonged to a deleted company and cannot be used again"
-            raise HTTPException(409, {"error": "EXISTS", "message": why})
-        token = pysecrets.token_urlsafe(32)
-        stored = svc.put(f"platform-{body.code}", token, a.id)
-        now = datetime.now(UTC).isoformat()
-        doc: dict[str, Any] = {
-            "code": body.code, "details": body.details.model_dump(), "status": "onboarding",
-            "region": body.region, "environment": body.environment,
-            "org_admin_email": body.org_admin_email.strip().lower(),
-            "org_admin_name": body.org_admin_name.strip(), "admin_url": None,
-            "token_secret_id": stored.id, "created_at": now, "created_by": a.id,
-            "bootstrapped_at": None, "last_summary": None, "last_checked": None,
-            "last_error": None,
-        }  # fmt: skip
-        if provision is not None:
-            doc["provisioned"] = False  # shared Captain: storage is created next
-        record(a, body.code, "added")
-        store.put(doc)
+        with adding:  # two adds at once must not get the same code
+            code = body.code or code_from_name(
+                body.details.company_name, lambda c: store.get(c) is not None
+            )
+            taken = store.get(code)
+            if taken is not None:
+                why = "that code is taken"
+                if taken.get("status") == DELETED:
+                    why = "that code belonged to a deleted company and cannot be used again"
+                raise HTTPException(409, {"error": "EXISTS", "message": why})
+            token = pysecrets.token_urlsafe(32)
+            stored = svc.put(f"platform-{code}", token, a.id)
+            now = datetime.now(UTC).isoformat()
+            doc: dict[str, Any] = {
+                "code": code, "details": body.details.model_dump(), "status": "onboarding",
+                "region": body.region, "environment": body.environment,
+                "org_admin_email": body.org_admin_email.strip().lower(),
+                "org_admin_name": body.org_admin_name.strip(), "admin_url": None,
+                "token_secret_id": stored.id, "created_at": now, "created_by": a.id,
+                "bootstrapped_at": None, "last_summary": None, "last_checked": None,
+                "last_error": None,
+            }  # fmt: skip
+            if provision is not None:
+                doc["provisioned"] = False  # shared Captain: storage is created next
+            record(a, code, "added")
+            store.put(doc)
         if provision is not None:
             do_provision(a, doc)
         return company_view(doc)
@@ -647,7 +670,7 @@ def install_controlplane_routes(
             "expires_at": invite.get("expires_at") if invite else None,
             "message": result.get("message")
             or "Send this link to the org admin. It works "
-            "once, for 7 days. The link is not kept: press Bootstrap again for a new one.",
+            "once, for 7 days. The link is not kept: press Generate URL again for a new one.",
         }
 
     # ------------------------------------------------------------ releases (ADR-013)

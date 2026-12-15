@@ -84,7 +84,7 @@ Open the printed `https://captain.stixis.com/accept-invite#…` link. It works o
 ## 5. Add a company (the only per-company step)
 1. **Companies → Add a company** (code `abc`, name, the org admin's email...).
    **Expected:** "Company storage: Created. The company's Captain is at https://abc.stixis.com".
-2. **Bootstrap** → copy the one-time link and send it to the org admin.
+2. **Generate URL** → copy the one-time link and send it to the org admin.
 3. **Check now** → 1 user (1 org admin).
 
 ## 6. The org admin (https://abc.stixis.com)

@@ -51,7 +51,7 @@ export function StixisDashboardPage() {
                 label="Companies"
                 icon={IconBuilding}
                 value={d.companies.toLocaleString()}
-                note={`${d.status.active} active · ${d.status.onboarding} onboarding · ${d.status.suspended} suspended`}
+                note={`${d.status.active} active · ${d.status.onboarding} onboarding · ${d.status.suspended} inactive`}
               />
               <KpiCard
                 label="Healthy installs"

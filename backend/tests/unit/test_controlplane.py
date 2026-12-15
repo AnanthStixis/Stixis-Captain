@@ -189,6 +189,21 @@ def test_codes_are_unique_and_shaped_like_opentofu_client_codes() -> None:
     assert cp.post("/admin/v1/companies", json={**NEW, "code": "ABC Ltd"}).status_code == 422
 
 
+def test_a_company_added_without_a_code_gets_a_free_one_from_its_name() -> None:
+    _, cp = stixis(None)
+    body = {"details": {"company_name": "3M Indústria & Co"}, "org_admin_email": "a@b.example"}
+    first = cp.post("/admin/v1/companies", json=body).json()
+    assert first["code"] == "mindustriaco"
+    assert (first["region"], first["environment"]) == ("westeurope", "pilot")
+    # Taken, also once deleted: the next one gets a number, within 12 characters.
+    cp.post("/admin/v1/companies/mindustriaco/delete",
+            json={"confirm_name": "3M Indústria & Co"})  # fmt: skip
+    assert cp.post("/admin/v1/companies", json=body).json()["code"] == "mindustriac2"
+    for name, code in (("Admin", "admin2"), ("株式会社", "company")):
+        r = cp.post("/admin/v1/companies", json={**body, "details": {"company_name": name}})
+        assert r.json()["code"] == code
+
+
 def test_an_email_in_the_domain_field_is_refused_when_the_company_is_added() -> None:
     """Regression (live, 2026-11-26): 'admin@ibm.com' was accepted as a domain, and the
     install refused the bootstrap later with a bare 422."""
@@ -251,7 +266,7 @@ def test_dashboard_counts_companies_and_flags_what_needs_attention() -> None:
     assert d["pipeline"] == {"added": 2, "address_set": 1, "bootstrapped": 0, "healthy": 0}
     assert d["health"]["not_installed"] == 1 and d["health"]["not_checked"] == 1
     reasons = {a["code"]: a["reason"] for a in d["needs_attention"]}
-    assert "not connected" in reasons["xyz"] and "Check now" in reasons["abc"]
+    assert "not connected" in reasons["xyz"] and "Refresh status" in reasons["abc"]
     _, other = stixis(None, frozenset({"org-admin"}))
     assert other.get("/admin/v1/companies/dashboard").status_code == 403
 

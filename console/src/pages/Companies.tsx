@@ -1,29 +1,33 @@
 import {
+  ActionIcon,
   Alert,
+  Anchor,
   Box,
-  ScrollArea,
-  Tooltip,
   Button,
   Code,
+  Collapse,
   Drawer,
   Group,
   Modal,
-  SegmentedControl,
+  ScrollArea,
   Select,
   Stack,
+  Switch,
   Table,
   Text,
   TextInput,
-  Timeline,
-  Title,
+  Tooltip,
+  UnstyledButton,
 } from "@mantine/core";
-import { CopyButton } from "../components/CopyButton";
 import {
-  IconAlertTriangle,
+  IconBuilding,
+  IconChevronDown,
+  IconChevronRight,
   IconCircleCheck,
   IconCircleDashed,
-  IconBuilding,
   IconDownload,
+  IconEye,
+  IconPencil,
   IconPlus,
   IconRefresh,
   IconRocket,
@@ -31,7 +35,7 @@ import {
   IconTrash,
 } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { api, download } from "../api";
 import {
@@ -40,9 +44,11 @@ import {
   PageHeader,
   QueryState,
 } from "../components/common";
+import { CopyButton } from "../components/CopyButton";
 import { ago, when } from "../format";
-import { EmptyState, matches, QuickViews, SearchBox, Section, StatusBadge, useUrlSearch } from "../components/ui";
+import { EmptyState, matches, Pager, SearchBox, Section, StatusBadge, useUrlSearch } from "../components/ui";
 import { C, type Tone } from "../theme";
+import { CompanyFields, type CompanyForm, detailsOf, EMPTY_FORM, formReady, splitList } from "./companyFields";
 
 interface Summary {
   company_name: string;
@@ -85,9 +91,10 @@ interface Company {
 const STATUS: Record<Company["status"], { label: string; tone: Tone }> = {
   onboarding: { label: "Onboarding", tone: "info" },
   active: { label: "Active", tone: "good" },
-  suspended: { label: "Suspended", tone: "neutral" },
+  suspended: { label: "Inactive", tone: "neutral" },
 };
-const STATUSES = ["onboarding", "active", "suspended"] as const;
+const STATUSES = ["active", "onboarding", "suspended"] as const;
+const PAGE_SIZES = ["10", "25", "50"];
 
 function CompanyStatus({ status }: { status: Company["status"] }) {
   return (
@@ -106,36 +113,15 @@ const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString(
 
 type View = "all" | Company["status"];
 
-function Health({ c }: { c: Company }) {
-  const dim = (t: string) => (
-    <Text span size="sm" c="dimmed">
-      {t}
-    </Text>
+/** An icon button with its name as tooltip and label. */
+function RowAction({ label, color = "gray", onClick, children }: { label: string; color?: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <Tooltip label={label}>
+      <ActionIcon variant="subtle" color={color} aria-label={label} onClick={onClick}>
+        {children}
+      </ActionIcon>
+    </Tooltip>
   );
-  if (c.shared && !c.provisioned)
-    return (
-      <StatusBadge tone="serious" icon={IconAlertTriangle} size="sm">
-        Storage not created
-      </StatusBadge>
-    );
-  if (!c.admin_url) return dim("Not installed yet");
-  if (c.last_error)
-    return (
-      <StatusBadge tone="crit" icon={IconAlertTriangle} size="sm">
-        Problem
-      </StatusBadge>
-    );
-  if (c.last_summary)
-    return (
-      <Tooltip label={c.last_checked ? `Checked ${when(c.last_checked)}` : "Checked"}>
-        <span>
-          <StatusBadge tone="good" icon={IconCircleCheck} size="sm">
-            OK{c.last_checked ? ` · ${ago(c.last_checked)}` : ""}
-          </StatusBadge>
-        </span>
-      </Tooltip>
-    );
-  return dim("Not checked yet");
 }
 
 export function CompaniesPage() {
@@ -145,23 +131,46 @@ export function CompaniesPage() {
     queryFn: () => api.get<Company[]>("/companies"),
   });
   const [adding, setAdding] = useState(false);
-  const [open, setOpen] = useState<string | null>(null);
+  const [viewing, setViewing] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Company | null>(null);
   const [view, setView] = useState<View>("all");
   const [search, setSearch] = useUrlSearch();
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [switching, setSwitching] = useState<string | null>(null);
   const removed = useQuery({
     queryKey: ["companies", "deleted"],
     queryFn: () => api.get<Company[]>("/companies?deleted=true"),
   });
   const [destroying, setDestroying] = useState<Company | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: ["companies"] });
-  const all = q.data ?? [];
+  // Newest first.
+  const all = [...(q.data ?? [])].sort((a, b) => b.created_at.localeCompare(a.created_at));
   const rows = all.filter(
     (c) =>
       (view === "all" || c.status === view) &&
-      matches(search, c.details.company_name, c.details.legal_name, c.code, c.org_admin_email, c.region),
+      matches(search, c.details.company_name, c.code, c.org_admin_email),
   );
+  useEffect(() => setPage(1), [search, view, pageSize]);
+  // A delete can leave the last page empty.
+  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / pageSize)));
+  const first = (current - 1) * pageSize;
   const filtered = !!search.trim() || view !== "all";
+  const setActive = async (c: Company, active: boolean) => {
+    setSwitching(c.code);
+    try {
+      await api.put(`/companies/${c.code}`, { status: active ? "active" : "suspended" });
+      await refresh();
+    } catch (e) {
+      notifyError(e);
+    } finally {
+      setSwitching(null);
+    }
+  };
+  const byCode = (code: string | null) => q.data?.find((c) => c.code === code) ?? null;
+  const shown = byCode(viewing);
+  const edited = byCode(editing);
   return (
     <>
       <PageHeader
@@ -181,27 +190,26 @@ export function CompaniesPage() {
         title="All companies"
         description={
           q.data
-            ? `${count(all.length, "company", "companies")}, ${all.filter((c) => c.status === "active").length.toLocaleString()} active. Open a row for details.`
+            ? `${count(all.length, "company", "companies")}, ${all.filter((c) => c.status === "active").length.toLocaleString()} active. Newest first.`
             : undefined
         }
-        actions={<SearchBox label="Search companies" placeholder="Search name, code or org admin" value={search} onChange={setSearch} />}
+        actions={
+          <>
+            <Select
+              aria-label="Status"
+              w={180}
+              allowDeselect={false}
+              value={view}
+              onChange={(v) => setView((v ?? "all") as View)}
+              data={[
+                { value: "all", label: "All statuses" },
+                ...STATUSES.map((s) => ({ value: s, label: STATUS[s].label })),
+              ]}
+            />
+            <SearchBox label="Search companies" placeholder="Search name, code or org admin" value={search} onChange={setSearch} />
+          </>
+        }
       >
-        <Box px={20} py={14}>
-          <QuickViews
-            label="Show"
-            value={view}
-            onChange={setView}
-            items={[
-              { value: "all" as View, label: "All", count: q.data ? all.length : null },
-              ...(["active", "onboarding", "suspended"] as const).map((s) => ({
-                value: s as View,
-                label: STATUS[s].label,
-                count: q.data ? all.filter((c) => c.status === s).length : null,
-              })),
-            ]}
-          />
-        </Box>
-        <Box style={{ borderTop: `1px solid ${C.lineSoft}` }}>
         <QueryState isLoading={q.isLoading} error={q.error}>
           {all.length === 0 ? (
             <EmptyState
@@ -233,66 +241,95 @@ export function CompaniesPage() {
                 )
               }
             >
-              Try a company name, its code or the org admin's email address.
+              Try a company name, its code or the org admin's email address, or another status.
             </EmptyState>
           ) : (
-            <ScrollArea>
-              <Table highlightOnHover miw={820}>
-                <Table.Thead>
-                  <Table.Tr>
-                    <Table.Th>Company</Table.Th>
-                    <Table.Th>Status</Table.Th>
-                    <Table.Th>Org admin</Table.Th>
-                    <Table.Th>Health</Table.Th>
-                    <Table.Th ta="right">Uses, 7 days</Table.Th>
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  {rows.map((c) => (
-                    <Table.Tr
-                      key={c.code}
-                      tabIndex={0}
-                      onClick={() => setOpen(c.code)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setOpen(c.code);
-                        }
-                      }}
-                      style={{ cursor: "pointer" }}
-                    >
-                      <Table.Td maw={320}>
-                        <Text size="sm" fw={500} c={C.heading} truncate>
-                          {c.details.company_name}
-                        </Text>
-                        <Text fz={12} c="dimmed">
-                          {c.code} · {c.environment} · {c.region}
-                        </Text>
-                      </Table.Td>
-                      <Table.Td>
-                        <CompanyStatus status={c.status} />
-                      </Table.Td>
-                      <Table.Td c={C.secondary}>{c.org_admin_email}</Table.Td>
-                      <Table.Td>
-                        <Health c={c} />
-                      </Table.Td>
-                      <Table.Td ta="right">
-                        {c.last_summary ? (
-                          c.last_summary.calls_last_7_days.toLocaleString()
-                        ) : (
-                          <Box component="span" c="dimmed">
-                            —
-                          </Box>
-                        )}
-                      </Table.Td>
+            <>
+              <ScrollArea>
+                <Table highlightOnHover miw={860}>
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th w={64}>S.No</Table.Th>
+                      <Table.Th>Company</Table.Th>
+                      <Table.Th>Status</Table.Th>
+                      <Table.Th>Active</Table.Th>
+                      <Table.Th>Org admin</Table.Th>
+                      <Table.Th ta="right">Uses, 7 days</Table.Th>
+                      <Table.Th ta="right">Actions</Table.Th>
                     </Table.Tr>
-                  ))}
-                </Table.Tbody>
-              </Table>
-            </ScrollArea>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {rows.slice(first, first + pageSize).map((c, i) => (
+                      <Table.Tr key={c.code}>
+                        <Table.Td className="tnum" c="dimmed">
+                          {first + i + 1}
+                        </Table.Td>
+                        <Table.Td maw={280}>
+                          <Text size="sm" fw={500} c={C.heading} truncate>
+                            {c.details.company_name}
+                          </Text>
+                        </Table.Td>
+                        <Table.Td>
+                          <CompanyStatus status={c.status} />
+                        </Table.Td>
+                        <Table.Td>
+                          <Switch
+                            aria-label={`Active: ${c.details.company_name}`}
+                            checked={c.status === "active"}
+                            disabled={switching === c.code}
+                            onChange={(e) => setActive(c, e.currentTarget.checked)}
+                          />
+                        </Table.Td>
+                        <Table.Td c={C.secondary}>{c.org_admin_email}</Table.Td>
+                        <Table.Td ta="right">
+                          {c.last_summary ? (
+                            c.last_summary.calls_last_7_days.toLocaleString()
+                          ) : (
+                            <Box component="span" c="dimmed">
+                              —
+                            </Box>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          <Group gap={4} justify="flex-end" wrap="nowrap">
+                            <RowAction label={`View ${c.details.company_name}`} onClick={() => setViewing(c.code)}>
+                              <IconEye size={16} />
+                            </RowAction>
+                            <RowAction label={`Edit ${c.details.company_name}`} onClick={() => setEditing(c.code)}>
+                              <IconPencil size={16} />
+                            </RowAction>
+                            <RowAction label={`Delete ${c.details.company_name}`} color="red" onClick={() => setDeleting(c)}>
+                              <IconTrash size={16} />
+                            </RowAction>
+                          </Group>
+                        </Table.Td>
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </ScrollArea>
+              <Group px={20} py={12} gap="md" wrap="wrap" style={{ borderTop: `1px solid ${C.lineSoft}` }}>
+                <Group gap={8} wrap="nowrap">
+                  <Text size="sm" c="dimmed">
+                    Rows per page
+                  </Text>
+                  <Select
+                    aria-label="Rows per page"
+                    size="xs"
+                    w={80}
+                    allowDeselect={false}
+                    data={PAGE_SIZES}
+                    value={String(pageSize)}
+                    onChange={(v) => setPageSize(Number(v ?? 10))}
+                  />
+                </Group>
+                <Box style={{ flex: "1 1 240px" }}>
+                  <Pager page={current} pageSize={pageSize} total={rows.length} onChange={setPage} />
+                </Box>
+              </Group>
+            </>
           )}
         </QueryState>
-        </Box>
       </Section>
       {!!removed.data?.length && <DeletedCompanies rows={removed.data} onDestroy={setDestroying} onRestored={refresh} />}
       {destroying && (
@@ -311,24 +348,27 @@ export function CompaniesPage() {
           onAdded={async (code) => {
             setAdding(false);
             await refresh();
-            setOpen(code);
+            setEditing(code); // next step: generate its URL
           }}
         />
       )}
-      <CompanyDrawer
-        code={open}
-        company={q.data?.find((c) => c.code === open) ?? null}
-        onClose={() => setOpen(null)}
-        onChanged={refresh}
-        onDelete={setDeleting}
-      />
+      {shown && <ViewCompany company={shown} onClose={() => setViewing(null)} onChanged={refresh} />}
+      {edited && (
+        <EditCompany
+          key={edited.code}
+          company={edited}
+          onClose={() => setEditing(null)}
+          onChanged={refresh}
+          onDelete={setDeleting}
+        />
+      )}
       {deleting && (
         <DeleteCompany
           company={deleting}
           onClose={() => setDeleting(null)}
           onDeleted={async () => {
             setDeleting(null);
-            setOpen(null);
+            setEditing(null);
             await refresh();
           }}
         />
@@ -344,124 +384,29 @@ function AddCompany({
   onClose: () => void;
   onAdded: (code: string) => Promise<void>;
 }) {
-  const [f, setF] = useState({
-    code: "",
-    company_name: "",
-    legal_name: "",
-    domain: "",
-    country: "",
-    industry: "",
-    region: "westeurope",
-    environment: "pilot",
-    email: "",
-    name: "",
-  });
+  const [f, setF] = useState<CompanyForm>(EMPTY_FORM);
   const [busy, setBusy] = useState(false);
-  const set = (k: keyof typeof f) => (v: string) => setF({ ...f, [k]: v });
-  const ready =
-    /^[a-z][a-z0-9]{1,11}$/.test(f.code) &&
-    f.company_name.trim() &&
-    /@/.test(f.email);
   return (
     <Modal opened onClose={onClose} title="Add a company" centered size="lg">
       <Stack>
-        <Group grow>
-          <TextInput
-            label="Company name"
-            value={f.company_name}
-            onChange={(e) => set("company_name")(e.currentTarget.value)}
-            required
-          />
-          <TextInput
-            label="Short code"
-            description="2-12 lowercase letters/digits, used in install names"
-            value={f.code}
-            onChange={(e) => set("code")(e.currentTarget.value.toLowerCase())}
-            required
-          />
-        </Group>
-        <Group grow>
-          <TextInput
-            label="Legal name"
-            value={f.legal_name}
-            onChange={(e) => set("legal_name")(e.currentTarget.value)}
-          />
-          <TextInput
-            label="Email domain"
-            placeholder="abc.com"
-            value={f.domain}
-            onChange={(e) => set("domain")(e.currentTarget.value)}
-          />
-        </Group>
-        <Group grow>
-          <TextInput
-            label="Country"
-            value={f.country}
-            onChange={(e) => set("country")(e.currentTarget.value)}
-          />
-          <TextInput
-            label="Industry"
-            value={f.industry}
-            onChange={(e) => set("industry")(e.currentTarget.value)}
-          />
-        </Group>
-        <Group grow>
-          <TextInput
-            label="Azure region"
-            description="Where the company's data will live"
-            value={f.region}
-            onChange={(e) => set("region")(e.currentTarget.value)}
-          />
-          <Select
-            label="Environment"
-            data={["pilot", "prod"]}
-            value={f.environment}
-            onChange={(v) => set("environment")(v ?? "pilot")}
-            allowDeselect={false}
-          />
-        </Group>
-        <Title order={5}>Org admin</Title>
-        <Group grow>
-          <TextInput
-            label="Email"
-            value={f.email}
-            onChange={(e) => set("email")(e.currentTarget.value)}
-            required
-          />
-          <TextInput
-            label="Name"
-            value={f.name}
-            onChange={(e) => set("name")(e.currentTarget.value)}
-          />
-        </Group>
+        <CompanyFields value={f} onChange={setF} />
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose}>
             Cancel
           </Button>
           <Button
-            disabled={!ready}
+            disabled={!formReady(f)}
             loading={busy}
             onClick={async () => {
               setBusy(true);
               try {
-                await api.post("/companies", {
-                  code: f.code,
-                  details: {
-                    company_name: f.company_name.trim(),
-                    legal_name: f.legal_name.trim(),
-                    domains: f.domain.trim()
-                      ? [f.domain.trim().toLowerCase()]
-                      : [],
-                    country: f.country.trim(),
-                    industry: f.industry.trim(),
-                  },
-                  region: f.region.trim(),
-                  environment: f.environment,
-                  org_admin_email: f.email.trim(),
-                  org_admin_name: f.name.trim(),
+                const added = await api.post<Company>("/companies", {
+                  details: detailsOf(f),
+                  org_admin_email: f.org_admin_email.trim(),
+                  org_admin_name: f.org_admin_name.trim(),
                 });
                 notifyOk("Company added");
-                await onAdded(f.code);
+                await onAdded(added.code);
               } catch (e) {
                 notifyError(e);
               } finally {
@@ -486,12 +431,13 @@ function DeletedCompanies({
   onDestroy: (c: Company) => void;
   onRestored: () => Promise<void>;
 }) {
+  const [open, setOpen] = useState(false);
   const [restoring, setRestoring] = useState<string | null>(null);
   const restore = async (code: string) => {
     setRestoring(code);
     try {
       await api.post(`/companies/${code}/restore`);
-      notifyOk("Company restored as Suspended. Set it to Active when it is ready.");
+      notifyOk("Company restored as Inactive. Switch it to Active when it is ready.");
       await onRestored();
     } catch (e) {
       notifyError(e);
@@ -499,57 +445,87 @@ function DeletedCompanies({
       setRestoring(null);
     }
   };
+  const latest = [...rows].sort((a, b) => (b.deleted_at ?? "").localeCompare(a.deleted_at ?? ""));
   return (
     <Box mt="lg">
-      <Section
-        flush
-        title="Deleted companies"
-        description="Data is kept, and a company can be restored, until you destroy its data."
-      >
-        <ScrollArea>
-          <Table miw={620}>
-            <Table.Tbody>
-              {rows.map((c) => (
-                <Table.Tr key={c.code}>
-                  <Table.Td maw={320}>
-                    <Text size="sm" fw={500} c={C.heading} truncate>
-                      {c.details.company_name}
-                    </Text>
-                    <Text fz={12} c="dimmed">
-                      {c.code}
-                      {c.deleted_at ? ` · deleted ${ago(c.deleted_at)}` : ""}
-                    </Text>
-                  </Table.Td>
-                  <Table.Td ta="right">
-                    {c.destroyed_at ? (
-                      <Text size="sm" c="dimmed">
-                        Data destroyed {ago(c.destroyed_at)} · evidence archive <Code>{c.archive}</Code>
-                      </Text>
-                    ) : (
-                      <Group gap="xs" justify="flex-end" wrap="nowrap">
-                        {!c.shared && (
+      <Section flush>
+        <UnstyledButton w="100%" px={20} py={16} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          <Group gap={8} wrap="nowrap">
+            {open ? <IconChevronDown size={18} aria-hidden /> : <IconChevronRight size={18} aria-hidden />}
+            <Text fw={600} fz={16} c={C.heading}>
+              Deleted companies ({rows.length.toLocaleString()})
+            </Text>
+          </Group>
+        </UnstyledButton>
+        <Collapse in={open}>
+          <Box style={{ borderTop: `1px solid ${C.lineSoft}` }}>
+            <Text size="sm" c="dimmed" px={20} py={10}>
+              Data is kept, and a company can be restored, until you destroy its data.
+            </Text>
+            <ScrollArea>
+              <Table miw={680}>
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>Company</Table.Th>
+                    <Table.Th>Deleted on</Table.Th>
+                    <Table.Th />
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {latest.map((c) => (
+                    <Table.Tr key={c.code}>
+                      <Table.Td maw={280}>
+                        <Text size="sm" fw={500} c={C.heading} truncate>
+                          {c.details.company_name}
+                        </Text>
+                        <Text fz={12} c="dimmed">
+                          {c.code}
+                        </Text>
+                      </Table.Td>
+                      <Table.Td>
+                        {c.deleted_at ? (
+                          <>
+                            <Text size="sm">{when(c.deleted_at)}</Text>
+                            <Text fz={12} c="dimmed">
+                              {ago(c.deleted_at)}
+                            </Text>
+                          </>
+                        ) : (
+                          "—"
+                        )}
+                      </Table.Td>
+                      <Table.Td ta="right">
+                        {c.destroyed_at ? (
                           <Text size="sm" c="dimmed">
-                            Its data is in its own install
+                            Data destroyed {ago(c.destroyed_at)} · evidence archive <Code>{c.archive}</Code>
                           </Text>
+                        ) : (
+                          <Group gap="xs" justify="flex-end" wrap="nowrap">
+                            {!c.shared && (
+                              <Text size="sm" c="dimmed">
+                                Its data is in its own install
+                              </Text>
+                            )}
+                            {!c.destroy_started && (
+                              <Button size="xs" variant="default" loading={restoring === c.code} onClick={() => restore(c.code)}>
+                                Restore
+                              </Button>
+                            )}
+                            {c.shared && (
+                              <Button size="xs" color="red" variant="subtle" onClick={() => onDestroy(c)}>
+                                Destroy data
+                              </Button>
+                            )}
+                          </Group>
                         )}
-                        {!c.destroy_started && (
-                          <Button size="xs" variant="default" loading={restoring === c.code} onClick={() => restore(c.code)}>
-                            Restore
-                          </Button>
-                        )}
-                        {c.shared && (
-                          <Button size="xs" color="red" variant="subtle" onClick={() => onDestroy(c)}>
-                            Destroy data
-                          </Button>
-                        )}
-                      </Group>
-                    )}
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-        </ScrollArea>
+                      </Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            </ScrollArea>
+          </Box>
+        </Collapse>
       </Section>
     </Box>
   );
@@ -681,24 +657,8 @@ function DestroyData({
   );
 }
 
-function CompanyDrawer({
-  code,
-  company,
-  onClose,
-  onChanged,
-  onDelete,
-}: {
-  code: string | null;
-  company: Company | null;
-  onClose: () => void;
-  onChanged: () => Promise<void>;
-  onDelete: (c: Company) => void;
-}) {
-  const [url, setUrl] = useState("");
-  const [invite, setInvite] = useState<{
-    invite_url: string | null;
-    message: string;
-  } | null>(null);
+/** Runs one action at a time, reloading the companies after it. */
+function useActions(onChanged: () => Promise<void>) {
   const [busy, setBusy] = useState<string | null>(null);
   const run = async (what: string, fn: () => Promise<void>) => {
     setBusy(what);
@@ -711,329 +671,296 @@ function CompanyDrawer({
       setBusy(null);
     }
   };
-  const c = company;
-  const step = !c
-    ? 0
-    : c.last_summary
-      ? 4
-      : c.bootstrapped_at
-        ? 3
-        : c.admin_url
-          ? 2
-          : 1;
-  const sharedStep = !c
-    ? 0
-    : c.last_summary
-      ? 3
-      : c.bootstrapped_at
-        ? 2
-        : c.provisioned
-          ? 1
-          : 0;
+  return { busy, run };
+}
+
+/** The company's Captain address, or why there is none yet. */
+function CaptainUrl({ company: c }: { company: Company }) {
+  if (c.shared && !c.provisioned)
+    return (
+      <Text size="sm" c="dimmed">
+        Not created yet
+      </Text>
+    );
+  if (!c.admin_url)
+    return (
+      <Text size="sm" c="dimmed">
+        Not set yet
+      </Text>
+    );
   return (
-    <Drawer
-      opened={!!code}
-      onClose={() => {
-        setInvite(null);
-        onClose();
-      }}
-      title={c?.details.company_name}
-      position="right"
-      size="lg"
-    >
-      {c && (
-        <Stack gap="lg">
-          <Group gap={8} wrap="wrap">
-            <CompanyStatus status={c.status} />
-            <Text size="sm" c="dimmed">
-              {c.code} · {c.environment} · {c.region} · added{" "}
-              <Tooltip label={when(c.created_at)}>
-                <span>{ago(c.created_at)}</span>
-              </Tooltip>
-            </Text>
-          </Group>
-          <Text className="cp-overline" mb={-6}>
-            Setup
+    <Group gap="xs" wrap="wrap">
+      <Anchor href={c.admin_url} target="_blank" rel="noreferrer" size="sm" style={{ wordBreak: "break-all" }}>
+        {c.admin_url}
+      </Anchor>
+      <CopyButton value={c.admin_url}>
+        {({ copied, copy }) => (
+          <Button size="compact-xs" variant="default" onClick={copy}>
+            {copied ? "Copied" : "Copy"}
+          </Button>
+        )}
+      </CopyButton>
+    </Group>
+  );
+}
+
+function Detail({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Box>
+      <Text className="cp-overline">{label}</Text>
+      <Box mt={2} fz="sm">
+        {children || "—"}
+      </Box>
+    </Box>
+  );
+}
+
+/** The company's details, read only, with a fresh status check. */
+function ViewCompany({
+  company: c,
+  onClose,
+  onChanged,
+}: {
+  company: Company;
+  onClose: () => void;
+  onChanged: () => Promise<void>;
+}) {
+  const { busy, run } = useActions(onChanged);
+  const s = c.last_summary;
+  return (
+    <Drawer opened onClose={onClose} title={c.details.company_name} position="right" size="lg">
+      <Stack gap="md">
+        <Box>
+          <CompanyStatus status={c.status} />
+        </Box>
+        <Detail label="Company captain URL">
+          <CaptainUrl company={c} />
+        </Detail>
+        <Detail label="Company code">{c.code}</Detail>
+        <Detail label="Email">{c.details.domains.join(", ")}</Detail>
+        <Detail label="Country">{c.details.country}</Detail>
+        <Detail label="Industry">{c.details.industry}</Detail>
+        <Detail label="Org admin">
+          {c.org_admin_name ? `${c.org_admin_name} · ${c.org_admin_email}` : c.org_admin_email}
+        </Detail>
+        <Detail label="Added">{when(c.created_at)}</Detail>
+        <Box pt="md" style={{ borderTop: `1px solid ${C.lineSoft}` }}>
+          <Text className="cp-overline" mb={6}>
+            Health
           </Text>
-          {c.shared ? (
-            <Timeline active={sharedStep} bulletSize={22} lineWidth={2}>
-              <Timeline.Item
-                title="Company storage"
-                bullet={<IconBuilding size={12} />}
-              >
-                {c.provisioned ? (
-                  <Text size="sm" c="dimmed">
-                    Created. The company's Captain is at{" "}
-                    <Code>{c.admin_url}</Code>
-                  </Text>
-                ) : (
-                  <>
-                    {c.last_error && (
-                      <Alert color="red" mt={4}>
-                        {c.last_error}
-                      </Alert>
-                    )}
-                    <Button
-                      size="xs"
-                      mt={6}
-                      loading={busy === "prov"}
-                      onClick={() =>
-                        run("prov", async () => {
-                          await api.post(`/companies/${c.code}/provision`);
-                        })
-                      }
-                    >
-                      Create it now
-                    </Button>
-                  </>
-                )}
-              </Timeline.Item>
-              <Timeline.Item
-                title="Create the org admin's sign-in link"
-                bullet={<IconRocket size={12} />}
-              >
-                <Text size="sm" c="dimmed">
-                  Creates {c.org_admin_email} as org admin of this company, with
-                  a one-time sign-in link.
-                </Text>
+          {c.last_error && (
+            <Alert color="red" mb="xs">
+              {c.last_error}
+            </Alert>
+          )}
+          {s && (
+            <Text size="sm">
+              {count(s.users, "user")} ({count(s.org_admins, "org admin")}) · {count(s.active_keys, "Captain key")} ·{" "}
+              {count(s.calls_last_7_days, "use")} in 7 days
+              {!c.shared && ` · tools: ${s.adopters.join(", ") || "none chosen"}`}
+            </Text>
+          )}
+          <Text size="sm" c="dimmed">
+            {c.last_checked ? `Checked ${ago(c.last_checked)}` : "Not checked yet"}
+          </Text>
+          <Button
+            size="xs"
+            mt={8}
+            variant="default"
+            leftSection={<IconRefresh size={14} />}
+            disabled={c.shared ? !c.provisioned : !c.admin_url}
+            loading={busy === "check"}
+            onClick={() =>
+              run("check", async () => {
+                await api.post(`/companies/${c.code}/refresh`);
+              })
+            }
+          >
+            Refresh status
+          </Button>
+        </Box>
+      </Stack>
+    </Drawer>
+  );
+}
+
+/** Everything that changes a company: its details, its Captain, its status, deleting it. */
+function EditCompany({
+  company: c,
+  onClose,
+  onChanged,
+  onDelete,
+}: {
+  company: Company;
+  onClose: () => void;
+  onChanged: () => Promise<void>;
+  onDelete: (c: Company) => void;
+}) {
+  const [f, setF] = useState<CompanyForm>({
+    company_name: c.details.company_name,
+    email: c.details.domains.join(", "),
+    country: c.details.country,
+    industries: splitList(c.details.industry),
+    org_admin_email: c.org_admin_email,
+    org_admin_name: c.org_admin_name,
+  });
+  const [url, setUrl] = useState("");
+  const [invite, setInvite] = useState<{
+    invite_url: string | null;
+    message: string;
+  } | null>(null);
+  const { busy, run } = useActions(onChanged);
+  const divider = { borderTop: `1px solid ${C.lineSoft}` };
+  return (
+    <Drawer opened onClose={onClose} title={`Edit ${c.details.company_name}`} position="right" size="lg">
+      <Stack gap="lg">
+        <Stack>
+          <CompanyFields value={f} onChange={setF} />
+          <Group justify="flex-end">
+            <Button
+              disabled={!formReady(f)}
+              loading={busy === "save"}
+              onClick={() =>
+                run("save", async () => {
+                  await api.put(`/companies/${c.code}`, {
+                    details: { ...c.details, ...detailsOf(f) },
+                    org_admin_email: f.org_admin_email.trim(),
+                    org_admin_name: f.org_admin_name.trim(),
+                  });
+                  notifyOk("Changes saved");
+                })
+              }
+            >
+              Save changes
+            </Button>
+          </Group>
+        </Stack>
+
+        <Stack gap="xs" pt="md" style={divider}>
+          <Text className="cp-overline">Company captain URL</Text>
+          <CaptainUrl company={c} />
+          {c.shared && !c.provisioned && (
+            <>
+              {c.last_error && <Alert color="red">{c.last_error}</Alert>}
+              <Box>
                 <Button
                   size="xs"
-                  mt={6}
-                  disabled={!c.provisioned}
-                  loading={busy === "boot"}
-                  onClick={() =>
-                    run("boot", async () =>
-                      setInvite(
-                        await api.post(`/companies/${c.code}/bootstrap`),
-                      ),
-                    )
-                  }
-                >
-                  Bootstrap
-                </Button>
-                {invite && (
-                  <Alert mt="xs" color={invite.invite_url ? "green" : "yellow"}>
-                    {invite.invite_url ? (
-                      <Stack gap={4}>
-                        <Text size="sm">
-                          Send this link to {c.org_admin_email}. It works once,
-                          for 7 days, and is not kept here.
-                        </Text>
-                        <Code block style={{ wordBreak: "break-all" }}>
-                          {invite.invite_url}
-                        </Code>
-                        <CopyButton value={invite.invite_url}>
-                          {({ copied, copy }) => (
-                            <Button size="xs" onClick={copy}>
-                              {copied ? "Copied" : "Copy link"}
-                            </Button>
-                          )}
-                        </CopyButton>
-                      </Stack>
-                    ) : (
-                      invite.message
-                    )}
-                  </Alert>
-                )}
-              </Timeline.Item>
-              <Timeline.Item
-                title="Health check"
-                bullet={<IconRefresh size={12} />}
-              >
-                {c.last_error && c.provisioned && (
-                  <Alert color="red" mt={4}>
-                    {c.last_error}
-                  </Alert>
-                )}
-                {c.last_summary && (
-                  <Text size="sm">
-                    {count(c.last_summary.users, "user")} ({count(c.last_summary.org_admins, "org admin")}) ·{" "}
-                    {count(c.last_summary.active_keys, "Captain key")} · {count(c.last_summary.calls_last_7_days, "use")} in 7 days
-                  </Text>
-                )}
-                <Button
-                  size="xs"
-                  mt={6}
                   variant="default"
-                  disabled={!c.provisioned}
-                  loading={busy === "check"}
+                  loading={busy === "prov"}
                   onClick={() =>
-                    run("check", async () => {
-                      await api.post(`/companies/${c.code}/refresh`);
+                    run("prov", async () => {
+                      await api.post(`/companies/${c.code}/provision`);
                     })
                   }
                 >
-                  Check now
+                  Create it now
                 </Button>
-              </Timeline.Item>
-            </Timeline>
-          ) : (
-            <Timeline active={step} bulletSize={22} lineWidth={2}>
-              <Timeline.Item
-                title="Download the install files"
-                bullet={<IconDownload size={12} />}
-              >
-                <Text size="sm" c="dimmed">
-                  OpenTofu settings for this company, Helm values and its
-                  platform token. Follow deploy/opentofu/azure/README.md, then
-                  put the token in the install's Key Vault and delete the file.
-                </Text>
+              </Box>
+            </>
+          )}
+          {!c.shared && (
+            <>
+              <Text size="sm" c="dimmed">
+                This company has its own install: download its install files, then save the address it answers at.
+              </Text>
+              <Box>
                 <Button
                   size="xs"
-                  mt={6}
                   variant="default"
+                  leftSection={<IconDownload size={14} />}
                   onClick={() =>
-                    download(
-                      `/companies/${c.code}/install-files`,
-                      `captain-install-${c.code}.zip`,
-                    ).catch(notifyError)
+                    download(`/companies/${c.code}/install-files`, `captain-install-${c.code}.zip`).catch(notifyError)
                   }
                 >
                   Download install files
                 </Button>
-              </Timeline.Item>
-              <Timeline.Item
-                title="Where the company's Captain is"
-                bullet={<IconBuilding size={12} />}
-              >
-                {c.admin_url && <Code>{c.admin_url}</Code>}
-                <Group mt={6} gap="xs" wrap="nowrap">
-                  <TextInput
-                    size="xs"
-                    placeholder="https://captain-admin.abc.com"
-                    value={url}
-                    onChange={(e) => setUrl(e.currentTarget.value)}
-                    style={{ flex: 1 }}
-                  />
-                  <Button
-                    size="xs"
-                    variant="default"
-                    disabled={!url.trim()}
-                    loading={busy === "url"}
-                    onClick={() =>
-                      run("url", async () => {
-                        await api.put(`/companies/${c.code}/install`, {
-                          admin_url: url.trim(),
-                        });
-                        setUrl("");
-                        notifyOk("Address saved");
-                      })
-                    }
-                  >
-                    Save
-                  </Button>
-                </Group>
-              </Timeline.Item>
-              <Timeline.Item
-                title="Create the org admin's sign-in link"
-                bullet={<IconRocket size={12} />}
-              >
-                <Text size="sm" c="dimmed">
-                  Sends the company details to its Captain and creates{" "}
-                  {c.org_admin_email} as org admin, with a one-time sign-in
-                  link.
-                </Text>
+              </Box>
+              <Group gap="xs" wrap="nowrap">
+                <TextInput
+                  size="xs"
+                  aria-label="Install address"
+                  placeholder="https://captain-admin.abc.com"
+                  value={url}
+                  onChange={(e) => setUrl(e.currentTarget.value)}
+                  style={{ flex: 1 }}
+                />
                 <Button
                   size="xs"
-                  mt={6}
-                  disabled={!c.admin_url}
-                  loading={busy === "boot"}
-                  onClick={() =>
-                    run("boot", async () =>
-                      setInvite(
-                        await api.post(`/companies/${c.code}/bootstrap`),
-                      ),
-                    )
-                  }
-                >
-                  Bootstrap
-                </Button>
-                {invite && (
-                  <Alert mt="xs" color={invite.invite_url ? "green" : "yellow"}>
-                    {invite.invite_url ? (
-                      <Stack gap={4}>
-                        <Text size="sm">
-                          Send this link to {c.org_admin_email}. It works once,
-                          for 7 days, and is not kept here.
-                        </Text>
-                        <Code block style={{ wordBreak: "break-all" }}>
-                          {invite.invite_url}
-                        </Code>
-                        <CopyButton value={invite.invite_url}>
-                          {({ copied, copy }) => (
-                            <Button size="xs" onClick={copy}>
-                              {copied ? "Copied" : "Copy link"}
-                            </Button>
-                          )}
-                        </CopyButton>
-                      </Stack>
-                    ) : (
-                      invite.message
-                    )}
-                  </Alert>
-                )}
-              </Timeline.Item>
-              <Timeline.Item
-                title="Health check"
-                bullet={<IconRefresh size={12} />}
-              >
-                {c.last_error && (
-                  <Alert color="red" mt={4}>
-                    {c.last_error}
-                  </Alert>
-                )}
-                {c.last_summary && (
-                  <Text size="sm">
-                    {count(c.last_summary.users, "user")} ({count(c.last_summary.org_admins, "org admin")}) ·{" "}
-                    {count(c.last_summary.active_keys, "Captain key")} · {count(c.last_summary.calls_last_7_days, "use")} in 7 days ·
-                    tools: {c.last_summary.adopters.join(", ") || "none chosen"}
-                  </Text>
-                )}
-                <Button
-                  size="xs"
-                  mt={6}
                   variant="default"
-                  disabled={!c.admin_url}
-                  loading={busy === "check"}
+                  disabled={!url.trim()}
+                  loading={busy === "url"}
                   onClick={() =>
-                    run("check", async () => {
-                      await api.post(`/companies/${c.code}/refresh`);
+                    run("url", async () => {
+                      await api.put(`/companies/${c.code}/install`, { admin_url: url.trim() });
+                      setUrl("");
+                      notifyOk("Address saved");
                     })
                   }
                 >
-                  Check now
+                  Save address
                 </Button>
-              </Timeline.Item>
-            </Timeline>
+              </Group>
+            </>
           )}
-          <Box pt="md" style={{ borderTop: `1px solid ${C.lineSoft}` }}>
-            <Text className="cp-overline" mb={8} id="company-status-label">
-              Status
-            </Text>
-            <SegmentedControl
-              aria-labelledby="company-status-label"
-              value={c.status}
-              disabled={busy === "status"}
-              data={STATUSES.map((s) => ({ value: s, label: STATUS[s].label }))}
-              onChange={(s) =>
-                run("status", async () => {
-                  await api.put(`/companies/${c.code}`, { status: s });
-                })
-              }
-            />
-          </Box>
-          <Box pt="md" style={{ borderTop: `1px solid ${C.lineSoft}` }}>
+          <Text size="sm" c="dimmed" mt="xs">
+            Sends the saved details to the company's Captain and creates a one-time sign-in link for the org admin,{" "}
+            {c.org_admin_email}.
+          </Text>
+          <Box>
             <Button
-              color="red"
-              variant="light"
-              leftSection={<IconTrash size={16} />}
-              onClick={() => onDelete(c)}
+              size="xs"
+              leftSection={<IconRocket size={14} />}
+              disabled={c.shared ? !c.provisioned : !c.admin_url}
+              loading={busy === "boot"}
+              onClick={() => run("boot", async () => setInvite(await api.post(`/companies/${c.code}/bootstrap`)))}
             >
-              Delete company
+              Generate URL
             </Button>
           </Box>
+          {invite && (
+            <Alert color={invite.invite_url ? "green" : "yellow"}>
+              {invite.invite_url ? (
+                <Stack gap={4}>
+                  <Text size="sm">
+                    Send this link to {c.org_admin_email}. It works once, for 7 days, and is not kept here.
+                  </Text>
+                  <Code block style={{ wordBreak: "break-all" }}>
+                    {invite.invite_url}
+                  </Code>
+                  <CopyButton value={invite.invite_url}>
+                    {({ copied, copy }) => (
+                      <Button size="xs" onClick={copy}>
+                        {copied ? "Copied" : "Copy link"}
+                      </Button>
+                    )}
+                  </CopyButton>
+                </Stack>
+              ) : (
+                invite.message
+              )}
+            </Alert>
+          )}
         </Stack>
-      )}
+
+        <Box pt="md" style={divider}>
+          <Switch
+            label="Active"
+            checked={c.status === "active"}
+            disabled={busy === "status"}
+            onChange={(e) => {
+              const status = e.currentTarget.checked ? "active" : "suspended";
+              run("status", async () => {
+                await api.put(`/companies/${c.code}`, { status });
+              });
+            }}
+          />
+        </Box>
+        <Box pt="md" style={divider}>
+          <Button color="red" variant="light" leftSection={<IconTrash size={16} />} onClick={() => onDelete(c)}>
+            Delete company
+          </Button>
+        </Box>
+      </Stack>
     </Drawer>
   );
 }
