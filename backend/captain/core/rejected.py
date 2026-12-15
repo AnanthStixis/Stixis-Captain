@@ -1,7 +1,8 @@
 """What was sent in a request, so the org admin can see why it was decided as it was (ADR-016).
 
 The only place Captain keeps any request text. Every request, allowed or refused; only the
-person's own latest message (or a tool call's arguments), never the AI's answer; passwords,
+person's own latest message (or a tool call's arguments), never the AI's answer, and from a
+coding tool only the question itself, not the open files it attaches; passwords,
 secrets and personal data the detectors find are masked BEFORE storing; encrypted like the
 company's AI keys; gone after `days` (default 30) and when the person is erased.
 
@@ -14,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -73,6 +75,19 @@ class InMemoryRejectedStore:
         return len(ids)
 
 
+# Coding tools wrap the person's question inside a long message that also carries open files,
+# settings and system notes. Only the question is kept; the rest is more than an admin needs.
+_ASKED = re.compile(r"<(userRequest|user_query)>\s*(.*?)\s*</\1>", re.DOTALL)
+_ATTACHED_NOTE = "[The tool also sent open files and other context. It is not kept.]"
+
+
+def _asked(text: str) -> str:
+    found = _ASKED.findall(text)
+    if not found:
+        return text
+    return f"{found[-1][1]}\n\n{_ATTACHED_NOTE}"
+
+
 def _sent(request: GovernanceRequest) -> str:
     """The person's latest message; else the last content; else the tool call."""
     texts = [c for c in request.contents if c.text is not None]
@@ -82,8 +97,29 @@ def _sent(request: GovernanceRequest) -> str:
         args = json.dumps(request.tool_arguments or {}, ensure_ascii=False, default=str)
         parts.append(f"Tool: {request.tool}\n{args}")
     if own or texts:
-        parts.append((own or texts)[-1].text or "")
+        parts.append(_asked((own or texts)[-1].text or ""))
     return "\n".join(parts).strip()
+
+
+# What the detectors can miss in settings files and logs: a value assigned to a name that says
+# it is secret (TOKEN=..., "api_key": "..."), and long random-looking strings. Only used on
+# the stored copy: it never changes what is decided about the request.
+_NAMED_SECRET = re.compile(
+    r"(?P<name>[A-Za-z0-9_.-]*(?:secret|token|passw(?:or)?d|pepper|api[_-]?key|private[_-]?key|"
+    r"access[_-]?key|credential|_key)[A-Za-z0-9_.-]*[\"']?\s*[=:]\s*[\"']?)(?P<value>[^\s\"'#,;]{8,})",
+    re.IGNORECASE,
+)
+_LONG_HEX = re.compile(r"\b[0-9a-fA-F]{32,}\b")
+_LONG_RANDOM = re.compile(
+    r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-]))(?=[A-Za-z0-9_-]*\d)"
+    r"(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[A-Z])[A-Za-z0-9_-]{32,}"
+)
+
+
+def scrub_secrets(text: str) -> str:
+    text = _NAMED_SECRET.sub(lambda m: f"{m.group('name')}<SECRET>", text)
+    text = _LONG_HEX.sub("<SECRET>", text)
+    return _LONG_RANDOM.sub("<SECRET>", text)
 
 
 class RejectedLog:
@@ -147,7 +183,7 @@ class RejectedLog:
         report = self._guardrails.inspect(content, RiskTier.TIER_1, check_personal_use=False)
         if report.oversize:
             return ""
-        masked = apply_redaction(content, report.findings, MaskMap())[0].text or ""
+        masked = scrub_secrets(apply_redaction(content, report.findings, MaskMap())[0].text or "")
         return masked[:MAX_CHARS]
 
     def read(self, request_id: str) -> dict[str, Any] | None:

@@ -10,6 +10,7 @@ Detection rates are measured on the golden sets, never assumed.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -72,6 +73,19 @@ def verhoeff_ok(digits: str) -> bool:
 _VERSION_WORD = re.compile(r"(?<![A-Za-z])(?:version|ver|release|build|v)\.?\s*$", re.I)
 
 
+def random_looking(token: str) -> bool:
+    """A long token that looks generated, not written: mixed case and digits, and the
+    characters spread out (Shannon entropy over 4.3 bits, several digits). Identifiers, words
+    and hex hashes (commit ids, checksums) do not pass, so they are never taken for a secret."""
+    digits = sum(c.isdigit() for c in token)
+    mixed = any(c.islower() for c in token) and any(c.isupper() for c in token)
+    if len(token) < 40 or not mixed or digits < max(4, len(token) * 0.07):
+        return False
+    counts = {c: token.count(c) for c in set(token)}
+    entropy = -sum(n / len(token) * math.log2(n / len(token)) for n in counts.values())
+    return entropy > 4.3
+
+
 def ip_ok(text: str, start: int, end: int) -> bool:
     """A dotted number that is an address rather than a version or a placeholder: not
     0.0.0.0 or loopback (127.x), and not written as a version ("version 1.2.3.4")."""
@@ -88,7 +102,7 @@ def ip_ok(text: str, start: int, end: int) -> bool:
 class _Rule:
     entity: str
     pattern: re.Pattern[str]
-    check: str | None = None  # "luhn" | "verhoeff" | "ip"
+    check: str | None = None  # "luhn" | "verhoeff" | "ip" | "entropy"
 
 
 def _scan(text: str, rules: Iterable[_Rule], ftype: FindingType) -> list[Span]:
@@ -101,6 +115,8 @@ def _scan(text: str, rules: Iterable[_Rule], ftype: FindingType) -> list[Span]:
             if r.check == "verhoeff" and not verhoeff_ok(digits):
                 continue
             if r.check == "ip" and not ip_ok(text, *m.span()):
+                continue
+            if r.check == "entropy" and not random_looking(m.group(0)):
                 continue
             start, end = m.span("v") if "v" in r.pattern.groupindex else m.span()
             if end - start >= 2 and text[start] in "\"'" and text[end - 1] == text[start]:
@@ -118,6 +134,20 @@ _PASSWORD = re.compile(
     r"[\"']?\s*(?::|=|\bis\b|\bwas\b)\s*"
     r"(?P<v>\"[^\"\s]{4,}\"|'[^'\s]{4,}'"
     r"|(?=[^\s\"',;]*[\d@#$%^&!?~+=/\\|-])[^\s\"'<>${}*\[(][^\s\"',;]{3,})",
+    re.IGNORECASE,
+)
+
+
+# A settings-file line that gives a secret a value (`API_TOKEN=...`, `"client_secret": "..."`):
+# the name says it is secret, and the value looks generated. Only the value (group `v`) is
+# marked. Names that point at a secret rather than hold one (`..._ID`, `..._URL`, `..._FILE`)
+# and placeholders (`${VAR}`, `<token>`, `****`) are left alone.
+_NAMED_SECRET = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z0-9_.-]*"
+    r"(?:secret|token|pepper|api[_-]?key|private[_-]?key|access[_-]?key|credential|passw(?:or)?d|(?:provider|auth|encryption|signing|master|session|license)[_-]?key)"
+    r"(?![A-Za-z0-9_.-]*(?:_id|_url|_uri|_path|_file|_name|_type|_ttl|_endpoint|_header)\b)"
+    r"[A-Za-z0-9_.-]*[\"']?\s*[=:]\s*[\"']?"
+    r"(?P<v>(?=[A-Za-z0-9+/_.:~=-]*\d)(?=[A-Za-z0-9+/_.:~=-]*[A-Za-z])[A-Za-z0-9+/_.:~=-]{16,})",
     re.IGNORECASE,
 )
 
@@ -153,6 +183,13 @@ class SecretDetector:
             "URL_PASSWORD", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:/@]+:(?P<v>[^\s/@<>${}*]{3,})@")
         ),
         _Rule("PASSWORD", _PASSWORD),
+        _Rule("NAMED_SECRET", _NAMED_SECRET),
+        # A bare generated token (no name in front), e.g. a pasted key or token line.
+        _Rule(
+            "RANDOM_TOKEN",
+            re.compile(r"(?<![A-Za-z0-9_+/=-])[A-Za-z0-9_-]{40,}(?![A-Za-z0-9_+/=-])"),
+            check="entropy",
+        ),
     )
 
     def detect(self, text: str) -> list[Span]:

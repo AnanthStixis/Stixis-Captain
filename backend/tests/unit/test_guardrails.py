@@ -247,3 +247,40 @@ def test_guard_reads_neither_instructions_nor_replies_nor_earlier_turns() -> Non
     ]
     GuardrailService(Spy()).inspect(contents, RiskTier.TIER_1)
     assert seen == ["indexed document", "latest question", "new tool result"]
+
+
+# Made-up values in the shape of real settings-file secrets.
+_TOKEN = "Zq3xT9vB2mK7pL4nR8wY1cD6fH0jS5uA-eG_iO2kQXz"  # noqa: S105
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"CAPTAIN_DEV_ADMIN_TOKEN={_TOKEN}",
+        "CAPTAIN_SECRETS_KEY=hex:" + "ab12cd34" * 8,
+        "CAPTAIN_KEY_PEPPER=" + "f1d8" * 16,
+        f'"client_secret": "{_TOKEN[:30]}"',
+        "CAPTAIN_PROVIDER_KEY_OPENAI=Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1",
+        f"just the token on its own line: {_TOKEN}",
+    ],
+)
+def test_settings_file_secrets_are_found(text: str) -> None:
+    assert SecretDetector().detect(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "CAPTAIN_LEDGER_KEY_ID=dev-ledger-1",
+        "CAPTAIN_OPA_URL=http://127.0.0.1:8181",
+        "TOKEN_URL=https://login.example.com/oauth2/v2.0/token",
+        "API_TOKEN=${API_TOKEN_FROM_VAULT_SERVICE}",
+        "max_tokens=4096",
+        "primary_key=a1b2c3d4e5f6g7h8i9j0",
+        "commit 4f2a9c1e8b7d3a6f5e0c9b8a7d6e5f4a3b2c1d0e is merged",
+        "sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "class AbstractSingletonProxyFactoryBeanImplementationV2Handler",
+    ],
+)
+def test_ordinary_settings_and_hashes_are_not_secrets(text: str) -> None:
+    assert not SecretDetector().detect(text)

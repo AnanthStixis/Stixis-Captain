@@ -101,3 +101,36 @@ def test_a_budget_refusal_keeps_the_text_too() -> None:
         big = CostEstimate(amount=100, input_tokens=1, max_output_tokens=1, price_version="1")
         h.built.core.reserve(d, big)
     assert str(d.request_id) in store.rows
+
+
+def test_settings_file_secrets_are_masked_in_the_stored_text() -> None:
+    from captain.core.rejected import scrub_secrets
+
+    text = (
+        "CAPTAIN_DEV_ADMIN_TOKEN=Zq3xT9vB2mK7pL4nR8wY1cD6fH0jS5uA-eG_iO2kQXz\n"
+        "CAPTAIN_SECRETS_KEY=hex:" + "ab12cd34" * 8 + "\n"
+        'api_key: "abcdef123456"\n'
+        "CAPTAIN_PROVIDER_KEY_OPENAI=ask-proj-" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1" * 2 + "\n"
+        "bare token Zq3xT9vB2mK7pL4nR8wY1cD6fH0jS5uA-eG_iO2kQXz here\n"
+        "CAPTAIN_OPA_URL=http://127.0.0.1:8181\n"
+    )
+    out = scrub_secrets(text)
+    for leaked in ("Zq3xT9", "ab12cd34", "abcdef123456", "Ab1Cd2Ef3"):
+        assert leaked not in out
+    assert "CAPTAIN_DEV_ADMIN_TOKEN=<SECRET>" in out
+    assert "CAPTAIN_OPA_URL=http://127.0.0.1:8181" in out  # not a secret: kept
+
+
+def test_a_coding_tool_keeps_only_the_question_not_the_attached_files() -> None:
+    h, ctx, _, _ = harness()
+    attached = "<attachments>CAPTAIN_PEPPER=" + "f1d8" * 16 + " quarterly figures</attachments>"
+    text = f"{attached}\n<userRequest>\nsay hello\n</userRequest>"
+    req = request(ctx, text, model="claude-sonnet")
+    assert h.built.core.decide(req).permits_execution
+    log = h.built.core.m.rejected
+    assert log is not None
+    kept = log.read(str(req.request_id))
+    assert kept is not None
+    assert kept["text"].startswith("say hello")
+    assert "quarterly" not in kept["text"] and "f1d8f1d8" not in kept["text"]
+    assert "not kept" in kept["text"]
