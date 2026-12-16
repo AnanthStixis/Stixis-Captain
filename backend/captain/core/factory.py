@@ -61,8 +61,10 @@ from captain.core.models import GovernanceRequest, PrincipalType, RegisterEntry
 from captain.core.policy.company import (
     CompanyPolicy,
     InMemoryPolicyDocuments,
+    InMemoryPolicyProposals,
     InMemoryPolicySettings,
     PolicyDocumentStore,
+    PolicyProposalStore,
     PolicySettingsStore,
 )
 from captain.core.policy.opa import PolicyEngine
@@ -138,6 +140,7 @@ class CoreInfra:
     # The org's own policy settings and policy document (ADR-017).
     policy_settings: PolicySettingsStore = field(default_factory=InMemoryPolicySettings)
     policy_documents: PolicyDocumentStore = field(default_factory=InMemoryPolicyDocuments)
+    policy_proposals: PolicyProposalStore = field(default_factory=InMemoryPolicyProposals)
     alert_store: AlertStore = field(default_factory=InMemoryAlertStore)
     address_store: AddressStore = field(default_factory=InMemoryAddressStore)
     notifiers: tuple[Notifier, ...] = (LogNotifier(),)
