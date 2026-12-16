@@ -57,35 +57,35 @@ _STRONG = re.compile(
     # business and company language
     r"|clients?|customers?|vendors?|suppliers?|stakeholders?|invoices?|purchase\s+orders?"
     r"|proposals?|contracts?|statements?\s+of\s+work|sow|sla|rfp|tenders?|quotations?"
-    r"|revenue|gross\s+margin|profit|cost\s+overrun|cloud\s+costs?|kpis?|okrs?|roadmap"
+    r"|revenue|gross\s+margin|cost\s+overrun|cloud\s+costs?|kpis?|okrs?|roadmap"
     r"|quarterly|fiscal|forecast\w*|attrition|headcount|payroll|onboard\w*|offboard\w*"
-    r"|appraisals?|performance\s+reviews?|job\s+descriptions?|recruit\w*|hiring"
-    r"|interview\s+questions?|compliance|audit\w*|gdpr|iso\s*27001|soc\s*2|risk\s+register"
+    r"|appraisals?|performance\s+reviews?|job\s+descriptions?"
+    r"|interview\s+questions?\s+for\s+(?:an?|the)\s+(?:\w+\s+){0,3}(?:candidate|engineer|developer|analyst"
+    r"|tester|designer|position|role)|compliance|audit\w*|gdpr|iso\s*27001|soc\s*2|risk\s+register"
     r"|incident\s+response|sops?|workflows?|procurement|legal\s+team|crm|erp|sap|salesforce"
     r"|jira|confluence|sharepoint|excel|powerpoint|spreadsheets?|slides?|presentations?"
     r"|timesheets?|dashboards?|rollout|go-?live|migrations?|release\s+notes|sprints?|backlog|user\s+stor(?:y|ies)"
-    r"|helpdesk|tickets?|business|deliverables?|stakeholder|vendor|org(?:ani[sz]ation)?"
+    r"|helpdesk|tickets?|deliverables?|stakeholder|vendor"
     r"|expense\s+(?:report|claim)s?|reimbursements?|notice\s+(?:period|days)|leave\s+policy"
     r"|(?:casual|sick|annual|earned|maternity|paternity|privilege)\s+leaves?|leaves?\s+(?:balance"
     r"|encashment|request|application)|payslip|salary\s+slip|form\s*16|provident\s+fund"
     r"|(?:password|security|privacy|data|retention|travel|expense|leave|hr|attendance"
     r"|remote\s+work|work\s+from\s+home|holiday)\s+polic(?:y|ies)|billing"
     r"|who\s+(?:owns|maintains|is\s+(?:the\s+)?(?:owner|responsible))|incidents?|post-?mortems?"
-    r"|rca|root\s+cause|action\s+items?|follow-?ups?|takeaways?|release\s+(?:freeze|date"
+    r"|rca|root\s+cause|release\s+(?:freeze|date"
     r"|schedule|window|plan|cycle|notes?)|(?:code|change)\s+freeze|laptop\s+refresh"
     r"|hardware\s+refresh|device\s+refresh|meeting\s+rooms?|conference\s+rooms?"
     r"|holiday\s+calendar|purchase\s+requests?|approv(?:es|al|e)\s+(?:the\s+)?(?:purchase"
     r"|expense|leave|travel)"
-    r"|(?:put|turn|convert|format|organi[sz]e)\s+(?:these|this|the|my)\s+\w+\s+(?:into|as|in)\s+"
+    r"|(?:put|turn|convert|format|organi[sz]e)\s+(?:these|this|the|my)\s+(?:\w+\s+){1,2}(?:into|as|in)\s+"
     r"(?:a\s+)?(?:table|bullets?|bullet\s+points|list|summary|markdown|csv|json)"
     r"|hr|human\s+resources|paid\s+leaves?|days?\s+of\s+(?:paid\s+)?leaves?|leaves?\s+days?|pto"
-    r"|gratuity|probation|increment|handover|hand-over|knowledge\s+transfer|leadership"
-    r"|q[1-4]\s+(?:results|review|report|targets?)|nda|non-?disclosure|agreements?|clauses?"
-    r"|liabilit(?:y|ies)|indemnit\w+|confidential\w*|terms\s+and\s+conditions"
+    r"|gratuity|probation|increment|handover|hand-over|knowledge\s+transfer"
+    r"|q[1-4]\s+(?:results|review|report|targets?)|nda|non-?disclosure"
     # the company and the person's place in it
-    r"|(?:our|the|my)\s+(?:company|department|org|organi[sz]ation|office|project|product"
+    r"|(?:our|my)\s+(?:company|department|org|organi[sz]ation|office|project|product"
     r"|platform|process|policy|policies|customers?|clients?|vendors?|manager|boss)"
-    r"|at\s+work|in\s+the\s+office|company|employees?|colleagues?|department"
+    r"|in\s+the\s+office"
     # everyday office help with a document or message
     r"|(?:summari[sz]e|proofread|rewrite|reword|paraphrase|translate|draft|outline|shorten"
     r"|rephrase|polish|edit)\s+(?:this|the|that|these|my|our|a|an)?\s*(?:\w+\s+){0,2}"
@@ -103,7 +103,11 @@ _WEAK = re.compile(
     r"|cost|quarter|monthly|weekly|annual|team|meeting|project|product|release|rollout"
     r"|procedure|guideline|standard|issue|complaint|delivery|shipment|order|payment"
     r"|stakeholders?|manager|work|document|communication|results|section|clause|downtime"
-    r"|handover|findings|summary)s?\b",
+    r"|handover|findings|summary"
+    # Everyday words that also fill private messages: only two together count as work.
+    r"|follow-?up|takeaway|action\s+items?|company|companies|business|employee|colleague|department"
+    r"|org(?:ani[sz]ation)?|leadership|agreement|confidential\w*|liabilit(?:y|ies)|indemnit\w+"
+    r"|terms\s+and\s+conditions|profit|hiring|recruit\w*|interview\s+questions?)s?\b",
     re.I,
 )
 
@@ -158,6 +162,33 @@ _GENERAL_CHAT = re.compile(
 )
 FOLLOW_UP_WORDS = 14  # a terse follow-up is this short
 
+# A follow-up works on what the conversation already produced: it points back at it ("translate
+# it", "the previous one", "same again") or opens with an edit of it ("make the button blue",
+# "shorten the second paragraph"). A fresh question or a request to write something new
+# ("calculate GST on 50000", "write a bio for ...") does none of this, so a work message earlier
+# in the chat must not carry it.
+_EDIT_VERBS = (
+    "make|change|add|remove|delete|drop|rename|update|fix|move|replace|convert|translate"
+    "|rewrite|reword|rephrase|shorten|lengthen|expand|summari[sz]e|simplify|reformat|format"
+    "|sort|adjust|tweak|swap|undo|revert|continue|elaborate|proceed|retry|redo|turn|split|merge"
+    "|combine|send|email|share|forward|copy|save|export|print|download|post"
+)
+_REFERENCE = (
+    r"(?:it|them|this|that|these|those|the|above|previous|same|last|first|second|third|rest)"
+)
+_CONTINUES = re.compile(
+    r"\b(?:above|previous|earlier|same|again|instead)\b"
+    r"|\b(?:this|that)\s+one\b"
+    r"|^\W*(?:shorter|longer|simpler|clearer|briefer|more|less|another)\b"
+    r"|^\W*(?:and\s+)?(?:what|how)\s+about\b"
+    # An edit that points at something already there ("make it blue", "translate the second
+    # one"). Text in quotes or after a colon is new content, so it is not a follow-up
+    # ('Translate "Good morning" into Kannada').
+    r"|^\W*(?:(?:please|can\s+you|could\s+you|now|and|then|also)\s+)*(?:" + _EDIT_VERBS + r")\b"
+    r"[^\"\u201c\u201d`:]*\b" + _REFERENCE + r"\b",
+    re.I,
+)
+
 
 class WorkRelatedClassifier:
     name = "classifier:work"
@@ -205,6 +236,14 @@ class WorkRelatedClassifier:
         # Short questions about what is in front of the person ("what does this do").
         if context and len(words) <= 200 and _DEICTIC.search(words):
             return True
-        # A terse follow-up inside a conversation that is about work ("make it blue").
+        # A terse follow-up inside a conversation that is about work ("make it blue"). It has to
+        # build on the earlier answer: being short is not enough, or any short request would
+        # borrow the work label of an unrelated earlier message.
         terse = len(words.split()) <= FOLLOW_UP_WORDS
-        return earlier_work and terse and not personal_hint and not _GENERAL_CHAT.search(words)
+        return (
+            earlier_work
+            and terse
+            and bool(_CONTINUES.search(words))
+            and not personal_hint
+            and not _GENERAL_CHAT.search(words)
+        )

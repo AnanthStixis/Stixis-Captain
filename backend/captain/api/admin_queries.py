@@ -11,7 +11,7 @@ never their hash; events never carry prompt content (the ledger never stores it)
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -30,6 +30,13 @@ from captain.core.ledger.chain import LedgerEntry
 from captain.core.models import ApprovalTicket, RegisterEntry
 from captain.core.registry.service import InMemoryRegistryStore
 from captain.core.subjects import Pseudonymiser
+from captain.core.usage.reports import (
+    cost_is_estimated,
+    cost_unavailable,
+    effective_cost_basis,
+    tokens_estimated,
+)
+from captain.integrations.telemetry.vendor_rollup import LOGICAL_KEY
 
 # What a governed request cost (or that its held budget was returned). On Activity these
 # are shown on the request's own row instead of as rows of their own.
@@ -46,6 +53,7 @@ def key_view(k: KeyRecord) -> dict[str, Any]:
         "environment": k.environment.value,
         "status": k.status.value,
         "label": k.label,
+        "channel": k.channel.value if k.channel else None,
         "created_at": k.created_at,
         "expires_at": k.expires_at,
         "revoked_at": k.revoked_at,
@@ -83,16 +91,28 @@ def alert_view(a: Alert) -> dict[str, Any]:
     }
 
 
-def event_view(e: LedgerEntry) -> dict[str, Any]:
+def event_view(e: LedgerEntry, names: dict[str, str] | None = None) -> dict[str, Any]:
     """An event as the dashboard shows it: the stored facts plus a plain-language
-    description (headline, outcome, why) for people who are not engineers."""
+    description (headline, outcome, why) for people who are not engineers. `names` maps a
+    principal id to the name to write instead of the id (a person's id is often their email)."""
     v = _raw_view(e)
-    return {**v, **describe(v)}
+    return {**v, **describe(v, names)}
+
+
+def _count_or_none(tok: dict[str, Any], field: str) -> Any:
+    """A detail count for display, or None when it is unavailable or not applicable. A record
+    written before field-level provenance existed shows 0 as unknown, not as a reported zero."""
+    basis = (tok.get("basis") or {}).get(field)
+    if basis in ("UNAVAILABLE", "NOT_APPLICABLE"):
+        return None
+    n = tok.get(field)
+    return None if basis is None and not n else n
 
 
 def _raw_view(e: LedgerEntry) -> dict[str, Any]:
     b = e.body
     usage = b.get("usage") or {}
+    tok = usage.get("usage") or {}
     return {
         "partition": e.partition,
         "seq": e.seq,
@@ -112,11 +132,24 @@ def _raw_view(e: LedgerEntry) -> dict[str, Any]:
         "tool": b.get("tool"),
         "risk_level": (b.get("details") or {}).get("risk_level"),
         "risk_score": (b.get("details") or {}).get("risk_score"),
+        "inspection": (b.get("details") or {}).get("content_inspection"),
         "cost_micros": usage.get("cost"),
+        "provider": usage.get("provider"),
         "usage_source": usage.get("source"),
         "input_tokens": (usage.get("usage") or {}).get("input_tokens"),
         "output_tokens": (usage.get("usage") or {}).get("output_tokens"),
         "latency_ms": usage.get("latency_ms"),
+        # A vendor event with no reported cost reads UNAVAILABLE even if it was stored before
+        # the record said so; the cost shown beside it is a placeholder, never a figure.
+        "cost_basis": "UNAVAILABLE"
+        if usage and cost_unavailable(b)
+        else effective_cost_basis(usage),
+        "cost_caveats": list(usage.get("cost_caveats") or []),
+        "cached_input_tokens": _count_or_none(tok, "cached_input_tokens"),
+        "cache_write_tokens": _count_or_none(tok, "cache_write_tokens"),
+        "reasoning_tokens": _count_or_none(tok, "reasoning_tokens"),
+        "token_basis": tok.get("basis"),
+        "usage_outcome": usage.get("error_code"),
         "details": b.get("details"),
         "entry_hash": e.entry_hash,
         "anchor_id": e.anchor_id,
@@ -172,6 +205,8 @@ def coverage_from_entries(
         if e.event_type not in types or e.partition in exclude:
             continue
         b = e.body
+        if (b.get("details") or {}).get(LOGICAL_KEY):
+            continue  # a vendor's daily aggregate is not one call on any channel
         k = (str(b.get("coverage") or "GOVERNED"), str(b.get("channel")), b.get("principal_id"))
         counts[k] = counts.get(k, 0) + 1
     return [(c, ch, p, n) for (c, ch, p), n in counts.items()]
@@ -185,8 +220,9 @@ def partitions_from_entries(entries: list[LedgerEntry]) -> list[PartitionRow]:
     return [(p, t, n, last) for (p, t), (n, last) in stats.items()]
 
 
-# (day UTC, event_type, decision, reason_code, coverage, risk_level, model, usage_source,
-#  events, cost, input_tokens, output_tokens)
+# (day UTC, event_type, decision, reason_code, coverage, risk_level, model, cost_basis,
+#  events, cost, input_tokens, output_tokens). `cost_basis` is how reliable the cost is
+#  (CALCULATED | ESTIMATED | UNAVAILABLE), decided by `effective_cost_basis`.
 OverviewRow = tuple[
     str, str, str | None, str | None, str | None, str | None, str | None, str | None,
     int, int, int, int,
@@ -214,6 +250,18 @@ def percentile(sorted_values: list[int], p: float) -> float | None:
     return sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * (pos - lo)
 
 
+NOT_INSPECTED = "NOT_INSPECTED"
+
+
+def _risk_label(details: dict[str, Any]) -> Any:
+    """The risk level of a call; a call whose content was not inspected has none, and is
+    counted under its own label so it is never mistaken for a low-risk call."""
+    level = details.get("risk_level")
+    if level is None and details.get("content_inspection") == "skipped":
+        return NOT_INSPECTED
+    return level
+
+
 def overview_from_entries(entries: list[LedgerEntry]) -> list[OverviewRow]:
     acc: dict[tuple[Any, ...], list[int]] = {}
     for e in entries:
@@ -228,9 +276,9 @@ def overview_from_entries(entries: list[LedgerEntry]) -> list[OverviewRow]:
             b.get("decision"),
             b.get("reason_code"),
             b.get("coverage"),
-            (b.get("details") or {}).get("risk_level"),
+            _risk_label(b.get("details") or {}),
             b.get("model"),
-            u.get("source"),
+            effective_cost_basis(u),
         )
         a = acc.setdefault(key, [0, 0, 0, 0])
         a[0] += 1
@@ -262,10 +310,7 @@ def usage_from_entries(entries: list[LedgerEntry], by: str) -> list[UsageRow]:
             continue
         if e.event_type != "usage.settled":
             continue
-        scopes = str((b.get("details") or {}).get("scopes") or "")
-        keys = [x.split(":", 1)[1] for x in scopes.split(",") if x.startswith(f"{by}:")]
-        if by == "model" and not keys and b.get("model"):
-            keys = [str(b["model"])]
+        keys = _keys_of(b, by)
         if not keys:
             continue
         u = b.get("usage") or {}
@@ -275,9 +320,327 @@ def usage_from_entries(entries: list[LedgerEntry], by: str) -> list[UsageRow]:
         r[1] += _i(tok.get("input_tokens"))
         r[2] += _i(tok.get("output_tokens"))
         r[3] += _i(u.get("cost"))
-        if u.get("source") != "PROVIDER_REPORTED":
+        if cost_is_estimated(u):
             r[4] += _i(u.get("cost"))
     return [(k, *v) for k, v in rows.items()]  # type: ignore[misc]
+
+
+def usage_channels_by_dimension(entries: list[LedgerEntry], by: str) -> list[dict[str, Any]]:
+    """Governed usage per key AND the channel it arrived through: one row per (key, channel).
+
+    Reads the same settled calls as `usage_from_entries` (same key rule, same figures), so for
+    any key the channel rows add up to that key's governed row. The channel is what Core
+    recorded on the call (API, SDK, MCP, IDE, HOOK, DESKTOP). Browser prompts are not here:
+    they carry no tokens or cost and are reported by the browser rows. A vendor's daily total
+    is not one call on any channel and is left out, as in the coverage counts."""
+    cells: dict[tuple[str, str], list[int]] = {}
+    for e in entries:
+        if e.event_type != "usage.settled" or (e.body.get("details") or {}).get(LOGICAL_KEY):
+            continue
+        keys = _keys_of(e.body, by)
+        if not keys:
+            continue
+        u = e.body.get("usage") or {}
+        tok = u.get("usage") or {}
+        c = cells.setdefault((keys[0], str(e.body.get("channel") or "UNKNOWN")), [0, 0, 0, 0])
+        c[0] += 1
+        c[1] += _i(tok.get("input_tokens"))
+        c[2] += _i(tok.get("output_tokens"))
+        c[3] += _i(u.get("cost"))
+    return [
+        {
+            "key": k,
+            "channel": ch,
+            "calls": c[0],
+            "tokens_in": c[1],
+            "tokens_out": c[2],
+            "cost_micros": c[3],
+        }
+        for (k, ch), c in sorted(cells.items(), key=lambda kv: (kv[0][0], -kv[1][3], kv[0][1]))
+    ]
+
+
+_DECIDED = {"call.allowed", "call.masked", "call.refused", "tool.held"}
+_PASSED = {"call.allowed", "call.masked"}
+
+
+_BROWSER_SUMS = ("prompts", "allowed", "blocked", "submitted")
+
+
+def _browser_blank() -> dict[str, Any]:
+    return {
+        "prompts": 0,
+        "allowed": 0,
+        "blocked": 0,
+        "submitted": 0,
+        "first_used": None,
+        "last_used": None,
+    }
+
+
+def _browser_touch(c: dict[str, Any], when: str | None) -> None:
+    if when is None:
+        return
+    c["first_used"] = min(c["first_used"] or when, when)
+    c["last_used"] = max(c["last_used"] or when, when)
+
+
+def _browser_finish(c: dict[str, Any]) -> dict[str, Any]:
+    """Public columns for one row. Every figure is a count Captain recorded. There are no
+    tokens or cost: only the AI vendor's own usage report has them."""
+    return dict(c)
+
+
+def _browser_fold(into: dict[str, Any], c: dict[str, Any]) -> None:
+    for k in _BROWSER_SUMS:
+        into[k] += c[k]
+    _browser_touch(into, c["first_used"])
+    _browser_touch(into, c["last_used"])
+
+
+def _browser_requests(
+    entries: list[LedgerEntry],
+) -> tuple[
+    dict[str, tuple[str, str, bool, str]],
+    dict[str, tuple[str, str, str]],
+    dict[str, str],
+]:
+    """One record per browser request id, the single place that decides what a browser
+    prompt is: decided (who, platform, passed, when), used (who, platform, when) and the
+    `attribution` scopes the usage records carried. Every browser view reads this, so
+    the Browser usage page, Usage by... and the Overview cannot drift apart. A usage record
+    only says the prompt was submitted: it has no tokens and no cost."""
+    decided: dict[str, tuple[str, str, bool, str]] = {}
+    used: dict[str, tuple[str, str, str]] = {}
+    attribution: dict[str, str] = {}
+    for e in sorted(entries, key=lambda x: x.recorded_at):
+        b = e.body
+        if b.get("channel") != "BROWSER" or not b.get("principal_id"):
+            continue
+        rid, who = str(b.get("request_id") or ""), str(b["principal_id"])
+        d = b.get("details") or {}
+        when = e.recorded_at.astimezone(UTC).isoformat()
+        platform = str(d.get("platform") or "unknown")
+        if e.event_type in _DECIDED and rid not in decided:
+            decided[rid] = (who, platform, e.event_type in _PASSED, when)
+        elif e.event_type == "usage.settled" and d.get("basis"):
+            if d.get("attribution") and rid not in attribution:
+                attribution[rid] = str(d["attribution"])
+            if rid not in used:
+                used[rid] = (who, platform, when)
+    return decided, used, attribution
+
+
+def _browser_cells(entries: list[LedgerEntry], by: str) -> dict[str, dict[str, Any]]:
+    """Browser working totals per `by` (person, project, app, cost centre or team).
+
+    A person is read from the decision's own principal, so blocked prompts count there.
+    Every other dimension is read from the `attribution` a usage record carries; a blocked
+    prompt never reaches a usage record, so it belongs to a person only, exactly as
+    refusals do for governed usage. A browser prompt names no model (only a vendor report
+    does), so the model view has no browser rows. A request with no value for the
+    dimension is left out, never put under a made-up name."""
+    if by == "model":
+        return {}
+    decided, used, attribution = _browser_requests(entries)
+
+    def key_of(rid: str, who: str) -> str | None:
+        if by == "principal":
+            return who
+        for part in attribution.get(rid, "").split(","):
+            if part.startswith(f"{by}:"):
+                return part.split(":", 1)[1]
+        return None
+
+    cells: dict[str, dict[str, Any]] = {}
+
+    def cell(key: str) -> dict[str, Any]:
+        return cells.setdefault(key, _browser_blank())
+
+    if by == "principal":
+        for who, _platform, passed, when in decided.values():
+            c = cell(who)
+            c["prompts"] += 1
+            c["allowed" if passed else "blocked"] += 1
+            _browser_touch(c, when)
+    for rid, (who, _platform, when) in used.items():
+        key = key_of(rid, who)
+        if key is None:
+            continue
+        c = cell(key)
+        c["submitted"] += 1
+        _browser_touch(c, when)
+    return cells
+
+
+def browser_usage_by_dimension(entries: list[LedgerEntry], by: str) -> list[dict[str, Any]]:
+    """Browser-extension usage grouped like the governed "Usage by..." rows: one row per
+    person, project, application, cost centre or team. Recorded counts only: there are no
+    tokens or cost for the browser. Prompt counts exist only for people, see
+    `_browser_cells`."""
+    rows = []
+    for key, c in _browser_cells(entries, by).items():
+        row = _browser_finish(c)
+        if by != "principal":
+            for k in ("prompts", "allowed", "blocked"):
+                row.pop(k)
+        rows.append({"key": key, **row})
+    return sorted(rows, key=lambda r: (-r["submitted"], r["key"]))
+
+
+def browser_usage_detail(entries: list[LedgerEntry], by: str) -> list[dict[str, Any]]:
+    """Browser usage by (person, project, app, ...) x platform.
+
+    Built from `_browser_requests`, so it agrees with every other browser view. Every
+    request lands in exactly ONE row, so the rows add up to the totals on any dimension.
+    A request with no value for `by` is kept under key None ("Not attributed"). Every
+    figure is a recorded count; a browser prompt names no model, so there are no rows
+    for the model dimension."""
+    if by == "model":
+        return []
+    decided, used, attribution = _browser_requests(entries)
+
+    def scope_of(rid: str) -> str | None:
+        for part in attribution.get(rid, "").split(","):
+            if part.startswith(f"{by}:"):
+                return part.split(":", 1)[1]
+        return None
+
+    cells: dict[tuple[str | None, str], dict[str, Any]] = {}
+    for rid in decided.keys() | used.keys():
+        who, platform = (decided.get(rid) or used[rid])[:2]
+        key = who if by == "principal" else scope_of(rid)
+        c = cells.setdefault((key, platform), _browser_blank())
+        if rid in decided:
+            _w, _p, passed, when = decided[rid]
+            c["prompts"] += 1
+            c["allowed" if passed else "blocked"] += 1
+            _browser_touch(c, when)
+        if rid in used:
+            _w, _p, when = used[rid]
+            c["submitted"] += 1
+            _browser_touch(c, when)
+    rows = [
+        {"key": key, "platform": platform, "module": "browser", **_browser_finish(c)}
+        for (key, platform), c in cells.items()
+    ]
+    return sorted(rows, key=lambda r: (-r["submitted"], r["key"] or "", r["platform"]))
+
+
+def browser_usage_total(entries: list[LedgerEntry]) -> dict[str, Any]:
+    """Everyone's browser usage added together, for the Overview."""
+    total = _browser_blank()
+    for c in _browser_cells(entries, "principal").values():
+        _browser_fold(total, c)
+    return _browser_finish(total)
+
+
+def browser_usage_from_entries(
+    entries: list[LedgerEntry],
+    names: dict[str, str] | None = None,
+    tz_offset_minutes: int = 0,
+) -> list[dict[str, Any]]:
+    """Browser-extension usage, one row per employee with a breakdown by AI platform.
+
+    A prompt is counted ONCE, by its request id, from the decision Captain made: allowed
+    (or masked) or blocked (including "needs approval", which a web page cannot wait for).
+    "Submitted" comes from the usage record the extension triggers after it releases an
+    allowed prompt, again once per request id, so it is never confused with "allowed".
+    Every figure is a count Captain recorded. There are no tokens, no model and no cost:
+    only the AI vendor's own usage report has them, so Captain does not estimate them.
+
+    Each employee also carries `daily`: one row per calendar day with activity, oldest first,
+    with the same columns and a per-platform split. A day is cut in the viewer's time zone,
+    given as minutes from UTC (IST is 330), so a working day is not split at 05:30. Every
+    record is counted on the day it was made, so the days always add up to the totals. A day
+    with no records has no row: nothing is invented for it."""
+    names = names or {}
+    offset = timedelta(minutes=tz_offset_minutes)
+
+    def day_of(when: str) -> str:
+        return (datetime.fromisoformat(when) + offset).date().isoformat()
+
+    decided, used, _attribution = _browser_requests(entries)
+
+    cells: dict[tuple[str, str, str], dict[str, Any]] = {}  # who, platform, day
+
+    def cell(who: str, platform: str, when: str) -> dict[str, Any]:
+        return cells.setdefault((who, platform, day_of(when)), _browser_blank())
+
+    for who, platform, passed, when in decided.values():
+        c = cell(who, platform, when)
+        c["prompts"] += 1
+        c["allowed" if passed else "blocked"] += 1
+        _browser_touch(c, when)
+    for who, platform, when in used.values():
+        c = cell(who, platform, when)
+        c["submitted"] += 1
+        _browser_touch(c, when)
+
+    by_platform: dict[tuple[str, str], dict[str, Any]] = {}
+    by_day: dict[tuple[str, str], dict[str, Any]] = {}
+    for (who, platform, day), c in cells.items():
+        _browser_fold(by_platform.setdefault((who, platform), _browser_blank()), c)
+        _browser_fold(by_day.setdefault((who, day), _browser_blank()), c)
+    totals: dict[str, dict[str, Any]] = {}
+    plat: dict[str, list[dict[str, Any]]] = {}
+    for (who, platform), c in by_platform.items():
+        _browser_fold(totals.setdefault(who, _browser_blank()), c)
+        plat.setdefault(who, []).append({"platform": platform, **_browser_finish(c)})
+    daily: dict[str, list[dict[str, Any]]] = {}
+    for (who, day), c in sorted(by_day.items(), key=lambda kv: kv[0][1]):
+        split = sorted(
+            ((p, cc) for (w, p, d), cc in cells.items() if w == who and d == day),
+            key=lambda x: (-x[1]["prompts"], x[0]),
+        )
+        daily.setdefault(who, []).append(
+            {
+                "date": day,
+                **_browser_finish(c),
+                "platforms": [{"platform": p, **_browser_finish(cc)} for p, cc in split],
+            }
+        )
+    people: list[dict[str, Any]] = []
+    for who, t in totals.items():
+        rows = sorted(plat[who], key=lambda x: (-x["prompts"], x["platform"]))
+        people.append(
+            {
+                "principal_id": who,
+                "display_name": names.get(who, who),
+                "module": "browser",
+                **_browser_finish(t),
+                "platforms": rows,
+                "daily": daily[who],
+            }
+        )
+    return sorted(people, key=lambda p: (-p["prompts"], p["principal_id"]))
+
+
+def _keys_of(b: dict[str, Any], by: str) -> list[str]:
+    scopes = str((b.get("details") or {}).get("scopes") or "")
+    keys = [x.split(":", 1)[1] for x in scopes.split(",") if x.startswith(f"{by}:")]
+    if by == "model" and not keys and b.get("model"):
+        keys = [str(b["model"])]
+    if by == "provider":  # not a budget scope: it is recorded on the usage record itself
+        provider = (b.get("usage") or {}).get("provider")
+        keys = [str(provider)] if provider else []
+    return keys
+
+
+def estimated_tokens_from_entries(entries: list[LedgerEntry], by: str) -> dict[str, int]:
+    """Input plus output tokens per key that Captain estimated instead of the provider
+    reporting them (the in-memory twin of AdminQueries.estimated_tokens_by)."""
+    out: dict[str, int] = {}
+    for e in entries:
+        if e.event_type != "usage.settled":
+            continue
+        keys = _keys_of(e.body, by)
+        if not keys:
+            continue
+        est_in, est_out = tokens_estimated(e.body.get("usage"))
+        if est_in + est_out:
+            out[keys[0]] = out.get(keys[0], 0) + est_in + est_out
+    return out
 
 
 class AdminQueries(Protocol):
@@ -319,6 +682,9 @@ class AdminQueries(Protocol):
     def usage_by(
         self, by: str, since: datetime | None, until: datetime | None
     ) -> list[UsageRow]: ...
+    def estimated_tokens_by(
+        self, by: str, since: datetime | None, until: datetime | None
+    ) -> dict[str, int]: ...
 
 
 def team_names(queries: AdminQueries) -> list[str]:
@@ -564,6 +930,7 @@ class PgAdminQueries:
             select(cov, chan, who, func.count())
             .where(*self._time_conds(since, until), L.c.event_type.in_(sorted(types)))
             .where(L.c.partition.notin_(sorted(exclude)))
+            .where(L.c.body["details"][LOGICAL_KEY].astext.is_(None))  # not a vendor daily total
             .group_by(cov, chan, who)
         )
         with self._e.connect() as c:
@@ -582,7 +949,7 @@ class PgAdminQueries:
             return [(str(p), str(t), int(n), last) for p, t, n, last in c.execute(q)]
 
     def overview_rows(self, since: datetime | None, until: datetime | None) -> list[OverviewRow]:
-        from sqlalchemy import BigInteger, Date, cast, literal_column
+        from sqlalchemy import BigInteger, Date, case, cast, literal_column
 
         from captain.db import schema as s
 
@@ -599,9 +966,18 @@ class PgAdminQueries:
             b["decision"].astext,
             b["reason_code"].astext,
             b["coverage"].astext,
-            b["details"]["risk_level"].astext,
+            func.coalesce(
+                b["details"]["risk_level"].astext,
+                case((b["details"]["content_inspection"].astext == "skipped", NOT_INSPECTED)),
+            ),
             b["model"].astext,
-            b["usage"]["source"].astext,
+            func.coalesce(
+                b["usage"]["cost_basis"].astext,
+                case(
+                    (b["usage"]["source"].astext == "PROVIDER_REPORTED", "CALCULATED"),
+                    (b["usage"]["source"].astext.is_not(None), "ESTIMATED"),
+                ),
+            ),
         ]
         q = (
             select(
@@ -650,26 +1026,29 @@ class PgAdminQueries:
         from captain.db import schema as s
 
         L = s.evidence_ledger  # noqa: N806
-        if by not in {"principal", "project", "app", "cost_centre", "team", "model"}:
+        if by not in {"principal", "project", "app", "cost_centre", "team", "model", "provider"}:
             raise ValueError(f"unknown dimension: {by}")
         prefix = f"{by}:"
         sql = text(
             """
             select k, count(*), sum(tin), sum(tout), sum(cost),
-                   sum(case when src is distinct from 'PROVIDER_REPORTED' then cost else 0 end), 0
+                   sum(case when basis is distinct from 'CALCULATED' then cost else 0 end), 0
             from (
               select coalesce(
                        (select substr(x, :n)
                           from unnest(string_to_array(body->'details'->>'scopes', ','))
                                with ordinality t(x, o)
                          where x like :pat order by o limit 1),
-                       case when :by = 'model' then body->>'model' end) as k,
+                       case when :by = 'model' then body->>'model'
+                            when :by = 'provider' then body->'usage'->>'provider' end) as k,
                      coalesce(nullif(body->'usage'->>'cost',''),'0')::bigint as cost,
                      coalesce(nullif(body->'usage'->'usage'->>'input_tokens',''),'0')::bigint
                        as tin,
                      coalesce(nullif(body->'usage'->'usage'->>'output_tokens',''),'0')::bigint
                        as tout,
-                     body->'usage'->>'source' as src
+                     coalesce(body->'usage'->>'cost_basis',
+                       case when body->'usage'->>'source' = 'PROVIDER_REPORTED'
+                            then 'CALCULATED' else 'ESTIMATED' end) as basis
               from evidence_ledger
               where event_type = 'usage.settled'
                 and (cast(:since as timestamptz) is null or recorded_at >= :since)
@@ -702,6 +1081,51 @@ class PgAdminQueries:
                 for name, n in c.execute(q):
                     out.setdefault(str(name), [0, 0, 0, 0, 0, 0])[5] += int(n)
         return [(k, *v) for k, v in out.items()]  # type: ignore[misc]
+
+    def estimated_tokens_by(
+        self, by: str, since: datetime | None, until: datetime | None
+    ) -> dict[str, int]:
+        from sqlalchemy import text
+
+        if by not in {"principal", "project", "app", "cost_centre", "team", "model", "provider"}:
+            raise ValueError(f"unknown dimension: {by}")
+        prefix = f"{by}:"
+        # A count is estimated when its own provenance says so; a record written before
+        # provenance existed counts only if its record-level source is ESTIMATED.
+        sql = text(
+            """
+            select k, sum(case when ib = 'ESTIMATED' or (ib is null and src = 'ESTIMATED')
+                               then tin else 0 end)
+                    + sum(case when ob = 'ESTIMATED' or (ob is null and src = 'ESTIMATED')
+                               then tout else 0 end)
+            from (
+              select coalesce(
+                       (select substr(x, :n)
+                          from unnest(string_to_array(body->'details'->>'scopes', ','))
+                               with ordinality t(x, o)
+                         where x like :pat order by o limit 1),
+                       case when :by = 'model' then body->>'model'
+                            when :by = 'provider' then body->'usage'->>'provider' end) as k,
+                     coalesce(nullif(body->'usage'->'usage'->>'input_tokens',''),'0')::bigint
+                       as tin,
+                     coalesce(nullif(body->'usage'->'usage'->>'output_tokens',''),'0')::bigint
+                       as tout,
+                     body->'usage'->>'source' as src,
+                     body->'usage'->'usage'->'basis'->>'input_tokens' as ib,
+                     body->'usage'->'usage'->'basis'->>'output_tokens' as ob
+              from evidence_ledger
+              where event_type = 'usage.settled'
+                and (cast(:since as timestamptz) is null or recorded_at >= :since)
+                and (cast(:until as timestamptz) is null or recorded_at < :until)
+            ) s where k is not null group by k
+            """
+        )
+        with self._e.connect() as c:
+            rows = c.execute(
+                sql, {"n": len(prefix) + 1, "pat": prefix + "%", "by": by,
+                      "since": since, "until": until},
+            )  # fmt: skip
+            return {str(r[0]): int(r[1] or 0) for r in rows if int(r[1] or 0)}
 
 
 class InMemoryAdminQueries:
@@ -804,6 +1228,11 @@ class InMemoryAdminQueries:
     def usage_by(self, by: str, since: datetime | None, until: datetime | None) -> list[UsageRow]:
         return usage_from_entries(self.events(since, until), by)
 
+    def estimated_tokens_by(
+        self, by: str, since: datetime | None, until: datetime | None
+    ) -> dict[str, int]:
+        return estimated_tokens_from_entries(self.events(since, until), by)
+
 
 class ResolvingQueries:
     """Erasure (ADR-005): the ledger holds pseudonyms for people. Every dashboard read goes
@@ -861,3 +1290,15 @@ class ResolvingQueries:
             for i, v in enumerate(nums):
                 acc[i] += v
         return [(k, *v) for k, v in merged.items()]  # type: ignore[misc]
+
+    def estimated_tokens_by(
+        self, by: str, since: datetime | None, until: datetime | None
+    ) -> dict[str, int]:
+        rows = self.raw.estimated_tokens_by(by, since, until)
+        if by != "principal":
+            return rows
+        merged: dict[str, int] = {}
+        for key, n in rows.items():
+            name = str(self._pz.display(key))
+            merged[name] = merged.get(name, 0) + n
+        return merged

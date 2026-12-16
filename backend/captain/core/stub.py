@@ -196,7 +196,7 @@ class InMemoryCore:
     def settle(self, reservation: Reservation, actual: ActualUsage) -> Settlement:
         return self._finish(reservation, actual.cost)
 
-    def release(self, reservation: Reservation) -> Settlement:
+    def release(self, reservation: Reservation, reason: str | None = None) -> Settlement:
         return self._finish(reservation, 0)
 
     def request_approval(self, request: GovernanceRequest, decision: Decision) -> ApprovalTicket:

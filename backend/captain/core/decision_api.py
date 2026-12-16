@@ -26,6 +26,7 @@ from captain.core.models import (
     ActiveStop,
     ActualUsage,
     ApprovalTicket,
+    Channel,
     ContextHints,
     CostEstimate,
     Credential,
@@ -94,7 +95,7 @@ class CoreDecisionAPI(Protocol):
     # Budget and Rate Limits
     def reserve(self, decision: Decision, estimate: CostEstimate) -> Reservation: ...
     def settle(self, reservation: Reservation, actual: ActualUsage) -> Settlement: ...
-    def release(self, reservation: Reservation) -> Settlement: ...
+    def release(self, reservation: Reservation, reason: str | None = None) -> Settlement: ...
 
     # Approval Engine
     def request_approval(
@@ -164,6 +165,7 @@ class GatewayCoreAPI(CoreDecisionAPI, Protocol):
         raw_usage: dict[str, object] | None,
         fallback_input_chars: int,
         fallback_output_chars: int,
+        output_expected: bool = True,
     ) -> PricedUsage: ...
     def estimate_media_cost(
         self, decision: Decision, kind: str, units: int, input_chars: int
@@ -178,6 +180,13 @@ class GatewayCoreAPI(CoreDecisionAPI, Protocol):
     ) -> PricedUsage: ...
     def output_guard(self, decision: Decision) -> OutputGuard: ...
     def usage(self, ctx: ResolvedContext) -> list[ScopeUsage]: ...
+    def record_browser_submission(
+        self,
+        ctx: ResolvedContext,
+        request_id: UUID,
+        channel: Channel,
+        platform: str,
+    ) -> LedgerReceipt: ...
     def stops(self, ctx: ResolvedContext) -> list[ActiveStop]: ...
     def evaluate(self, decision: Decision, messages: list[dict[str, Any]], answer: str) -> None: ...
     def withhold_unsupported(

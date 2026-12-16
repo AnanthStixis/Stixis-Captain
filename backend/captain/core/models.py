@@ -15,10 +15,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 from captain.core.attributes import RESERVED_SYSTEM_KEYS, clean_attributes
 
@@ -117,10 +117,43 @@ class Environment(StrEnum):
 
 
 class UsageSource(StrEnum):
-    PROVIDER_REPORTED = "PROVIDER_REPORTED"
-    ESTIMATED = "ESTIMATED"
+    """Record-level origin of the token counts. Field-level detail is in TokenUsage.basis."""
+
+    PROVIDER_REPORTED = "PROVIDER_REPORTED"  # input and output both came from the provider
+    PARTIAL = "PARTIAL"  # some counts reported by the provider, the rest estimated by Captain
+    ESTIMATED = "ESTIMATED"  # nothing usable reported; Captain counted
     OBSERVED = "OBSERVED"  # imported from vendor telemetry
     UNAVAILABLE = "UNAVAILABLE"
+
+
+class UsageOutcome(StrEnum):
+    """`ActualUsage.error_code` for a call that consumed tokens but did not complete normally.
+    A guardrail stop uses ReasonCode.OUTPUT_BLOCKED; a call that never reached the provider
+    is released, not settled."""
+
+    CLIENT_DISCONNECTED = "CLIENT_DISCONNECTED"
+    PROVIDER_STREAM_ERROR = "PROVIDER_STREAM_ERROR"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+
+
+class TokenBasis(StrEnum):
+    """Where one token count came from. A count with no entry in TokenUsage.basis is from a
+    record written before field-level provenance existed (its record-level source applies)."""
+
+    REPORTED = "REPORTED"  # the provider reported exactly this value
+    DERIVED = "DERIVED"  # Captain summed or adjusted provider-reported values per the contract
+    ESTIMATED = "ESTIMATED"  # Captain counted from text length; not a provider figure
+    UNAVAILABLE = "UNAVAILABLE"  # not reported and not estimated; the stored 0 is NOT a zero
+    NOT_APPLICABLE = "NOT_APPLICABLE"  # the concept does not exist (an embedding has no output)
+
+
+class CostBasis(StrEnum):
+    """How trustworthy the cost is. Cost is always Captain's calculation from the price table
+    (never a provider invoice), so exact token counts do not by themselves make it exact."""
+
+    CALCULATED = "CALCULATED"  # every priced bucket was reported and has an applicable price
+    ESTIMATED = "ESTIMATED"  # tokens estimated, or cache counts/prices missing; see caveats
+    UNAVAILABLE = "UNAVAILABLE"  # no cost could be calculated; the stored 0 is NOT a zero
 
 
 class ApprovalState(StrEnum):
@@ -148,6 +181,7 @@ class ReasonCode(StrEnum):
     BUDGET_NOT_CONFIGURED = "BUDGET_NOT_CONFIGURED"
     RATE_LIMITED = "RATE_LIMITED"
     PII_REDACTED = "PII_REDACTED"
+    SECRET_REDACTED = "SECRET_REDACTED"  # noqa: S105 — a reason code, not a secret
     INJECTION_DETECTED = "INJECTION_DETECTED"
     TOOL_NOT_REGISTERED = "TOOL_NOT_REGISTERED"
     MODEL_NOT_REGISTERED = "MODEL_NOT_REGISTERED"
@@ -164,6 +198,9 @@ class ReasonCode(StrEnum):
     CONTROL_UNAVAILABLE = "CONTROL_UNAVAILABLE"  # fail-closed path
     CONTROL_UNAVAILABLE_FAIL_OPEN = "CONTROL_UNAVAILABLE_FAIL_OPEN"
     OBSERVED_ONLY = "OBSERVED_ONLY"
+    # Purpose governance (company AI access is for work): see captain.core.purpose
+    PURPOSE_PERSONAL_USE = "PURPOSE_PERSONAL_USE"  # clearly personal: blocked
+    PURPOSE_UNCLEAR = "PURPOSE_UNCLEAR"  # not clearly work, and this tier does not let it pass
 
 
 # Blocks by a guardrail. The person is told only that company policy stopped the request;
@@ -288,6 +325,8 @@ class ResolvedContext(_Frozen):
     application_id: str
     environment: Environment
     key_id: str | None = None
+    # What the key was registered for (API or SDK), or None. Never taken from a request.
+    key_channel: Channel | None = None
 
 
 # --------------------------------------------------------------------------- decide
@@ -300,10 +339,14 @@ class ContentRef(_Frozen):
     text: str | None = Field(default=None, repr=False)
     content_hmac: str | None = None
     trusted: bool = True  # False for retrieved docs, tool results, web pages
+    trusted: bool = True  # False for retrieved docs, tool results, web pages
     # Who wrote it, when the channel knows: the personal-use check reads only the person's
     # latest message (role "user"), never system prompts, replies or tool results.
     role: str | None = Field(default=None, pattern="^(system|user|assistant|tool)$")
-
+    # The person's own prompt (not a system prompt, tool argument or retrieved text). The
+    # purpose check classifies only content an adapter marks this way, on any channel.
+    is_prompt: bool = False
+    
     @model_validator(mode="after")
     def _one_of(self) -> ContentRef:
         if self.text is None and self.content_hmac is None:
@@ -321,6 +364,9 @@ class GovernanceRequest(_Frozen):
     coverage: CoverageClass = CoverageClass.GOVERNED
     model: str | None = None
     tool: str | None = None
+    # The AI product behind a channel that has no model of its own (web chat): "chatgpt",
+    # "claude", "gemini". Recorded on the decision event so reports can group by it.
+    platform: str | None = Field(default=None, max_length=64)
     tool_arguments: dict[str, object] | None = None
     contents: tuple[ContentRef, ...] = ()
     max_output_tokens: int | None = Field(default=None, gt=0)
@@ -358,6 +404,33 @@ class GuardrailFinding(_Frozen):
     score: float = Field(ge=0.0, le=1.0, default=1.0)
 
 
+class PurposeLabel(StrEnum):
+    WORK = "WORK"
+    PERSONAL = "PERSONAL"
+    UNCLEAR = "UNCLEAR"
+
+
+class PurposeAssessment(_Frozen):
+    """One classifier's view of one text. `signals` are reason codes (categories such as
+    PERSONAL:TRAVEL_LEISURE or PURPOSE_TERM_MATCH), never the matched words. Policy and
+    clients read only this shape."""
+
+    label: PurposeLabel
+    confidence: float = Field(ge=0.0, le=1.0)
+    signals: tuple[str, ...] = ()
+    classifier: str  # e.g. rules
+    version: str  # e.g. rules-1
+
+
+class PurposeEvidence(_Frozen):
+    """What the purpose check saw for one decision: the person's prompt, judged on its own."""
+
+    prompt: PurposeAssessment
+    # Set by the engine from the policy result: the mode in force and what enforcement would do.
+    mode: str = ""
+    would_decide: str = ""
+
+
 class Limits(_Frozen):
     max_output_tokens: int | None = None
     streaming_mode: str | None = None  # buffer | chunk | passthrough_async_check | passthrough
@@ -388,7 +461,11 @@ class Decision(_Frozen):
     risk_score: int | None = Field(default=None, ge=0, le=100)
     risk_factors: tuple[str, ...] = ()
     budget_scopes: tuple[str, ...] = ()  # e.g. ("org:o1", "team:t1", "key:k1"); set by Core
+    purpose: PurposeEvidence | None = None  # set only when the purpose check ran
     decided_at: datetime = Field(default_factory=_now)
+    # False when Core did not inspect the content (an approved API/SDK-bound key). Then there
+    # is no risk assessment either: risk_level and risk_score stay None.
+    content_inspected: bool = True
 
     @property
     def permits_execution(self) -> bool:
@@ -427,14 +504,46 @@ class Reservation(_Frozen):
 
 
 class TokenUsage(_Frozen):
+    """Token counts for one call.
+
+    `input_tokens` is ALL prompt tokens: normal input plus cache reads plus cache writes.
+    `cached_input_tokens` and `cache_write_tokens` are subsets of it, and `reasoning_tokens`
+    is a subset of `output_tokens`, so no token is ever counted twice in totals or pricing.
+    `basis` records, per field, whether a value was reported, derived, estimated, unavailable
+    or not applicable; an unavailable field holds 0 only as a placeholder.
+    """
+
     input_tokens: int = Field(ge=0, default=0)
     output_tokens: int = Field(ge=0, default=0)
     cached_input_tokens: int = Field(ge=0, default=0)
     reasoning_tokens: int = Field(ge=0, default=0)
+    cache_write_tokens: int = Field(ge=0, default=0)
+    provider_total_tokens: int | None = Field(ge=0, default=None)  # as the provider stated it
+    basis: dict[str, TokenBasis] = Field(default_factory=dict)
 
     @property
     def total_tokens(self) -> int:
         return self.input_tokens + self.output_tokens
+
+    def basis_of(self, field: str) -> TokenBasis | None:
+        """None for a record written before field-level provenance existed."""
+        return self.basis.get(field)
+
+    def is_unavailable(self, field: str) -> bool:
+        return self.basis.get(field) is TokenBasis.UNAVAILABLE
+
+    @model_serializer(mode="wrap")
+    def _omit_new_defaults(self, handler: Any) -> dict[str, Any]:
+        """Records that carry nothing new serialise exactly as they did before provenance
+        existed, so telemetry and externally settled usage keep their ledger bytes."""
+        d: dict[str, Any] = handler(self)
+        if not d.get("cache_write_tokens"):
+            d.pop("cache_write_tokens", None)
+        if d.get("provider_total_tokens") is None:
+            d.pop("provider_total_tokens", None)
+        if not d.get("basis"):
+            d.pop("basis", None)
+        return d
 
 
 class ActualUsage(_Frozen):
@@ -447,6 +556,19 @@ class ActualUsage(_Frozen):
     provider: str | None = None
     succeeded: bool = True
     error_code: str | None = None
+    # How reliable `cost` is, separately from how reliable the token counts are. None means a
+    # record written before this existed: consumers fall back to `source`.
+    cost_basis: CostBasis | None = None
+    cost_caveats: tuple[str, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def _omit_new_defaults(self, handler: Any) -> dict[str, Any]:
+        d: dict[str, Any] = handler(self)
+        if d.get("cost_basis") is None:
+            d.pop("cost_basis", None)
+        if not d.get("cost_caveats"):
+            d.pop("cost_caveats", None)
+        return d
 
 
 class Settlement(_Frozen):
@@ -587,3 +709,5 @@ class PricedUsage(_Frozen):
     cost: MicroUnits
     price_version: str
     source: UsageSource
+    cost_basis: CostBasis = CostBasis.CALCULATED
+    cost_caveats: tuple[str, ...] = ()

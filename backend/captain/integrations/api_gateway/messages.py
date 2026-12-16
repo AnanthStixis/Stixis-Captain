@@ -20,6 +20,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from captain.core.models import TokenBasis, TokenUsage
+
 
 class MessagesError(Exception):
     def __init__(self, message: str, etype: str = "invalid_request_error", status: int = 400):
@@ -184,8 +186,29 @@ def usage_of(raw: dict[str, Any] | None, in_chars: int, out_chars: int) -> dict[
     return {"input_tokens": in_chars // 4, "output_tokens": max(out_chars // 4, 1)}
 
 
+def wire_usage(tokens: TokenUsage) -> dict[str, int]:
+    """The counts a wire format shows its client, taken from the very TokenUsage the ledger
+    records for the call, so client and ledger agree. Detail counts appear only when the
+    provider reported them; a format whose contract requires a detail field shows 0 there
+    for an unavailable one (the ledger still marks it unavailable)."""
+    d = {"input_tokens": tokens.input_tokens, "output_tokens": tokens.output_tokens}
+    for key, attr in (
+        ("cached_tokens", "cached_input_tokens"),
+        ("reasoning_tokens", "reasoning_tokens"),
+        ("cache_write_tokens", "cache_write_tokens"),
+    ):
+        if tokens.basis_of(attr) is TokenBasis.REPORTED:
+            d[key] = getattr(tokens, attr)
+    return d
+
+
 def to_message(
-    data: dict[str, Any], alias: str, msg_id: str, text: str, in_chars: int
+    data: dict[str, Any],
+    alias: str,
+    msg_id: str,
+    text: str,
+    in_chars: int,
+    usage: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     choice = (data.get("choices") or [{}])[0]
     content: list[dict[str, Any]] = []
@@ -220,7 +243,11 @@ def to_message(
         "content": content,
         "stop_reason": stop_reason(choice.get("finish_reason")),
         "stop_sequence": None,
-        "usage": usage_of(data.get("usage"), in_chars, out_chars),
+        "usage": (
+            {k: usage[k] for k in ("input_tokens", "output_tokens")}
+            if usage is not None
+            else usage_of(data.get("usage"), in_chars, out_chars)
+        ),
     }
 
 

@@ -19,15 +19,18 @@ them first), so they cannot become a silent bypass.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import json
 import logging
+import secrets
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, TypeVar, cast
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import FastAPI, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -59,11 +62,14 @@ from captain.core.models import (
     DecisionType,
     EventType,
     GovernanceRequest,
+    PricedUsage,
     ProviderTarget,
     ReasonCode,
     Reservation,
     ResolvedContext,
+    TokenUsage,
     UsageEvent,
+    UsageOutcome,
 )
 from captain.integrations.api_gateway.output_schema import matches, output_schema
 from captain.integrations.api_gateway.provider import ProviderClient, ProviderError
@@ -89,6 +95,12 @@ PASSTHROUGH = {
 DEFAULT_MAX_OUTPUT = 1024
 SCHEMA_MESSAGE = "The model response did not match the requested JSON schema."
 log = logging.getLogger("captain.gateway")
+if not logging.getLogger().handlers:  # under uvicorn nothing shows our lines, so add a console handler
+    _h = logging.StreamHandler()
+    _h.setFormatter(logging.Formatter("%(levelname)s:     %(message)s"))
+    log.addHandler(_h)
+    log.setLevel(logging.INFO)
+    log.propagate = False
 
 
 class GatewayError(Exception):
@@ -132,6 +144,16 @@ MAX_EMBEDDING_INPUTS = 256
 MAX_EMBEDDING_CHARS = 400_000
 
 
+BROWSER_HISTORY_CHARS = 2000  # how much of an earlier prompt is kept as context
+
+
+class BrowserHistoryItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    receipt: str = Field(min_length=20, max_length=800)
+    text: str = Field(min_length=1, max_length=BROWSER_HISTORY_CHARS)
+
+
 class BrowserCheckBody(BaseModel):
     """What the browser extension asks before a prompt is submitted to an AI website."""
 
@@ -140,6 +162,102 @@ class BrowserCheckBody(BaseModel):
     site: str = Field(min_length=1, max_length=253, pattern=r"^[A-Za-z0-9.-]+$")  # host only
     text: str = Field(min_length=1, max_length=100_000)
     session_id: str | None = Field(default=None, max_length=100)
+    # Earlier prompts of THIS conversation that the extension released, so a short follow-up
+    # ("make it shorter") can be read in context. Each one carries the receipt Captain gave
+    # when it allowed it; an entry that does not match its receipt is ignored.
+    history: list[BrowserHistoryItem] = Field(default_factory=list, max_length=3)
+
+
+class BrowserUsageBody(BaseModel):
+    """The extension tells Captain that an allowed prompt was released to the AI website.
+    Only the receipt from the check answer is sent: who, which request, which site and how
+    long the text was are all inside it and cannot be changed by the browser."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    receipt: str = Field(min_length=20, max_length=800)
+
+
+# AI websites the extension watches, mapped to the platform name used in reports.
+_PLATFORMS = {
+    "chatgpt.com": "chatgpt",
+    "chat.openai.com": "chatgpt",
+    "claude.ai": "claude",
+    "gemini.google.com": "gemini",
+    # Microsoft Copilot for work (Entra account; chat lives under /chat of the Microsoft 365
+    # app host, which the extension scopes) and the consumer Copilot site. The site decides
+    # the name, not the account that is signed in: Captain does not see that.
+    "m365.cloud.microsoft": "m365-copilot",
+    "copilot.microsoft.com": "copilot",
+}
+_EARLIER_REPLY = "(reply not captured by the browser extension)"
+RECEIPT_TTL_S = 1800  # a usage report must follow its check within 30 minutes
+
+
+def _platform_of(site: str) -> str:
+    host = site.lower()
+    for known, name in _PLATFORMS.items():
+        if host == known or host.endswith("." + known):
+            return name
+    return "other"
+
+
+def _head_hash(text: str) -> str:
+    """Fingerprint of the text that was released (first BROWSER_HISTORY_CHARS characters)."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
+def _receipt_issue(
+    key: bytes, request_id: str, principal_id: str, platform: str, chars: int, head: str = ""
+) -> str:
+    """A signed, expiring proof that THIS person's check of THIS request was allowed.
+    `head` is the released text's start; only its fingerprint goes into the receipt, so the
+    receipt can later vouch that an earlier prompt really was allowed, without carrying it."""
+    payload = {"r": request_id, "p": principal_id, "s": platform, "c": chars,
+               "e": int(time.time()) + RECEIPT_TTL_S}  # fmt: skip
+    if head:
+        payload["h"] = _head_hash(head)
+    body = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode())
+    sig = hmac.new(key, body, hashlib.sha256).hexdigest()
+    return f"{body.decode().rstrip('=')}.{sig}"
+
+
+def _receipt_open(key: bytes, receipt: str, principal_id: str) -> dict[str, Any] | None:
+    """The receipt's contents, or None if it is forged, expired or someone else's."""
+    try:
+        body, sig = receipt.rsplit(".", 1)
+        padded = body + "=" * (-len(body) % 4)
+        good = hmac.new(key, padded.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, good):
+            return None
+        data = json.loads(base64.urlsafe_b64decode(padded))
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("p") != principal_id:
+        return None
+    if int(data.get("e", 0)) < time.time():
+        return None
+    return data
+
+
+def _verified_history(
+    key: bytes, items: list[BrowserHistoryItem], principal_id: str, platform: str
+) -> list[str]:
+    """The earlier prompts whose receipt really vouches for them: signed by Captain, issued
+    to THIS person, for THIS platform, not expired, and for exactly this text. Anything else
+    is ignored (never trusted, never an error), so invented or borrowed history cannot make a
+    prompt look like part of a work conversation. Each earlier request counts once."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for it in items:
+        r = _receipt_open(key, it.receipt, principal_id)
+        if r is None or r.get("s") != platform or r.get("h") != _head_hash(it.text):
+            continue
+        if str(r.get("r")) in seen:
+            continue
+        seen.add(str(r.get("r")))
+        out.append(it.text)
+    return out
 
 
 IDE_REPORTS_PER_DAY = 20  # per person: an editor sends one a day, another after a change
@@ -287,12 +405,16 @@ def create_gateway_app(
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
     captain_hosts: tuple[str, ...] = (),
     desktop_actors: Mapping[str, str] | None = None,
+    receipt_key: bytes | None = None,
     mcp_url: str | None = None,
 ) -> FastAPI:
     """`state` holds idempotency markers (content-free); use PgStateStore with several
-    gateway replicas. `mcp_url` is where this install serves agent tools (MCP); the
-    editor extension uses it to set up a folder's tool server."""
+    gateway replicas. `receipt_key` signs browser usage receipts; replicas must share it
+    (without one, a random per-process key is used, which is only right for one process).
+    `mcp_url` is where this install serves agent tools (MCP); the editor extension uses it
+    to set up a folder's tool server."""
     idem = state or InMemoryStateStore(ttl_s=24 * 3600)
+    rkey = receipt_key or secrets.token_bytes(32)
     app = FastAPI(title="Captain API Gateway", version="1", docs_url=None, redoc_url=None)
     app.add_middleware(BodyLimitMiddleware, max_bytes=max_body_bytes)
 
@@ -328,6 +450,7 @@ def create_gateway_app(
         claim idempotency, decide, mask, bound output, reserve budget, route. `estimate`
         replaces the token estimate for calls priced another way (images, speech)."""
         spots = _texts(messages)
+        last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
         req = GovernanceRequest(
             trace_id=f"gw-{uuid4().hex[:12]}",
             context=ctx,
@@ -341,6 +464,7 @@ def create_gateway_app(
                     trusted=tr and not documents,
                     # Text being indexed is not a request someone typed (personal use).
                     role="system" if documents else _ROLES.get(str(messages[i].get("role"))),
+                    is_prompt=(i == last_user),
                 )
                 for i, _, t, tr in spots
             ),
@@ -559,10 +683,13 @@ def create_gateway_app(
             )
             return _with_headers(StreamingResponse(gen, media_type="text/event-stream"), pr.d)
         try:
-            data, text = _complete_data(
+            data, text, tokens = _complete_data(
                 core, provider, pr.d, pr.res, pr.targets, pr.payload, pr.in_chars, t0
             )
-            msg = M.to_message(data, tr.model, "msg_" + pr.d.request_id.hex[:24], text, pr.in_chars)
+            msg = M.to_message(
+                data, tr.model, "msg_" + pr.d.request_id.hex[:24], text, pr.in_chars,
+                usage=M.wire_usage(tokens),
+            )  # fmt: skip
         except GatewayError as e:
             return anthropic_error(e.status, e.message, pr.d)
         except M.MessagesError as e:
@@ -631,6 +758,7 @@ def create_gateway_app(
         raw: Any, authorization: str | None, x_api_key: str | None, ip: str | None
     ) -> JSONResponse | StreamingResponse:
         from captain.integrations.api_gateway import responses as RS
+        from captain.integrations.api_gateway.messages import wire_usage
 
         t0 = time.monotonic()
         try:
@@ -671,12 +799,15 @@ def create_gateway_app(
             )
             return _with_headers(StreamingResponse(gen, media_type="text/event-stream"), pr.d)
         try:
-            data, text = _complete_data(
+            data, text, tokens = _complete_data(
                 core, provider, pr.d, pr.res, pr.targets, pr.payload, pr.in_chars, t0
             )
         except GatewayError as e:
             return responses_error(e.status, e.message, e.code, pr.d)
-        out = RS.to_response(data, tr.model, rid, text, pr.in_chars, echo_tools, echo_choice)
+        out = RS.to_response(
+            data, tr.model, rid, text, pr.in_chars, echo_tools, echo_choice,
+            usage=wire_usage(tokens),
+        )  # fmt: skip
         return _with_headers(JSONResponse(out), pr.d)
 
     @app.post("/v1/chat/completions", response_model=None)
@@ -793,10 +924,13 @@ def create_gateway_app(
                 if e.retryable:
                     continue
                 break
-            _settle(core, pr.res, target, data.get("usage"), pr.in_chars, 0, t0)
+            _settle(  # an embedding has input tokens only; none are invented for output
+                core, provider, pr.res, target, data.get("usage"), pr.in_chars, 0, t0,
+                output_expected=False,
+            )  # fmt: skip
             data["model"] = model
             return data, pr.d
-        core.release(pr.res)
+        core.release(pr.res, ReasonCode.PROVIDER_ERROR.value)
         raise GatewayError(
             502,
             ReasonCode.PROVIDER_ERROR.value,
@@ -1006,6 +1140,7 @@ def create_gateway_app(
         raw: Any, model_action: str, alt: str | None, authorization: str | None, ip: str | None
     ) -> JSONResponse | StreamingResponse:
         from captain.integrations.api_gateway import gemini as G
+        from captain.integrations.api_gateway.messages import wire_usage
 
         t0 = time.monotonic()
         model, _, action = model_action.rpartition(":")
@@ -1063,10 +1198,10 @@ def create_gateway_app(
             )  # fmt: skip
             return _with_headers(StreamingResponse(gen, media_type="text/event-stream"), pr.d)
         try:
-            data, text = _complete_data(
+            data, text, tokens = _complete_data(
                 core, provider, pr.d, pr.res, pr.targets, pr.payload, pr.in_chars, t0
             )
-            body = G.to_response(data, tr.model, rid, text, pr.in_chars)
+            body = G.to_response(data, tr.model, rid, text, pr.in_chars, usage=wire_usage(tokens))
         except GatewayError as e:
             return gemini_error(e.status, e.message, pr.d)
         except G.GeminiError as e:
@@ -1087,21 +1222,63 @@ def create_gateway_app(
         Honest limit: this governs what the extension submits through it. It cannot see
         another browser, another profile, a direct API call or a desktop app."""
         ctx = caller(authorization, (x_forwarded_for or "").split(",")[0].strip() or None)
+        platform = _platform_of(body.site)
+        earlier = _verified_history(rkey, body.history, ctx.principal.id, platform)
+        if len(earlier) < len(body.history):
+            log.warning(
+                "browser check: ignored %d history entries that did not match their receipt "
+                "principal=%s", len(body.history) - len(earlier), ctx.principal.id,
+            )
+        # Earlier prompts go in as earlier user messages, each followed by a stand-in reply:
+        # the extension cannot see replies, and Core reads consecutive user messages as ONE
+        # message, so the stand-in keeps the earlier prompts apart from the latest one. Only the
+        # latest is marked as the person's prompt: it alone is classified and always inspected.
+        contents: list[ContentRef] = []
+        for t in earlier:
+            contents.append(ContentRef(text=t, trusted=True, role="user"))
+            contents.append(ContentRef(text=_EARLIER_REPLY, trusted=True, role="assistant"))
+        contents.append(ContentRef(text=body.text, trusted=True, role="user", is_prompt=True))
         req = GovernanceRequest(
             trace_id=f"br-{uuid4().hex[:12]}",
             context=ctx,
             channel=Channel.BROWSER,
             action=ActionType.WEB_SUBMIT,
-            contents=(ContentRef(text=body.text, trusted=True, role="user"),),
+            platform=platform,
+            contents=tuple(contents),
         )
         d = core.decide(req)
+        pur = d.purpose
+        log.info(
+            "browser check: site=%s decision=%s reason=%s purpose=%s confidence=%s mode=%s chars=%d principal=%s request=%s",
+            body.site,
+            d.decision.value,
+            d.reason_code.value,
+            pur.prompt.label.value if pur else "not_assessed",
+            f"{pur.prompt.confidence:.2f}" if pur else "-",
+            pur.mode if pur else "-",
+            len(body.text),
+            ctx.principal.id,
+            d.request_id,
+        )
         masked: str | None = None
         if d.permits_execution and d.redacted_contents:
-            masked = d.redacted_contents[0].text
+            masked = d.redacted_contents[len(contents) - 1].text  # the latest prompt
         allowed = d.permits_execution and d.decision is not DecisionType.REQUIRE_APPROVAL
         message = BLOCKED_MESSAGE if d.reason_code in GUARDRAIL_REASONS else d.explanation
         if d.decision is DecisionType.REQUIRE_APPROVAL:
             message = "This needs human approval, which a web page cannot wait for."
+        purpose = d.purpose
+        # Proof for the usage report that follows once the extension releases the message.
+        # The length counted is the text that will actually be sent (masked text if masked).
+        released = masked or body.text
+        head = released[:BROWSER_HISTORY_CHARS]
+        receipt = (
+            _receipt_issue(
+                rkey, str(d.request_id), ctx.principal.id, platform, len(released), head
+            )
+            if allowed
+            else None
+        )
         resp = JSONResponse(
             {
                 "decision": d.decision.value if allowed else "BLOCK",
@@ -1111,9 +1288,52 @@ def create_gateway_app(
                 "masked_text": masked,
                 "site": body.site,
                 "request_id": str(d.request_id),
+                "receipt": receipt,
+                # The start of the text that will be released (masked if masked). The
+                # extension keeps it as follow-up context and sends it back with the receipt.
+                "released_head": head if allowed else None,
+                "history_used": len(earlier),
+                # Why the purpose check decided as it did: label, confidence, category codes.
+                "purpose": {
+                    "label": purpose.prompt.label.value,
+                    "confidence": purpose.prompt.confidence,
+                    "signals": list(purpose.prompt.signals),
+                    "classifier": purpose.prompt.version,
+                    # "log" = recorded only; "enforce" = binding. would_decide is what
+                    # enforcement would have done, so log mode can be measured.
+                    "mode": purpose.mode,
+                    "would_decide": purpose.would_decide,
+                }
+                if purpose
+                else None,
             }
         )
         return _with_headers(resp, d)
+
+    @app.post("/v1/browser/usage", response_model=None)
+    def browser_usage(
+        body: BrowserUsageBody,
+        authorization: Annotated[str | None, Header()] = None,
+        x_forwarded_for: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        """The extension released an allowed prompt: record that it was submitted. Only the
+        prompt is counted, with no tokens and no cost. The receipt from /v1/browser/check
+        says who sent which request to which platform, so a browser cannot report usage for
+        someone else, for a blocked or unknown request, or twice (the first report wins; a
+        repeat is acknowledged and ignored)."""
+        ctx = caller(authorization, (x_forwarded_for or "").split(",")[0].strip() or None)
+        r = _receipt_open(rkey, body.receipt, ctx.principal.id)
+        if r is None:
+            raise GatewayError(403, ReasonCode.AUTH_INVALID.value, "invalid or expired receipt")
+        request_id = str(r["r"])
+        if not idem.claim("browser_usage", request_id, ctx.principal.id, {"platform": r["s"]}):
+            return JSONResponse({"recorded": False, "duplicate": True})
+        try:
+            core.record_browser_submission(ctx, UUID(request_id), Channel.BROWSER, str(r["s"]))
+        except Exception:
+            idem.delete("browser_usage", request_id)  # let the extension retry
+            raise
+        return JSONResponse({"recorded": True, "duplicate": False})
 
     @app.post("/v1/desktop/report")
     def desktop_report(
@@ -1210,17 +1430,44 @@ def _with_headers(resp: R, d: Decision) -> R:
     return resp
 
 
-def _settle(
+def _contract(provider: Any) -> str:
+    """The response contract a provider client speaks, which picks the usage parser. It is a
+    property of the client, not of the provider's name: an Anthropic or Gemini model behind an
+    OpenAI-compatible endpoint answers in the OpenAI shape."""
+    return str(getattr(provider, "usage_contract", "openai"))
+
+
+def _reply_chars(message: dict[str, Any]) -> int:
+    """Characters the model actually produced in one reply: text plus tool-call arguments."""
+    n = len(str(message.get("content") or ""))
+    for call in message.get("tool_calls") or []:
+        n += len(str((call.get("function") or {}).get("arguments") or ""))
+    return n
+
+
+def _price(
     core: GatewayCoreAPI,
-    res: Reservation,
+    provider: Any,
     target: ProviderTarget,
     usage: dict[str, Any] | None,
     in_chars: int,
     out_chars: int,
+    output_expected: bool = True,
+) -> PricedUsage:
+    return core.price_usage(
+        target, _contract(provider), usage, in_chars, out_chars, output_expected
+    )
+
+
+def _settle_priced(
+    core: GatewayCoreAPI,
+    res: Reservation,
+    target: ProviderTarget,
+    p: PricedUsage,
     t0: float,
     ttft_ms: int | None = None,
+    error_code: str | None = None,
 ) -> None:
-    p = core.price_usage(target, "openai", usage, in_chars, out_chars)
     core.settle(
         res,
         ActualUsage(
@@ -1231,8 +1478,32 @@ def _settle(
             latency_ms=int((time.monotonic() - t0) * 1000),
             time_to_first_token_ms=ttft_ms,
             provider=target.provider_id,
+            succeeded=error_code is None,
+            error_code=error_code,
+            cost_basis=p.cost_basis,
+            cost_caveats=p.cost_caveats,
         ),
     )
+
+
+def _settle(
+    core: GatewayCoreAPI,
+    provider: Any,
+    res: Reservation,
+    target: ProviderTarget,
+    usage: dict[str, Any] | None,
+    in_chars: int,
+    out_chars: int,
+    t0: float,
+    ttft_ms: int | None = None,
+    error_code: str | None = None,
+    output_expected: bool = True,
+) -> PricedUsage:
+    """The one settlement every governed call ends in, bound or not, inspected or not:
+    price the provider's usage (estimating only what it did not report), then settle."""
+    p = _price(core, provider, target, usage, in_chars, out_chars, output_expected)
+    _settle_priced(core, res, target, p, t0, ttft_ms, error_code)
+    return p
 
 
 def _record_output_block(core: GatewayCoreAPI, d: Decision, entity: str) -> None:
@@ -1264,9 +1535,10 @@ def _complete_data(
     payload: dict[str, Any],
     in_chars: int,
     t0: float,
-) -> tuple[dict[str, Any], str]:
+) -> tuple[dict[str, Any], str, TokenUsage]:
     """Non-streaming provider call with fallbacks, output guard and settlement. Returns
-    (provider reply, guarded text). Raises GatewayError when the call is refused or fails."""
+    (provider reply, guarded text, the token usage that was settled). Raises GatewayError when
+    the call is refused or fails."""
     last: ProviderError | None = None
     for target in targets:
         try:
@@ -1287,20 +1559,22 @@ def _complete_data(
             break
         msg = (data.get("choices") or [{}])[0].get("message") or {}
         text = str(msg.get("content") or "")
+        out_chars = _reply_chars(msg)
         guard = core.output_guard(d)
         try:
             checked = "".join(guard.feed(text)) + "".join(guard.finish())
         except OutputBlockedError as e:
-            _settle(
-                core, res, target, data.get("usage"), in_chars, len(text), t0
-            )  # provider already charged
+            _settle(  # the provider already charged for the reply
+                core, provider, res, target, data.get("usage"), in_chars, out_chars, t0,
+                error_code=ReasonCode.OUTPUT_BLOCKED.value,
+            )  # fmt: skip
             _record_output_block(core, d, e.entity)
             raise GatewayError(
                 403,
                 ReasonCode.OUTPUT_BLOCKED.value,
                 "The model response was blocked by output guardrails.",
             ) from e
-        _settle(core, res, target, data.get("usage"), in_chars, len(text), t0)
+        priced = _settle(core, provider, res, target, data.get("usage"), in_chars, out_chars, t0)
         if core.withhold_unsupported(d, payload["messages"], checked):
             _record_output_block(core, d, "UNSUPPORTED_ANSWER")
             raise GatewayError(
@@ -1310,8 +1584,8 @@ def _complete_data(
                 "Please contact your administrator.",
             )
         core.evaluate(d, payload["messages"], checked)
-        return data, checked
-    core.release(res)
+        return data, checked, priced.usage
+    core.release(res, ReasonCode.PROVIDER_ERROR.value)
     raise GatewayError(
         502,
         ReasonCode.PROVIDER_ERROR.value,
@@ -1332,7 +1606,7 @@ def _complete(
     schema: dict[str, Any] | None = None,
 ) -> JSONResponse:
     try:
-        data, checked = _complete_data(core, provider, d, res, targets, payload, in_chars, t0)
+        data, checked, _ = _complete_data(core, provider, d, res, targets, payload, in_chars, t0)
     except GatewayError as e:
         return _error(e.status, e.code, e.message)
     choice = data["choices"][0]
@@ -1342,7 +1616,9 @@ def _complete(
             _record_output_block(core, d, "SCHEMA_MISMATCH")
             return _error(403, ReasonCode.OUTPUT_BLOCKED.value, SCHEMA_MESSAGE)
     data["model"] = alias  # the caller sees the Captain alias, not the provider id
-    data["choices"][0]["message"]["content"] = checked
+    message = data["choices"][0]["message"]
+    if message.get("content") is not None:  # a tool-call reply keeps its null content
+        message["content"] = checked
     return JSONResponse(data)
 
 
@@ -1365,6 +1641,7 @@ def _stream_translated(
     said: list[str] = []  # guarded (masked) output, kept in memory for live evaluation only
     usage: dict[str, Any] | None = None
     out_chars, ttft, settled = 0, None, False
+    outcome = UsageOutcome.CLIENT_DISCONNECTED.value
     target = targets[0]
     try:
         chunks: Iterator[dict[str, Any]] | None = None
@@ -1387,7 +1664,7 @@ def _stream_translated(
                     break
                 chunks = None
         if chunks is None:
-            core.release(res)
+            core.release(res, ReasonCode.PROVIDER_ERROR.value)
             settled = True
             yield tr.error("All provider routes failed.")
             return
@@ -1424,22 +1701,38 @@ def _stream_translated(
                 ttft = int((time.monotonic() - t0) * 1000)
             said.append(piece)
             yield from tr.text(piece)
-        yield from tr.end(M.usage_of(usage, in_chars, out_chars))
-        _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        priced = _price(core, provider, target, usage, in_chars, out_chars)
+        yield from tr.end(M.wire_usage(priced.usage))  # the same numbers the ledger records
+        _settle_priced(core, res, target, priced, t0, ttft)
         settled = True
         core.evaluate(d, payload["messages"], "".join(said))
     except OutputBlockedError as e:
-        _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        _settle(
+            core, provider, res, target, usage, in_chars, out_chars, t0, ttft,
+            error_code=ReasonCode.OUTPUT_BLOCKED.value,
+        )  # fmt: skip
         settled = True
         _record_output_block(core, d, e.entity)
         yield tr.error("Response stopped by output guardrails.")
     except ProviderError:
-        _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        _settle(  # the provider produced part of the answer before failing
+            core, provider, res, target, usage, in_chars, out_chars, t0, ttft,
+            error_code=UsageOutcome.PROVIDER_STREAM_ERROR.value,
+        )  # fmt: skip
         settled = True
         yield tr.error("Provider stream failed.")
+    except GeneratorExit:
+        outcome = UsageOutcome.CLIENT_DISCONNECTED.value
+        raise
+    except Exception:
+        outcome = UsageOutcome.INTERNAL_ERROR.value
+        raise
     finally:
-        if not settled:  # client disconnected: charge what was produced (estimated)
-            _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        if not settled:  # disconnected or failed mid-stream: charge what was produced
+            _settle(
+                core, provider, res, target, usage, in_chars, out_chars, t0, ttft,
+                error_code=outcome,
+            )  # fmt: skip
 
 
 def _sse_error(code: ReasonCode, message: str) -> str:
@@ -1481,6 +1774,7 @@ def _stream(
     said: list[str] = []  # guarded (masked) output, kept in memory for live evaluation only
     usage: dict[str, Any] | None = None
     out_chars, ttft, settled = 0, None, False
+    outcome = UsageOutcome.CLIENT_DISCONNECTED.value
     target = targets[0]
     try:
         chunks: Iterator[dict[str, Any]] | None = None
@@ -1503,7 +1797,7 @@ def _stream(
                     break
                 chunks = None
         if chunks is None:
-            core.release(res)
+            core.release(res, ReasonCode.PROVIDER_ERROR.value)
             settled = True
             yield _sse_error(ReasonCode.PROVIDER_ERROR, "All provider routes failed.")
             yield "data: [DONE]\n\n"
@@ -1558,7 +1852,7 @@ def _stream(
         )
         if not wrong:
             yield _chunk(alias, finish=finish_reason)
-        _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        _settle(core, provider, res, target, usage, in_chars, out_chars, t0, ttft)
         settled = True
         if wrong:
             _record_output_block(core, d, "SCHEMA_MISMATCH")
@@ -1569,18 +1863,31 @@ def _stream(
             yield "data: " + json.dumps(tail) + "\n\n"
         yield "data: [DONE]\n\n"
     except OutputBlockedError as e:
-        _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        _settle(
+            core, provider, res, target, usage, in_chars, out_chars, t0, ttft,
+            error_code=ReasonCode.OUTPUT_BLOCKED.value,
+        )  # fmt: skip
         settled = True
         _record_output_block(core, d, e.entity)
         yield _sse_error(ReasonCode.OUTPUT_BLOCKED, "Response stopped by output guardrails.")
         yield "data: [DONE]\n\n"
     except ProviderError:
-        _settle(
-            core, res, target, usage, in_chars, out_chars, t0, ttft
-        )  # partial output was produced
+        _settle(  # the provider produced part of the answer before failing
+            core, provider, res, target, usage, in_chars, out_chars, t0, ttft,
+            error_code=UsageOutcome.PROVIDER_STREAM_ERROR.value,
+        )  # fmt: skip
         settled = True
         yield _sse_error(ReasonCode.PROVIDER_ERROR, "Provider stream failed.")
         yield "data: [DONE]\n\n"
+    except GeneratorExit:
+        outcome = UsageOutcome.CLIENT_DISCONNECTED.value
+        raise
+    except Exception:
+        outcome = UsageOutcome.INTERNAL_ERROR.value
+        raise
     finally:
-        if not settled:  # client disconnected: charge what was produced (estimated)
-            _settle(core, res, target, usage, in_chars, out_chars, t0, ttft)
+        if not settled:  # disconnected or failed mid-stream: charge what was produced
+            _settle(
+                core, provider, res, target, usage, in_chars, out_chars, t0, ttft,
+                error_code=outcome,
+            )  # fmt: skip

@@ -15,6 +15,7 @@ reach the dashboard without it.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from captain.core.guardrails import reliability
@@ -41,6 +42,7 @@ REASONS: dict[str, str] = {
     "allowed yet.",
     ReasonCode.RATE_LIMITED: "Too many requests in a short time.",
     ReasonCode.PII_REDACTED: "The AI only saw placeholders, never the real personal details.",
+    ReasonCode.SECRET_REDACTED: "The AI only saw placeholders, never the real key or password.",
     ReasonCode.INJECTION_DETECTED: "The text looked like an attempt to trick the AI into "
     "ignoring its rules (prompt injection).",
     ReasonCode.TOOL_NOT_REGISTERED: "This tool is not registered in Captain.",
@@ -66,6 +68,10 @@ REASONS: dict[str, str] = {
     ReasonCode.CONTROL_UNAVAILABLE_FAIL_OPEN: "A safety check could not run. This lower-risk "
     "system was allowed to continue, and that was recorded.",
     ReasonCode.OBSERVED_ONLY: "Reported after the fact; Captain did not control it.",
+    ReasonCode.PURPOSE_PERSONAL_USE: "The message looked like personal use. Company AI "
+    "access is for work only.",
+    ReasonCode.PURPOSE_UNCLEAR: "It was not clear the message was company work, and this "
+    "system does not let that through, so it was not sent.",
 }
 
 # Result word and colour (Mantine colour names) for the dashboard.
@@ -379,6 +385,8 @@ def _summary(v: dict[str, Any]) -> str | None:
         # ran. Other skipped checks are explained when the row is opened.
         if reason == ReasonCode.CONTROL_UNAVAILABLE_FAIL_OPEN:
             return f"{went} without the policy check."
+        if d.get("content_inspection") == "skipped":
+            return f"{went}. Its content was not checked."
         return f"{went}."
     if et == EventType.CALL_MASKED:
         hidden, noticed = _hidden_and_noticed(d.get("detected"))
@@ -443,8 +451,13 @@ def _result(key: str, headline: str, category: str, who: str, why: str | None) -
     }
 
 
-def describe(v: dict[str, Any]) -> dict[str, Any]:
-    """`v` is an event as the Admin API shows it (event_view): already resolved to people."""
+def describe(v: dict[str, Any], names: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """`v` is an event as the Admin API shows it (event_view): already resolved to people.
+    `names` maps a principal id to the name to write for them; without it the id is written,
+    which for a person is often their email."""
+    shown = (names or {}).get(str(v.get("principal_id") or ""))
+    if shown:
+        v = {**v, "principal_id": shown}
     out = _describe(v)
     out["who"] = who_column(v.get("principal_id"))
     out["summary"] = _summary(v) or out["headline"]
@@ -481,6 +494,13 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
                 "allowed",
                 f"{who} {did}. It went through, but one safety check could not run.",
                 cat, who, REASONS[ReasonCode.CONTROL_UNAVAILABLE_FAIL_OPEN],
+            )  # fmt: skip
+        if d.get("content_inspection") == "skipped":
+            return _result(
+                "allowed",
+                f"{who} {did}. It went through. Its content was not checked, because this "
+                "key is registered for an application or SDK.",
+                cat, who, None,
             )  # fmt: skip
         return _result("allowed", f"{who} {did}. It went through.", cat, who, None)
     if et == EventType.CALL_MASKED:
@@ -525,7 +545,8 @@ def _describe(v: dict[str, Any]) -> dict[str, Any]:
         return _observed(v, d, who, cat)
     if et == EventType.USAGE_SETTLED:
         cost = money(v.get("cost_micros"))
-        est = " (estimated)" if v.get("usage_source") not in (None, "PROVIDER_REPORTED") else ""
+        basis = v.get("cost_basis")
+        est = " (estimated)" if basis not in (None, "CALCULATED") else ""
         return _result("charged", f"{_possessive(who)} {noun} cost {cost}{est}.", cat, who, None)
     if et == EventType.USAGE_RELEASED:
         return _result(
@@ -652,6 +673,11 @@ def _settings(et: str, v: dict[str, Any], d: dict[str, Any], who: str, cat: str)
     reason = d.get("reason")
     if et == EventType.KEY_ISSUED:
         text = f"{who} created a Captain key for {d.get('principal_id')}."
+        if d.get("channel"):
+            text += (
+                f" It is registered for the {d['channel']} and its content is not checked"
+                f" (approval: {d.get('approval_ref') or 'none'})."
+            )
     elif et == EventType.KEY_REVOKED:
         text = f"{who} revoked the Captain key {d.get('key_id')}."
     elif et == EventType.KEY_ROTATED:
@@ -729,7 +755,7 @@ def _settings(et: str, v: dict[str, Any], d: dict[str, Any], who: str, cat: str)
         else:
             text = f"{who} signed in for the first time with an invitation."
     elif et == EventType.REGISTRY_CHANGED:
-        text = f"{who} changed the {d.get('kind')} \"{d.get('key')}\" in Models & tools."
+        text = f'{who} changed the {d.get("kind")} "{d.get("key")}" in Models & tools.'
     else:
         text = f"{who}: {et.replace('.', ' ')}."
     return _result("change", text, cat, who, reason)
@@ -765,9 +791,21 @@ ALERTS: dict[str, tuple[str, str]] = {
         "The quality judge scored an answer below the alert level. Review the AI system's "
         "recent use on Agents & systems.",
     ),
+    "key.new_address": (
+        "A key was used from a new network",
+        "A Captain key that normally works from one network just appeared on another. Ask the "
+        "key's owner if this is expected (working from home, a new office). If not, revoke the "
+        "key on Captain keys and issue a new one.",
+    ),
     "ledger.lag": (
         "Evidence recording is delayed",
         "The background worker is falling behind. Ask your platform team to check it.",
+    ),
+    "key.inspection_exempt": (
+        "Key issued without content checks",
+        "A key was registered for an application or SDK, so its prompts and replies are not "
+        "checked. Confirm the approval reference and that the key is only used by that "
+        "application.",
     ),
     "import.failed": (
         "Usage import failed",

@@ -48,6 +48,7 @@ def main() -> None:
         "CAPTAIN_LEDGER_KEY_ID": "dev-ledger-1",
         "CAPTAIN_WORM_DIR": str(DEV / "anchors"),
         "CAPTAIN_OPA_URL": "http://127.0.0.1:8181",
+        "CAPTAIN_PURPOSE_CLASSIFIER": "rules",  # purpose governance for the browser channel
         "CAPTAIN_APPROVERS": '{"*": ["approver-1"]}',
         "CAPTAIN_ESCALATION_APPROVERS": "approver-2",
         "CAPTAIN_MOCK_PROVIDER_KEY": "dev-mock-key",

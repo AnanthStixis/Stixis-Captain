@@ -36,7 +36,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { api, type KeyView, type RegisterEntry, type UserView } from "../api";
+import { api, type KeyView, type Me, type RegisterEntry, type UserView } from "../api";
 import { can, useMe } from "../App";
 import {
   notifyError,
@@ -293,6 +293,16 @@ export function KeysPage() {
                               {k.label}
                             </Text>
                           )}
+                          {k.channel && (
+                            <StatusBadge
+                              tone={k.content_checks === "not_checked" ? "warn" : "neutral"}
+                              size="sm"
+                            >
+                              {k.content_checks === "not_checked"
+                                ? `Registered for ${k.channel}: content not checked`
+                                : `Registered for ${k.channel}: content still checked`}
+                            </StatusBadge>
+                          )}
                         </Table.Td>
                         <Table.Td maw={280}>
                           <Who
@@ -477,15 +487,27 @@ function IssueModal({
   const stage = "DEVELOPMENT";
   const [expiry, setExpiry] = useState<string | null>("90");
   const [note, setNote] = useState("");
+  const [checks, setChecks] = useState<string | null>("");
+  const [approvalRef, setApprovalRef] = useState("");
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const uses = (reg.data ?? []).filter((r) => r.active);
   const chosenUse = use ?? (uses.length === 1 ? (uses[0]?.id ?? null) : null);
   const chosen = users.data?.find((u) => u.id === person);
+  const me = useQuery({
+    queryKey: ["me-key-options"],
+    queryFn: () => api.get<Me>("/me"),
+    enabled: opened,
+  });
+  // Offered for any key, person or app: the registration is about the key, not who holds
+  // it. Only when the administrator has switched the feature on (it is off by default).
+  const canSkipChecks = !!me.data?.inspection_exempt_keys;
+  const skipChecks = canSkipChecks && !!checks;
   const ready =
     (forWhom === "person" ? !!person : appName.trim().length >= 2) &&
     !!chosenUse &&
-    !!tool;
+    !!tool &&
+    (!skipChecks || approvalRef.trim().length >= 3);
   return (
     <Modal
       opened={opened}
@@ -602,6 +624,35 @@ function IssueModal({
               value={note}
               onChange={(e) => setNote(e.currentTarget.value)}
             />
+            {canSkipChecks && (
+              <Select
+                label="Content checks"
+                description="Normal keys have their prompts and replies checked"
+                data={[
+                  { value: "", label: "Normal (recommended)" },
+                  { value: "API", label: "Register for a direct API application" },
+                  { value: "SDK", label: "Register for an application using the SDK" },
+                ]}
+                value={checks}
+                onChange={setChecks}
+                allowDeselect={false}
+              />
+            )}
+            {skipChecks && (
+              <TextInput
+                label="Approval reference"
+                description="The change or approval record. It is saved with the key."
+                value={approvalRef}
+                onChange={(e) => setApprovalRef(e.currentTarget.value)}
+              />
+            )}
+            {skipChecks && (
+              <Alert color="yellow" style={{ gridColumn: "1 / -1" }}>
+                Captain records that this key is registered for an application.
+                It cannot tell which program actually uses the key, so give it
+                only to that application. Usage, budgets and limits still apply.
+              </Alert>
+            )}
           </SimpleGrid>
           )}
           <Group justify="flex-end">
@@ -624,6 +675,9 @@ function IssueModal({
                       environment: stage,
                       ttl_days: expiry ? Number(expiry) : null,
                       label: note.trim(),
+                      ...(skipChecks
+                        ? { channel: checks, approval_ref: approvalRef.trim() }
+                        : {}),
                     }),
                   );
                 } catch (e) {

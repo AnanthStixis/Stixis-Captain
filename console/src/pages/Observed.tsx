@@ -10,6 +10,10 @@ import { EmptyState, Section, StatusBadge, Who } from "../components/ui";
 import { money, sourceLabel } from "../format";
 import { C } from "../theme";
 
+// Not reported is "N/A", never $0; "partial" means some events had no cost, so it is a lower bound.
+const cost = (micros: number | null, partial: boolean) =>
+  micros === null ? "N/A" : partial ? `${money(micros)} (partial)` : money(micros);
+
 const tokens = (i: number, o: number) => (i || o ? `${i.toLocaleString()} / ${o.toLocaleString()}` : "—");
 
 export function ObservedPage() {
@@ -58,7 +62,11 @@ export function ObservedPage() {
                   hint={o.totals.unmapped_events ? `${o.totals.unmapped_events.toLocaleString()} events not matched to anyone in Captain` : "All matched to people in Captain"}
                   color={o.totals.unmapped_events ? "orange" : undefined}
                 />
-                <StatCard label="Vendor-reported cost" value={money(o.totals.cost_micros)} hint="Not added to governed spend" />
+                <StatCard
+                  label="Vendor-reported cost"
+                  value={cost(o.totals.cost_micros, o.totals.cost_partial)}
+                  hint={o.totals.cost_partial ? "Some events report no cost. Not added to governed spend" : "Not added to governed spend"}
+                />
                 <StatCard label="Governed spend, same period" value={money(o.governed_spend_micros)} hint="For comparison; the two may overlap" />
               </SimpleGrid>
 
@@ -117,7 +125,7 @@ export function ObservedPage() {
                           <Table.Td ta="right" c={C.secondary}>
                             {tokens(s.tokens_in, s.tokens_out)}
                           </Table.Td>
-                          <Table.Td ta="right">{s.cost_micros ? money(s.cost_micros) : "—"}</Table.Td>
+                          <Table.Td ta="right">{cost(s.cost_micros, s.cost_partial)}</Table.Td>
                           <Table.Td c={C.secondary} style={{ whiteSpace: "nowrap" }}>
                             {s.first_day === s.last_day ? s.first_day : `${s.first_day} to ${s.last_day}`}
                           </Table.Td>
@@ -164,7 +172,7 @@ export function ObservedPage() {
                           </Table.Td>
                           <Table.Td ta="right">
                             <Text span size="sm" fw={a.cost_micros ? 600 : undefined} c={a.cost_micros ? C.heading : "dimmed"}>
-                              {a.cost_micros ? money(a.cost_micros) : "—"}
+                              {cost(a.cost_micros, a.cost_partial)}
                             </Text>
                           </Table.Td>
                         </Table.Tr>

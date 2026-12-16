@@ -45,6 +45,36 @@ export function OutcomeBadge({ e }: { e: Pick<EventItem, "outcome" | "outcome_to
   );
 }
 
+/** True when the cost is not exact. Older records have no cost_basis: their source decides. */
+function costIsEstimated(e: EventItem): boolean {
+  if (e.cost_micros == null) return false;
+  return e.cost_basis ? e.cost_basis !== "CALCULATED" : e.usage_source !== "PROVIDER_REPORTED";
+}
+
+/** The provider or Captain could not give a cost: the stored 0 is not a zero, so show N/A. */
+export const costUnavailable = (e: EventItem): boolean => e.cost_basis === "UNAVAILABLE";
+
+function costBasisLabel(e: EventItem): string {
+  const basis = e.cost_basis ?? (e.usage_source === "PROVIDER_REPORTED" ? "CALCULATED" : "ESTIMATED");
+  const why = e.cost_caveats?.length ? `: ${e.cost_caveats.join(", ").replace(/_/g, " ")}` : "";
+  return `${basis.toLowerCase()}${why}`;
+}
+
+const count = (n: number | null | undefined) => (n == null ? "not reported" : n.toLocaleString());
+
+function tokensLine(e: EventItem): string | null {
+  if (e.input_tokens == null) return null;
+  const b = e.token_basis ?? {};
+  const mark = (f: string) => (b[f] === "ESTIMATED" ? " (estimated)" : "");
+  const out = b.output_tokens === "NOT_APPLICABLE" ? "n/a" : `${e.output_tokens ?? 0}${mark("output_tokens")}`;
+  return `${e.input_tokens}${mark("input_tokens")} / ${out}`;
+}
+
+function detailTokensLine(e: EventItem): string | null {
+  if (e.input_tokens == null) return null;
+  return `cached ${count(e.cached_input_tokens)} · cache write ${count(e.cache_write_tokens)} · reasoning ${count(e.reasoning_tokens)}`;
+}
+
 function Cost({ e }: { e: EventItem }) {
   if (e.charge === "not_charged")
     return (
@@ -52,11 +82,17 @@ function Cost({ e }: { e: EventItem }) {
         Not charged
       </Text>
     );
+  if (costUnavailable(e))
+    return (
+      <Text size="sm" c="dimmed" style={{ whiteSpace: "nowrap" }}>
+        N/A
+      </Text>
+    );
   if (e.cost_micros == null) return null;
   return (
     <Text size="sm" className="tnum" style={{ whiteSpace: "nowrap" }}>
       {money(e.cost_micros)}
-      {e.usage_source && e.usage_source !== "PROVIDER_REPORTED" && (
+      {costIsEstimated(e) && (
         <Text span fz={12} c="dimmed">
           {" "}
           est.
@@ -300,7 +336,7 @@ function RequestDrawer({ id, onClose }: { id: string | null; onClose: () => void
                 {e.why && <Text size="sm">{e.why}</Text>}
                 <Text fz={12} c="dimmed">
                   {when(e.recorded_at)} · {e.category}
-                  {e.cost_micros != null ? ` · ${money(e.cost_micros)}` : ""}
+                  {costUnavailable(e) ? " · cost N/A" : e.cost_micros != null ? ` · ${money(e.cost_micros)}` : ""}
                 </Text>
                 <TechnicalDetails e={e} />
               </Stack>
@@ -364,6 +400,11 @@ function SentText({ id }: { id: string }) {
 export function TechnicalDetails({ e, compact }: { e: EventItem; compact?: boolean }) {
   const [open, setOpen] = useState(false);
   const detected = typeof e.details?.detected === "string" ? e.details.detected : null;
+  const d = e.details ?? {};
+  const purposeCheck =
+    typeof d.purpose_label === "string"
+      ? `${d.purpose_label} (${d.purpose_confidence}) · mode ${d.purpose_mode} · would decide ${d.purpose_would_decide}`
+      : null;
   const rows = (
     [
       ["Event type", e.event_type],
@@ -374,10 +415,13 @@ export function TechnicalDetails({ e, compact }: { e: EventItem; compact?: boole
       ["Model / tool", e.model ?? e.tool],
       ["Channel / coverage", `${e.channel ?? ""} / ${e.coverage ?? ""}`],
       ["Found in the request", detected],
+      ["Purpose check", purposeCheck],
       ["Policy", e.policy_version],
       ["Risk", e.risk_level ? `${e.risk_level} (${e.risk_score})` : null],
-      ["Tokens in / out", e.input_tokens != null ? `${e.input_tokens} / ${e.output_tokens}` : null],
-      ["Cost", e.cost_micros != null ? `${money(e.cost_micros)} (${e.usage_source})` : null],
+      ["Tokens in / out", tokensLine(e)],
+      ["Cache and reasoning tokens", detailTokensLine(e)],
+      ["Cost", costUnavailable(e) ? "N/A (not reported)" : e.cost_micros != null ? `${money(e.cost_micros)} (${costBasisLabel(e)})` : null],
+      ["How it ended", e.usage_outcome ?? null],
       ["Latency", e.latency_ms != null ? `${e.latency_ms} ms` : null],
       ["Evidence record", `${e.partition} #${e.seq}${e.anchor_id ? ` · anchored ${e.anchor_id}` : " · not yet anchored"}`],
     ] as [string, string | null][]

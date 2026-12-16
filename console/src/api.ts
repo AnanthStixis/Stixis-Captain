@@ -133,6 +133,7 @@ export interface Me {
   id: string;
   roles: string[];
   permissions: string[];
+  inspection_exempt_keys?: boolean;
 }
 
 export interface SessionInfo extends Me {
@@ -150,16 +151,21 @@ export interface AuthConfig {
 export interface Overview {
   period_days: number;
   governed_calls: number;
+  /** AI calls as every page counts them: model calls that went through and were settled. Not stopped calls, not browser prompts. */
+  ai_calls: number;
   observed_events: number;
   decisions: Record<string, number>;
   refusals_by_reason: Record<string, number>;
   risk_levels: Record<string, number>;
   spend_micros: number;
   estimated_spend_micros: number;
-  tokens: { input: number; output: number };
+  /** `estimated`: the part of the totals Captain counted itself, not the provider. */
+  tokens: { input: number; output: number; estimated?: number };
+  // Browser extension usage: recorded prompt counts, apart from spend and tokens above.
+  browser: BrowserUsageStats;
   latency_ms: { p50: number | null; p95: number | null };
   spend_by_model: Record<string, number>;
-  daily: { day: string; calls: number; refused: number; spend_micros: number }[];
+  daily: { day: string; calls: number; ai_calls: number; refused: number; spend_micros: number }[];
   approvals_pending: number;
   answers_flagged?: number;
   alerts_recent: Alert[];
@@ -171,16 +177,118 @@ export interface UsageBreakdown {
   by: string;
   period_days: number;
   total_cost_micros: number;
+  /** Stopped calls no row can show because nobody could be named for them (a missing or wrong key). */
+  unattributed_refused?: number;
   items: {
     key: string;
+    /** What the principal is (USER, APPLICATION, AGENT, SERVICE_ACCOUNT) and its display name. People grouping only. */
+    type?: string;
+    name?: string;
     calls: number;
     refused: number;
     tokens_in: number;
     tokens_out: number;
     cost_micros: number;
     estimated_cost_micros: number;
+    /** Tokens in the row that Captain counted itself, not the provider. */
+    estimated_tokens?: number;
     share_pct: number;
   }[];
+  // Browser extension usage for the same grouping. Recorded counts, kept beside the governed
+  // rows and never added to cost, share or totals. Prompt counts exist for people only.
+  browser_items: BrowserBreakdownRow[];
+}
+
+// Browser-extension usage, per employee. Every figure is a count Captain recorded. There are
+// no token or cost figures: only the AI vendor's own usage report has them.
+export interface BrowserUsageStats {
+  prompts: number;
+  allowed: number;
+  blocked: number;
+  submitted: number;
+  first_used: string | null;
+  last_used: string | null;
+}
+
+export type BrowserBreakdownRow = Omit<BrowserUsageStats, "prompts" | "allowed" | "blocked"> &
+  Partial<Pick<BrowserUsageStats, "prompts" | "allowed" | "blocked">> & { key: string };
+
+// One row per (group, platform). Every figure is a count Captain recorded.
+export interface BrowserDetailRow {
+  key: string | null; // null = not attributed
+  type?: string | null; // what the principal is; people grouping only
+  name?: string | null; // its display name
+  platform: string;
+  module: "browser";
+  prompts: number;
+  allowed: number;
+  blocked: number;
+  submitted: number;
+}
+// Governed usage per key and channel: the same calls as the governed rows, split by the channel
+// Core recorded (API, SDK, MCP, IDE, HOOK, DESKTOP). Browser prompts come from BrowserDetail.
+export interface UsageChannelRow {
+  key: string;
+  channel: string;
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+  cost_micros: number;
+}
+export interface UsageChannels {
+  module: "channels";
+  by: string;
+  period_days: number;
+  items: UsageChannelRow[];
+}
+export interface BrowserDetail {
+  module: "browser_detail";
+  period_days: number;
+  basis: string;
+  truncated: boolean;
+  items: BrowserDetailRow[];
+}
+// Tokens and cost the AI vendor itself reported (Claude Enterprise Analytics API). A figure the
+// vendor did not report is null and is shown as N/A, never 0. Kept apart from governed usage.
+export interface VendorUsageItem {
+  period_start: string | null;
+  key: string; // employee (Captain person id) or model
+  model: string | null;
+  provider: string;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_creation_tokens: number | null;
+  total_tokens: number | null;
+  cost_micros: number | null;
+  tokens_partial: boolean;
+  cost_partial: boolean;
+  rows: number;
+  actor_type?: string | null; // user, service account or API key, as the vendor reports it
+}
+export interface VendorUsage {
+  module: "vendor";
+  source: string;
+  period_days: number;
+  data_refreshed_at: string | null;
+  truncated: boolean;
+  items: VendorUsageItem[];
+}
+export type BrowserUsagePlatform = BrowserUsageStats & { platform: string };
+export type BrowserUsageDay = BrowserUsageStats & { date: string; platforms: BrowserUsagePlatform[] };
+export type BrowserUsageEmployee = BrowserUsageStats & {
+  principal_id: string;
+  display_name: string;
+  platforms: BrowserUsagePlatform[];
+  daily: BrowserUsageDay[];
+};
+
+export interface BrowserUsage {
+  module: "browser";
+  period_days: number;
+  day_offset_minutes: number;
+  basis: string;
+  employees: BrowserUsageEmployee[];
 }
 
 /** A spending limit and how much of it is used this period (money held for calls still
@@ -197,6 +305,8 @@ export interface LimitUse {
 
 export interface ConsumptionRow {
   key: string;
+  /** Display name of a person or app; null for the other groups. */
+  name?: string | null;
   calls: number;
   spent_micros: number;
   estimated_micros: number;
@@ -227,7 +337,10 @@ export interface ObservedSource {
   principals: number;
   tokens_in: number;
   tokens_out: number;
-  cost_micros: number;
+  /** Null when no event reported a cost (not available, not zero). */
+  cost_micros: number | null;
+  /** True when only some events reported a cost, so the figure is a lower bound. */
+  cost_partial: boolean;
   first_day: string;
   last_day: string;
 }
@@ -239,7 +352,8 @@ export interface ObservedActor {
   events: number;
   tokens_in: number;
   tokens_out: number;
-  cost_micros: number;
+  cost_micros: number | null;
+  cost_partial: boolean;
 }
 
 export interface ObservedUsage {
@@ -251,12 +365,13 @@ export interface ObservedUsage {
     unmapped_events: number;
     tokens_in: number;
     tokens_out: number;
-    cost_micros: number;
+    cost_micros: number | null;
+    cost_partial: boolean;
   };
   governed_spend_micros: number;
   by_source: ObservedSource[];
   actors: ObservedActor[];
-  daily: { day: string; events: number; cost_micros: number }[];
+  daily: { day: string; events: number; cost_micros: number | null; cost_partial: boolean }[];
   note: string;
 }
 
@@ -282,6 +397,17 @@ export interface EventItem {
   usage_source: string | null;
   input_tokens: number | null;
   output_tokens: number | null;
+  /** How reliable the cost is: CALCULATED, ESTIMATED (see cost_caveats) or UNAVAILABLE. */
+  cost_basis?: string | null;
+  cost_caveats?: string[];
+  /** Null when the provider did not report it. That is not zero. */
+  cached_input_tokens?: number | null;
+  cache_write_tokens?: number | null;
+  reasoning_tokens?: number | null;
+  /** Per count: REPORTED, DERIVED, ESTIMATED, UNAVAILABLE or NOT_APPLICABLE. */
+  token_basis?: Record<string, string> | null;
+  /** Set when the call used tokens but did not finish normally (for example CLIENT_DISCONNECTED). */
+  usage_outcome?: string | null;
   latency_ms: number | null;
   details: Record<string, unknown> | null;
   entry_hash: string;
@@ -308,6 +434,10 @@ export interface KeyView {
   environment: string;
   status: string;
   label: string;
+  channel: "API" | "SDK" | null; // what the key was registered for
+  // What happens to its content now: "normal" (no registration), "not_checked" (exempt
+  // right now) or "checked" (registered, but the release gate or register entry restores checks)
+  content_checks: "normal" | "not_checked" | "checked";
   created_at: string;
   expires_at: string | null;
   revoked_at: string | null;

@@ -156,7 +156,15 @@ class SecretDetector:
     name = "regex:secrets"
     RULES = (
         _Rule("AWS_ACCESS_KEY", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-        _Rule("PRIVATE_KEY", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----")),
+        # The whole key: header, body and footer. A key pasted without its footer is masked up
+        # to the end of its base64 lines, so the body never stays in the text.
+        _Rule(
+            "PRIVATE_KEY",
+            re.compile(
+                r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+                r"(?:[\s\S]{0,12000}?-----END [A-Z ]*PRIVATE KEY-----|[A-Za-z0-9+/=\r\n]*)"
+            ),
+        ),
         _Rule("GITHUB_TOKEN", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
         _Rule("OPENAI_KEY", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b")),
         _Rule("ANTHROPIC_KEY", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")),
@@ -183,6 +191,16 @@ class SecretDetector:
             "URL_PASSWORD", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:/@]+:(?P<v>[^\s/@<>${}*]{3,})@")
         ),
         _Rule("PASSWORD", _PASSWORD),
+        # An AWS secret access key is 40 base64 characters with no prefix of its own, so it is
+        # only recognised after the words "secret key" / "secret_access_key" (value only).
+        _Rule(
+            "AWS_SECRET_KEY",
+            re.compile(
+                r"(?<![A-Za-z])secret[ _-]?(?:access[ _-]?)?key\b[\"']?\s*"
+                r"(?:[:=]|\bis\b|\bwas\b)?\s*[\"']?(?P<v>[A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])",
+                re.IGNORECASE,
+            ),
+        ),
         _Rule("NAMED_SECRET", _NAMED_SECRET),
         # A bare generated token (no name in front), e.g. a pasted key or token line.
         _Rule(
@@ -202,11 +220,28 @@ class RegexPiiDetector:
         _Rule("EMAIL_ADDRESS", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
         _Rule("CREDIT_CARD", re.compile(r"\b(?:\d[ -]?){12,18}\d\b"), check="luhn"),
         _Rule("IN_AADHAAR", re.compile(r"\b[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}\b"), check="verhoeff"),
-        _Rule("IN_PAN", re.compile(r"\b[A-Z]{3}[PCHFATBLJG][A-Z]\d{4}[A-Z]\b")),
+        # A PAN is matched by shape only (5 letters, 4 digits, 1 letter). The 4th letter is the
+        # holder type (P, C, H ...), but typos and test values are personal data worth masking.
+        _Rule("IN_PAN", re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")),
         _Rule("US_SSN", re.compile(r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b")),
         _Rule(
             "PHONE_NUMBER",
             re.compile(r"(?<![\w+])\+\d{1,3}[ -]?\(?\d{2,4}\)?(?:[ -]?\d{2,4}){2,3}\b"),
+        ),
+        # An Indian mobile number: 10 digits starting 6-9, written as one block or as 5+5, with
+        # or without +91. Plain 10-digit blocks need a "phone"-style word before them, so an
+        # order or invoice number is not masked.
+        _Rule(
+            "PHONE_NUMBER",
+            re.compile(r"(?<![\w+.-])(?:\+?91[ -]?)?[6-9]\d{4}[ -]\d{5}(?![\w-])"),
+        ),
+        _Rule(
+            "PHONE_NUMBER",
+            re.compile(
+                r"(?:phone|mobile|mob|contact|call|whatsapp|tel|cell)(?:\s*(?:no\.?|number|num))?"
+                r"[\s:#-]{0,4}(?:\+?91[ -]?)?(?P<v>[6-9]\d{9})(?!\d)",
+                re.IGNORECASE,
+            ),
         ),
         _Rule(
             "IP_ADDRESS",

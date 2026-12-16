@@ -18,7 +18,7 @@ from captain.core.identity.keys import (
     verify_secret,
 )
 from captain.core.identity.model import KeyRecord, KeyStatus, PrincipalRecord
-from captain.core.models import Environment, ReasonCode
+from captain.core.models import Channel, Environment, ReasonCode
 
 _TOUCH_INTERVAL = timedelta(seconds=60)
 
@@ -102,6 +102,7 @@ class IdentityService:
         label: str = "",
         allowed_cidrs: tuple[str, ...] = (),
         rotated_from: str | None = None,
+        channel: Channel | None = None,
     ) -> IssuedKey:
         principal = self._store.get_principal(principal_id)
         if principal is None or not principal.active:
@@ -121,6 +122,7 @@ class IdentityService:
             label=label,
             allowed_cidrs=allowed_cidrs,
             rotated_from=rotated_from,
+            channel=channel,
         )
         self._store.put_key(record)
         return IssuedKey(raw, record)
@@ -151,6 +153,7 @@ class IdentityService:
             old.label,
             old.allowed_cidrs,
             rotated_from=old.key_id,
+            channel=old.channel,  # a replacement keeps what the old key was registered for
         )
         if overlap > timedelta(0):
             self._store.put_key(replace(old, expires_at=datetime.now(UTC) + overlap))

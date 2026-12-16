@@ -106,13 +106,15 @@ CATALOG: tuple[Adopter, ...] = (
         "Chat and autocomplete requests from Continue.", "API", "continue",
     ),
     Adopter(
-        "browser", "Browser extension (ChatGPT, Claude, Gemini websites)", "Browser (AI websites)",
-        "Text typed into AI websites is checked before it is sent: personal data is hidden, "
-        "secrets are blocked.", "BROWSER", "browser",
+        "browser", "Browser extension (ChatGPT, Claude, Gemini, Microsoft Copilot websites)",
+        "Browser (AI websites)",
+        "Text typed into AI websites is checked before it is sent: personal data is hidden and "
+        "personal-purpose prompts are blocked. Secrets and prompt injection follow your policy "
+        "for the tool's risk tier.", "BROWSER", "browser",
         (Download("browser-extension", "Browser extension (Chrome / Edge)", "captain-browser.zip",
                   "Preset with your address. Load unpacked to test, or deploy with Intune / GPO."),
          Download("browser-policy", "Intune / GPO policy", "captain-browser-policy.json",
-                  "Sets the address for every employee. Add each user's key with your tool.")),
+                  "Sets the address. Each employee needs their own key, set per user.")),
     ),
     Adopter(
         "mcp", "MCP tools for AI agents", "AI agents (MCP)",

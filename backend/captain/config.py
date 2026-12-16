@@ -50,6 +50,9 @@ variables by the client's secret store; they are never in code or config files.
 |                                   |          | azurekv:<Key Vault RSA key URL> or awskms:<KMS   |
 |                                   |          | symmetric key ARN>; unset = off                  |
 | CAPTAIN_EVAL_RATES                |          | JSON {"<register_id>": rate} per-entry overrides|
+| CAPTAIN_ALLOW_INSPECTION_EXEMPT_KEYS |       | "1" lets API/SDK-bound keys skip content        |
+|                                   |          | inspection. Default off; needs owner approval.  |
+|                                   |          | Read at process start: restart to change it     |
 """
 
 from __future__ import annotations
@@ -82,6 +85,8 @@ from captain.core.ledger.signers import (
 from captain.core.ledger.worm_cloud import AzureImmutableBlobWormStore, S3ObjectLockWormStore
 from captain.core.models import ApprovalTicket, GovernanceRequest
 from captain.core.policy.opa import OpaPolicyEngine
+from captain.core.purpose.base import PurposeClassifier
+from captain.core.purpose.rules import RulesPurposeClassifier
 from captain.core.registry.service import RegistryService
 from captain.core.secrets_store import KeyWrapper, SecretsService, build_wrapper
 from captain.core.servicenow import ServiceNowNotifier
@@ -92,6 +97,7 @@ from captain.db.registry_store import PgRegistryStore
 from captain.db.rejected_store import PgRejectedStore
 from captain.db.scrub import PgScrubber
 from captain.db.stores import (
+    PgAddressStore,
     PgAlertStore,
     PgApprovalStore,
     PgBudgetCatalog,
@@ -129,9 +135,11 @@ class Settings:
     worm: str  # dir:<path> | s3:<bucket>[/<prefix>] | azure:<account_url>|<container>
     worm_retention_days: int
     require_budget: bool
+    inspection_exempt_keys: bool
     guard_urls: tuple[str, ...]
     guard_fallback: str | None
     presidio: bool
+    purpose_classifier: str  # off | rules
     approvers: dict[str, tuple[str, ...]]
     escalation: tuple[str, ...]
     oidc_issuers: tuple[IssuerConfig, ...]
@@ -212,10 +220,12 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         ),
         worm_retention_days=int(env.get("CAPTAIN_WORM_RETENTION_DAYS", "400")),
         require_budget=env.get("CAPTAIN_REQUIRE_BUDGET", "1") != "0",
+        inspection_exempt_keys=env.get("CAPTAIN_ALLOW_INSPECTION_EXEMPT_KEYS") == "1",
         guard_urls=_csv(env.get("CAPTAIN_GUARD_URLS")),
         guard_fallback=env.get("CAPTAIN_GUARD_FALLBACK") or None,
         guard_timeout_ms=int(env.get("CAPTAIN_GUARD_TIMEOUT_MS", "300")),
         presidio=env.get("CAPTAIN_PRESIDIO") == "1",
+        purpose_classifier=env.get("CAPTAIN_PURPOSE_CLASSIFIER", "off").strip().lower(),
         approvers={k: tuple(v) for k, v in approvers_raw.items()},
         escalation=_csv(env.get("CAPTAIN_ESCALATION_APPROVERS")),
         oidc_issuers=tuple(
@@ -311,6 +321,20 @@ def _pii(presidio: bool) -> Detector | None:
     from captain.core.guardrails.presidio import CombinedDetector, PresidioDetector
 
     return CombinedDetector(RegexPiiDetector(), PresidioDetector(AnalyzerEngine()))
+
+
+def _purpose(s: Settings) -> PurposeClassifier | None:
+    """Which purpose classifier judges prompts: off, or the word-list rules. The one place
+    a classifier is chosen; the policy, the gateway and the browser extension only see its
+    report."""
+    name = s.purpose_classifier
+    if name == "off":
+        return None
+    if name == "rules":
+        return RulesPurposeClassifier()
+    raise ConfigError(
+        f"CAPTAIN_PURPOSE_CLASSIFIER: unknown classifier '{name}' (use off or rules)"
+    )
 
 
 def build_worm(spec: str, retention_days: int) -> WormStore:
@@ -420,13 +444,16 @@ def build_from_settings(s: Settings) -> BuiltCore:
             )
             if s.classifier_url and s.classifier_model
             else None,
+            purpose=_purpose(s),
             work_terms=s.work_terms,
             answer_check=s.answer_check,
             answer_block=s.answer_block,
             notifiers=tuple(notifiers),
             alert_store=PgAlertStore(engine),
+            address_store=PgAddressStore(engine),
             registry=RegistryService(PgRegistryStore(engine)),
             require_budget=s.require_budget,
+            inspection_exempt_keys=s.inspection_exempt_keys,
             prices=load_price_catalog(engine),
             alert_recipients=lambda a: s.alert_recipients,
             judge=HttpJudgeClient(s.judge_url, s.judge_model or "", s.judge_key)

@@ -82,7 +82,7 @@ def H(tok: str = DEV) -> dict[str, str]:  # noqa: N802
     return {"Authorization": f"Bearer {tok}"}
 
 
-def activity(h: CaptainCoreHarness) -> None:
+def activity(h: CaptainCoreHarness, provider: str | None = None) -> None:
     ctx = h.resolve(Credential(kind="virtual_key", secret="svc"), ContextHints())
     d = h.core.decide(model_call(ctx))
     from captain.core.models import ActualUsage, TokenUsage, UsageSource
@@ -98,6 +98,7 @@ def activity(h: CaptainCoreHarness) -> None:
             cost=120,
             price_version="p",
             latency_ms=40,
+            provider=provider,
         ),
     )
     h.core.decide(model_call(ctx, model="forbidden"))
@@ -262,6 +263,34 @@ def test_overview_events_and_request_detail(env: Any) -> None:
     rid = paid["request_id"]
     detail = c.get(f"/admin/v1/requests/{rid}", headers=H()).json()
     assert {e["event_type"] for e in detail["events"]} == {"call.allowed", "usage.settled"}
+
+
+def test_provider_is_shown_in_activity_request_detail_usage_breakdown_and_csv(env: Any) -> None:
+    h, c = env
+    activity(h, provider="openai-main")  # one settled call served by this provider, one refusal
+    ev = c.get("/admin/v1/events?days=7", headers=H()).json()
+    paid = next(i for i in ev["items"] if i.get("charge") == "charged")
+    assert paid["provider"] == "openai-main"  # on the Activity row of the charged request
+    refused = next(i for i in ev["items"] if i["event_type"] == "call.refused")
+    assert not refused.get("provider")  # a refusal never reached a provider
+    detail = c.get(f"/admin/v1/requests/{paid['request_id']}", headers=H()).json()
+    settled = next(e for e in detail["events"] if e["event_type"] == "usage.settled")
+    assert settled["provider"] == "openai-main"
+    by = c.get("/admin/v1/usage/breakdown?by=provider&days=7", headers=H()).json()
+    (row,) = by["items"]  # the refusal is counted per person only, so there is one row
+    assert (row["key"], row["calls"], row["tokens_in"], row["tokens_out"], row["cost_micros"]) == (
+        "openai-main", 1, 5, 5, 120,
+    )  # fmt: skip
+    assert by["total_cost_micros"] == 120
+    csv = c.get("/admin/v1/events.csv?days=7", headers=H()).text.splitlines()
+    assert "provider" in csv[0].split(",") and any("openai-main" in line for line in csv[1:])
+    assert c.get("/admin/v1/usage/breakdown.csv?by=provider&days=7", headers=H()).status_code == 200
+
+
+def test_usage_without_a_recorded_provider_is_not_listed_under_a_provider(env: Any) -> None:
+    h, c = env
+    activity(h)  # settled without a provider name (older records look like this)
+    assert c.get("/admin/v1/usage/breakdown?by=provider&days=7", headers=H()).json()["items"] == []
 
 
 def test_activity_row_says_worth_a_check_when_the_answer_was_flagged(env: Any) -> None:
@@ -464,11 +493,49 @@ def test_observed_usage_is_separate_from_governed_spend(env: Any) -> None:
     pseudo = next(x for x in o["actors"] if x["principal"].startswith("vendor-unmapped:"))
     assert pseudo["mapped"] is False
     assert "example.com" not in json.dumps(o)
-    assert o["daily"] == [{"day": today.isoformat(), "events": 2, "cost_micros": 3_000_000}]
+    assert o["daily"] == [
+        {"day": today.isoformat(), "events": 2, "cost_micros": 3_000_000, "cost_partial": False}
+    ]
     assert "not part of governed spend" in o["note"]
     # the same read permission as the overview; anonymous is refused
     assert c.get("/admin/v1/observed").status_code == 401
     assert c.get("/admin/v1/observed", headers=H(VIEWER)).status_code == 200
+
+
+def test_observed_counts_only_the_newest_revision_of_a_vendor_day(env: Any) -> None:
+    from datetime import date
+
+    from captain.core.models import TokenUsage
+    from captain.integrations.telemetry.base import ActorMap, ObservedRecord, import_records
+
+    h, c = env
+    activity(h)
+    today = date.today()
+
+    def rev(sid: str, refreshed: str, tokens: int, cost: int) -> ObservedRecord:
+        return ObservedRecord(
+            "acme_vendor",
+            sid,
+            today,
+            "a@example.com",
+            model="m",
+            tokens=TokenUsage(input_tokens=tokens, output_tokens=0),
+            cost_micro=cost,
+            facts={"logical_key": "k1", "data_refreshed_at": refreshed},
+        )
+
+    import_records(
+        h.core,
+        [
+            rev("k1#1", "2026-12-01T00:00:00Z", 100, 1_000),
+            rev("k1#2", "2026-12-02T00:00:00Z", 120, 1_200),
+        ],
+        ActorMap({"a@example.com": "alice"}),
+    )
+    h.core.m.ledger.write_pending()
+    o = c.get("/admin/v1/observed?days=30", headers=H()).json()
+    assert o["totals"]["events"] == 1  # the revision replaced the first report
+    assert o["totals"]["tokens_in"] == 120 and o["totals"]["cost_micros"] == 1_200
 
 
 def test_usage_breakdown_groups_by_person_project_application_and_model(env: Any) -> None:
@@ -510,7 +577,10 @@ def test_consumption_shows_budget_used_by_person_team_tool_and_model(env: Any) -
     assert co["scope"] == "org:org-1" and co["limit_micros"] == 1_000_000
     assert co["spent_micros"] == 120 and co["used_pct"] == 0.01
     g = d["groups"]
-    (person,) = g["people"]["items"]
+    # `svc` is registered as an APPLICATION principal: it owns a key like a person does, but
+    # it is not a person, so it is counted under Apps whatever its id looks like.
+    assert g["people"]["items"] == []
+    (person,) = g["apps"]["items"]
     assert person["key"] == "svc" and person["calls"] == 1 and person["spent_micros"] == 120
     assert person["pct_of_company"] == 0.01 and person["pct_of_spend"] == 100.0
     assert person["own"]["scope"] == "principal:svc" and person["own"]["used_pct"] == 20.0
@@ -521,7 +591,6 @@ def test_consumption_shows_budget_used_by_person_team_tool_and_model(env: Any) -
     models = {i["key"]: i for i in g["models"]["items"]}
     assert models["claude-sonnet"]["spent_micros"] == 120
     assert models["gpt-x"]["spent_micros"] == 0 and models["gpt-x"]["own"]["used_pct"] == 0.0
-    assert g["apps"]["items"] == []
     # The same figures as Budgets shows for each limit.
     budgets = {b["scope"]: b for b in c.get("/admin/v1/budgets", headers=H()).json()}
     assert budgets["principal:svc"]["spent_micros"] == person["own"]["spent_micros"] == 120
@@ -879,3 +948,252 @@ def test_vendor_risk_feed_groups_by_vendor_and_model(env: Any) -> None:
     assert (row["input_tokens"], row["output_tokens"], row["output_blocks"]) == (5, 5, 0)
     csv = c.get("/admin/v1/vendor-risk.csv?days=7", headers=H())
     assert csv.text.startswith("provider,provider_kind,region,model")
+
+
+def _vendor_day(vendor: str, sid: str, refreshed: str, **kw: Any) -> Any:
+    from datetime import date
+
+    from captain.integrations.telemetry.base import ObservedRecord
+
+    facts: dict[str, Any] = {
+        "logical_key": sid.split("#")[0],
+        "data_refreshed_at": refreshed,
+        "tokens_reported": True,
+        "cost_reported": kw.pop("cost_reported", True),
+        "uncached_input_tokens": kw.pop("uncached", 100),
+        "cache_read_tokens": kw.pop("cache_read", 400),
+        "output_tokens": kw.pop("output", 50),
+    }
+    return ObservedRecord(vendor, sid, date.today(), "a@example.com", model="m", facts=facts, **kw)
+
+
+def test_observed_equal_refresh_times_are_not_double_counted(env: Any) -> None:
+    from captain.integrations.telemetry.base import ActorMap, import_records
+
+    h, c = env
+    activity(h)
+    import_records(
+        h.core,
+        [
+            _vendor_day("v", "k1#1", "T", cost_micro=1_000),
+            _vendor_day("v", "k1#2", "T", cost_micro=2_000),
+        ],
+        ActorMap({"a@example.com": "alice"}),
+    )
+    h.core.m.ledger.write_pending()
+    o = c.get("/admin/v1/observed?days=30", headers=H()).json()
+    assert o["totals"]["events"] == 1 and o["totals"]["cost_micros"] == 2_000  # the later write
+
+
+def test_observed_tokens_are_canonical_and_cost_na_is_not_zero(env: Any) -> None:
+    from captain.integrations.telemetry.base import ActorMap, import_records
+
+    h, c = env
+    activity(h)
+    import_records(
+        h.core,
+        [
+            _vendor_day("claude", "a#1", "T", cost_reported=False),  # tokens only
+            _vendor_day("chatgpt", "b#1", "T", cost_micro=0),  # a reported zero
+            _vendor_day("mixed", "c#1", "T", cost_micro=700),
+            _vendor_day("mixed", "d#1", "T", cost_reported=False),
+        ],
+        ActorMap({"a@example.com": "alice"}),
+    )
+    h.core.m.ledger.write_pending()
+    o = c.get("/admin/v1/observed?days=30", headers=H()).json()
+    src = {s["source"]: s for s in o["by_source"]}
+    assert src["claude"]["cost_micros"] is None and src["claude"]["cost_partial"] is False
+    assert src["chatgpt"]["cost_micros"] == 0 and src["chatgpt"]["cost_partial"] is False
+    assert src["mixed"]["cost_micros"] == 700 and src["mixed"]["cost_partial"] is True
+    assert all(
+        s["tokens_in"] == 100 + 400 and s["tokens_out"] == 50
+        for s in (src["claude"], src["chatgpt"])
+    )
+    assert o["totals"]["cost_micros"] == 700 and o["totals"]["cost_partial"] is True
+    assert o["daily"][0]["cost_micros"] == 700 and o["daily"][0]["cost_partial"] is True
+
+
+def test_vendor_daily_totals_do_not_count_as_calls_but_other_integrations_do(env: Any) -> None:
+    from captain.integrations.telemetry.base import ActorMap, ObservedRecord, import_records
+
+    h, c = env
+    activity(h)
+    before = c.get("/admin/v1/coverage?days=7", headers=H()).json()
+    adopters_before = c.get("/admin/v1/adopters", headers=H()).json()["items"]
+    import_records(
+        h.core,
+        [
+            _vendor_day("claude", "a#1", "T", cost_micro=1),  # a vendor's daily aggregate
+            ObservedRecord(
+                "github_copilot", "c1", __import__("datetime").date.today(), "a@example.com"
+            ),
+        ],
+        ActorMap({"a@example.com": "alice"}),
+    )
+    h.core.m.ledger.write_pending()
+    after = c.get("/admin/v1/coverage?days=7", headers=H()).json()
+    assert after["total_events"] == before["total_events"] + 1  # Copilot yes, vendor total no
+    # Adopters reads the same counts; the integrations it lists are unaffected
+    assert c.get("/admin/v1/adopters", headers=H()).json()["items"] == adopters_before
+    ide = next(x for x in after["by_channel"] if x["channel"] == "IDE")
+    assert ide["OBSERVED"] == 1  # only the Copilot report, not the vendor's daily total
+
+
+def _settle_on(h: CaptainCoreHarness, channel: Any, cost: int, key: str = "svc") -> None:
+    from captain.core.models import ActualUsage, TokenUsage, UsageSource
+
+    ctx = h.resolve(Credential(kind="virtual_key", secret=key), ContextHints())
+    d = h.core.decide(model_call(ctx).model_copy(update={"channel": channel}))
+    r = h.core.reserve(
+        d, CostEstimate(input_tokens=1, max_output_tokens=1, amount=500, price_version="p")
+    )
+    h.core.settle(
+        r,
+        ActualUsage(
+            usage=TokenUsage(input_tokens=5, output_tokens=5),
+            source=UsageSource.PROVIDER_REPORTED,
+            cost=cost,
+            price_version="p",
+            latency_ms=40,
+        ),
+    )
+
+
+def test_usage_channels_split_each_person_by_the_channel_they_used(env: Any) -> None:
+    from captain.core.models import Channel
+    from captain.integrations.telemetry.base import ActorMap, import_records
+
+    h, c = env
+    _settle_on(h, Channel.API, 120)
+    _settle_on(h, Channel.API, 30)
+    _settle_on(h, Channel.IDE, 50)
+    # A vendor's daily total is not one call on any channel: it must not show up as one.
+    import_records(h.core, [_vendor_day("claude", "k1#1", "2026-12-01T00:00:00Z")], ActorMap({}))
+    h.core.m.ledger.write_pending()
+
+    got = c.get("/admin/v1/usage/breakdown?by=principal&days=7&module=channels", headers=H()).json()
+    assert got["module"] == "channels"
+    rows = {(i["key"], i["channel"]): i for i in got["items"]}
+    assert set(rows) == {("svc", "API"), ("svc", "IDE")}
+    assert (rows[("svc", "API")]["calls"], rows[("svc", "API")]["cost_micros"]) == (2, 150)
+    assert (rows[("svc", "IDE")]["calls"], rows[("svc", "IDE")]["cost_micros"]) == (1, 50)
+
+    # The channel rows add up to the governed row: same calls, same figures, nothing new.
+    gov = c.get("/admin/v1/usage/breakdown?by=principal&days=7", headers=H()).json()["items"]
+    (g,) = [i for i in gov if i["key"] == "svc"]
+    assert sum(r["calls"] for r in rows.values()) == g["calls"]
+    assert sum(r["cost_micros"] for r in rows.values()) == g["cost_micros"]
+    assert sum(r["tokens_in"] for r in rows.values()) == g["tokens_in"]
+    assert sum(r["tokens_out"] for r in rows.values()) == g["tokens_out"]
+    assert c.get("/admin/v1/usage/breakdown?module=channels", headers={}).status_code == 401
+
+
+def _register_person(h: CaptainCoreHarness, secret: str, person_id: str, name: str) -> None:
+    """A real person: a USER principal whose id is their email and who has a display name."""
+    from captain.core.identity.model import PrincipalRecord
+
+    h.register_key(
+        secret, make_context(person_id, RiskTier.TIER_3, AutonomyLevel.A2, PrincipalType.USER)
+    )
+    h.built.infra.identity_store.put_principal(
+        PrincipalRecord(
+            id=person_id, type="USER", org_id="org-1", display_name=name, team_id="team-1"
+        )
+    )
+
+
+def test_consumption_tells_people_from_apps_by_principal_type_and_names_them(env: Any) -> None:
+    from captain.core.models import Channel
+
+    h, c = env
+    _register_person(h, "ravi", "ravi@corp.example", "Ravi")
+    _settle_on(h, Channel.API, 200, "ravi")
+    _settle_on(h, Channel.API, 120)  # `svc`, an APPLICATION whose id has no "app:" prefix
+    h.core.m.ledger.write_pending()
+    g = c.get("/admin/v1/usage/consumption", headers=H()).json()["groups"]
+    assert [(i["key"], i["name"]) for i in g["people"]["items"]] == [("ravi@corp.example", "Ravi")]
+    assert [i["key"] for i in g["apps"]["items"]] == ["svc"]
+
+
+def test_consumption_without_principal_types_still_reads_the_app_prefix() -> None:
+    from datetime import UTC, datetime
+
+    from captain.api.consumption import consumption
+
+    rows = [("alice", 1, 5, 5, 10, 0, 0), ("app:crm", 2, 5, 5, 20, 0, 0)]
+    out = consumption([], lambda by, since: rows if by == "principal" else [], datetime.now(UTC))
+    assert [i["key"] for i in out["groups"]["people"]["items"]] == ["alice"]
+    assert [i["key"] for i in out["groups"]["apps"]["items"]] == ["app:crm"]
+
+
+def test_usage_breakdown_says_what_each_principal_is_and_counts_stops_with_no_person(
+    env: Any,
+) -> None:
+    from captain.core.models import (
+        Channel,
+        CoverageClass,
+        DecisionType,
+        EventType,
+        ReasonCode,
+        UsageEvent,
+    )
+
+    h, c = env
+    _register_person(h, "ravi", "ravi@corp.example", "Ravi")
+    activity(h)
+    _settle_on(h, Channel.API, 200, "ravi")
+    # A call stopped because the key was wrong: nobody can be named for it.
+    h.core.m.ledger.enqueue(
+        UsageEvent(
+            trace_id="t-x",
+            event_type=EventType.CALL_REFUSED,
+            channel=Channel.API,
+            coverage=CoverageClass.GOVERNED,
+            principal_id=None,
+            register_id=None,
+            decision=DecisionType.BLOCK,
+            reason_code=ReasonCode.AUTH_INVALID,
+        )
+    )
+    h.core.m.ledger.write_pending()
+    d = c.get("/admin/v1/usage/breakdown?by=principal&days=7", headers=H()).json()
+    rows = {i["key"]: i for i in d["items"]}
+    assert (rows["ravi@corp.example"]["type"], rows["ravi@corp.example"]["name"]) == (
+        "USER",
+        "Ravi",
+    )
+    assert rows["svc"]["type"] == "APPLICATION"
+    assert d["unattributed_refused"] == 1
+    # Another grouping has no person to name, so it reports no unattributed stops.
+    p = c.get("/admin/v1/usage/breakdown?by=project&days=7", headers=H()).json()
+    assert p["unattributed_refused"] == 0 and all("type" not in i for i in p["items"])
+
+
+def test_overview_ai_calls_are_settled_calls_not_stopped_ones_or_vendor_days(env: Any) -> None:
+    from captain.integrations.telemetry.base import ActorMap, import_records
+
+    h, c = env
+    activity(h)  # one settled call and one refused call
+    before = c.get("/admin/v1/overview?days=7", headers=H()).json()
+    assert before["ai_calls"] == 1  # the settled call only
+    assert sum(d["ai_calls"] for d in before["daily"]) == 1  # and so is each day's count
+    assert before["governed_calls"] > before["ai_calls"]  # it also counts the stopped call
+    import_records(h.core, [_vendor_day("claude", "k1#1", "2026-12-01T00:00:00Z")], ActorMap({}))
+    h.core.m.ledger.write_pending()
+    after = c.get("/admin/v1/overview?days=7", headers=H()).json()
+    assert after["ai_calls"] == 1  # a vendor's daily total is not one call
+
+
+def test_activity_writes_a_persons_name_not_their_id(env: Any) -> None:
+    from captain.core.models import Channel
+
+    h, c = env
+    _register_person(h, "ravi", "ravi@corp.example", "Ravi")
+    _settle_on(h, Channel.API, 200, "ravi")
+    h.core.m.ledger.write_pending()
+    items = c.get("/admin/v1/events?days=7&kind=calls", headers=H()).json()["items"]
+    mine = [i for i in items if i["principal_id"] == "ravi@corp.example"]
+    assert mine, items
+    assert all("Ravi" in i["headline"] and "ravi@corp.example" not in i["headline"] for i in mine)
+    assert all(i["who"] == "Ravi" for i in mine)

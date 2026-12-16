@@ -43,10 +43,15 @@ from captain.api.admin_queries import (
     AdminQueries,
     ResolvingQueries,
     alert_view,
+    browser_usage_by_dimension,
+    browser_usage_detail,
+    browser_usage_from_entries,
+    browser_usage_total,
     event_view,
     key_view,
     principal_view,
     same_team,
+    usage_channels_by_dimension,
 )
 from captain.api.admin_sso import LOGIN_TTL_S, CsrfError, LoginCookie, SsoError, SsoService
 from captain.api.consumption import consumption
@@ -57,6 +62,7 @@ from captain.api.org import InMemoryOrganizationStore, InviteService, Organizati
 from captain.api.signin_mail import SignInMailer
 from captain.api.sso_live import LiveSso
 from captain.api.state import InMemoryStateStore
+from captain.api.vendor_usage import vendor_usage_from_entries
 from captain.core.admin import AdminActor, AdminService
 from captain.core.attributes import (
     RESERVED_PERSON_KEYS,
@@ -67,7 +73,7 @@ from captain.core.attributes import (
 from captain.core.budget.model import BudgetDefinition, Period, RateLimitDefinition
 from captain.core.context.service import Application, ControlDowngradeError, Project
 from captain.core.decision_api import AuthenticationError, CoreError
-from captain.core.engine import admin_event
+from captain.core.engine import admin_event, exemption_allowed
 from captain.core.factory import BuiltCore
 from captain.core.identity.killswitch import KillScope
 from captain.core.identity.model import PrincipalRecord
@@ -105,7 +111,13 @@ from captain.core.reporting.monthly import (
 from captain.core.reporting.vendor_risk import FIELDS, vendor_rows
 from captain.core.secrets_store import SecretsService
 from captain.core.usage.pricing import ModelPrice
-from captain.core.usage.reports import chargeback, settled_costs, to_csv
+from captain.core.usage.reports import chargeback, cost_unavailable, settled_costs, to_csv
+from captain.integrations.telemetry.vendor_rollup import (
+    LOGICAL_KEY,
+    canonical_tokens,
+    from_event,
+    newest_revisions,
+)
 
 log = logging.getLogger("captain.admin")
 
@@ -117,7 +129,9 @@ def _csv_cell(v: Any) -> Any:
     return "" if v is None else v
 
 
-CALL_EVENTS = {"call.allowed", "call.masked", "call.refused", "call.observed", "tool.held"}
+CALL_EVENTS = {
+    "call.allowed", "call.masked", "call.refused", "call.observed", "tool.held",
+}  # fmt: skip
 EVAL_EVENTS = {"evaluation.scored", "evaluation.failed"}
 ADMIN_EVENTS = {
     "key.issued",
@@ -157,6 +171,10 @@ class IssueKeyBody(_Body):
     environment: Environment
     ttl_days: int | None = Field(default=None, gt=0, le=365)
     label: str = Field(default="", max_length=200)
+    # "API" or "SDK" registers the key for that integration so content inspection can be
+    # skipped (only when the release gate is on). Empty = a normal, inspected key.
+    channel: Channel | None = None
+    approval_ref: str = Field(default="", max_length=200)
 
 
 class PriceBody(_Body):
@@ -262,6 +280,8 @@ def _join_costs(items: list[dict[str, Any]], usage: list[Any]) -> None:
     by_req: dict[str, Any] = {}
     for u in usage:
         rid = u.body.get("request_id")
+        if u.event_type == "usage.settled" and u.body.get("channel") == "BROWSER":
+            continue  # a web-chat usage record has no priced usage: nothing was charged
         if rid and (rid not in by_req or u.event_type == "usage.settled"):
             by_req[rid] = u  # a settled cost wins over a release
     seen: set[str] = set()
@@ -274,6 +294,7 @@ def _join_costs(items: list[dict[str, Any]], usage: list[Any]) -> None:
         cost = u.body.get("usage") or {}
         i["charge"] = "charged" if u.event_type == "usage.settled" else "not_charged"
         i["cost_micros"] = cost.get("cost")
+        i["provider"] = cost.get("provider")
         i["usage_source"] = cost.get("source")
         i["input_tokens"] = (cost.get("usage") or {}).get("input_tokens")
         i["output_tokens"] = (cost.get("usage") or {}).get("output_tokens")
@@ -453,7 +474,25 @@ def create_admin_app(
             allow_credentials=False,
         )
     core = built.core
-    admin = AdminService(core, built.register, built.infra.budget_catalog)  # type: ignore[arg-type]
+    admin = AdminService(
+        core, built.register, built.infra.budget_catalog,  # type: ignore[arg-type]
+        built.alert_service.raise_alert,
+    )  # fmt: skip
+
+    def key_json(k: Any) -> dict[str, Any]:
+        """A key as the console shows it. `channel` is what the key was registered for;
+        `content_checks` is what happens to its content now (the release gate and the
+        register entry decide), so the two are never confused."""
+        v = key_view(k)
+        if k.channel is None:
+            v["content_checks"] = "normal"
+        else:
+            entry = built.register.get(k.register_id)
+            off = entry is not None and exemption_allowed(core.m.inspection_exempt_keys, entry)
+            v["content_checks"] = "not_checked" if off else "checked"
+        out: dict[str, Any] = _iso(v)
+        return out
+
     # Erasure (ADR-005): the ledger stores pseudonyms; every view shows people again (or
     # "erased subject"), except the evidence export, which ships the signed bodies as stored.
     raw_queries = queries
@@ -583,6 +622,8 @@ def create_admin_app(
             "id": a.id,
             "roles": sorted(a.roles),
             "permissions": sorted(p.value for p in permissions_for(a.roles)),
+            # Whether keys registered for an API or SDK may skip content checks (default no).
+            "inspection_exempt_keys": core.m.inspection_exempt_keys,
         }
 
     # ------------------------------------------------------------- overview
@@ -596,9 +637,9 @@ def create_admin_app(
         risk: Counter[Any] = Counter()
         by_model: Counter[str] = Counter()
         daily: dict[str, dict[str, int]] = defaultdict(
-            lambda: {"calls": 0, "refused": 0, "spend_micros": 0}
+            lambda: {"calls": 0, "ai_calls": 0, "refused": 0, "spend_micros": 0}
         )
-        spend = est = tokens_in = tokens_out = answers_flagged = 0
+        spend = est = tokens_in = tokens_out = answers_flagged = ai_calls = 0
         for (
             day,
             etype,
@@ -607,7 +648,7 @@ def create_admin_app(
             cov,
             risk_level,
             model,
-            source,
+            cost_basis,
             n,
             cost,
             tin,
@@ -623,25 +664,41 @@ def create_admin_app(
                     daily[day]["refused"] += n
             elif etype == "answer.flagged":
                 answers_flagged += n
-            elif etype == "usage.settled":
+            elif etype == "usage.settled" and cost_basis:
+                # Records without a priced usage (browser prompt counts) are not governed spend.
+                ai_calls += n
+                daily[day]["ai_calls"] += n
                 spend += cost
-                if source != "PROVIDER_REPORTED":
+                if cost_basis != "CALCULATED":
                     est += cost
                 tokens_in += tin
                 tokens_out += tout
                 daily[day]["spend_micros"] += cost
                 by_model[str(model or "unknown")] += cost
         p50, p95 = queries.latency_percentiles(since, until)
+        browser = browser_usage_total(queries.events(since, until))
         return {
             "period_days": days,
+            # Every call Captain decided (allowed, masked, stopped, held): the number behind
+            # the policy and coverage views.
             "governed_calls": coverage.get("GOVERNED", 0),
+            # AI calls as every page counts them: model calls that went through and were
+            # settled. Stopped calls are counted under "Stopped", browser prompts under
+            # "browser"; none of those is in this number.
+            "ai_calls": ai_calls,
             "observed_events": coverage.get("OBSERVED", 0),
             "decisions": {k: v for k, v in decisions.items() if k},
             "refusals_by_reason": dict(refusals.most_common()),
             "risk_levels": {k: v for k, v in risk.items() if k},
             "spend_micros": spend,
             "estimated_spend_micros": est,
-            "tokens": {"input": tokens_in, "output": tokens_out},
+            "tokens": {
+                "input": tokens_in,
+                "output": tokens_out,
+                # Part of the totals above that Captain counted, not the provider.
+                "estimated": sum(queries.estimated_tokens_by("model", since, until).values()),
+            },
+            "browser": browser,
             "latency_ms": {"p50": p50, "p95": p95},
             "spend_by_model": dict(by_model.most_common(10)),
             "daily": [{"day": k, **v} for k, v in sorted(daily.items())],
@@ -653,23 +710,89 @@ def create_admin_app(
                 "governed": "Routed through Captain; policy enforced before the call.",
                 "observed": "Reported after the fact by telemetry; no pre-enforcement.",
                 "estimated_spend": (
-                    "Cost computed from text length when the provider did not report usage."
+                    "Cost that is not exact: counted from text length when the provider "
+                    "did not report usage, or missing a cache count or price it depends on."
+                ),
+                "browser": (
+                    "Browser extension prompts, counted by Captain. Not spend and not part "
+                    "of the figures above: tokens and cost come only from AI vendor reports."
                 ),
             },
         }
 
     # ------------------------------------------------------------- breakdown
+    def principal_index() -> dict[str, tuple[str, str]]:
+        """Principal id -> (type, display name): who is a person and who is an app, and the
+        name every page shows for them, so no page has to guess from the id."""
+        return {p.id: (p.type, p.display_name) for p in queries.principals()}
+
+    def shown_names() -> dict[str, str]:
+        """Principal id -> the name to write in a sentence, only where it differs from the id."""
+        return {i: n for i, (_t, n) in principal_index().items() if n and n != i}
+
     @app.get("/admin/v1/usage/breakdown")
     def usage_breakdown(
         a: Actor,
-        by: str = Query("principal", pattern="^(principal|project|app|cost_centre|team|model)$"),
+        by: str = Query(
+            "principal", pattern="^(principal|project|app|cost_centre|team|model|provider)$"
+        ),
         days: int = Query(30, ge=1, le=366),
+        module: str | None = Query(None, pattern="^(browser|browser_detail|vendor|channels)$"),
+        tz_offset_minutes: int = Query(0, ge=-840, le=840),
+        period: str = Query("day", pattern="^(day|week|month|all)$"),
+        group: str = Query("employee", pattern="^(employee|model)$"),
     ) -> dict[str, Any]:
         """Governed usage grouped by person, project, application, cost centre, team or model.
         Built from settled calls (each carries the scopes it was charged to); refusals are
-        counted per person only, because a refusal happens before a project is charged."""
+        counted per person only, because a refusal happens before a project is charged.
+        `browser_items` carries the browser extension's prompt counts for the same grouping,
+        apart from the governed rows (see `browser_usage_by_dimension`).
+
+        `module=browser` instead returns the browser extension's usage per employee with a
+        per-platform breakdown: prompts, allowed, blocked and submitted. These are counts
+        Captain recorded, kept apart from the governed spend above. The extension has no token
+        or cost figure: only the AI vendor's own usage report has them. Each employee also
+        has a `daily` list; `tz_offset_minutes` (IST = 330) decides where a day starts."""
         can(a, Permission.USAGE_READ)
         since, until = _period(days)
+        if module == "vendor":
+            # Vendor-reported tokens and cost (Claude Enterprise): actual figures, never mixed
+            # into the governed rows, newest revision of each day only.
+            return vendor_usage_from_entries(queries.events(since, until), days, period, group)
+        if module == "browser":
+            names = {p.id: p.display_name for p in queries.principals()}
+            return {
+                "module": "browser",
+                "period_days": days,
+                "day_offset_minutes": tz_offset_minutes,
+                "basis": "recorded counts only; no token or cost figures",
+                "employees": browser_usage_from_entries(
+                    queries.events(since, until), names, tz_offset_minutes
+                ),
+            }
+        if module == "channels":
+            # Which channel each person/team/model's governed usage came through. Same calls
+            # and figures as the governed rows; nothing is added to totals or share.
+            return {
+                "module": "channels",
+                "by": by,
+                "period_days": days,
+                "items": usage_channels_by_dimension(queries.events(since, until), by)[:500],
+            }
+        if module == "browser_detail":
+            detail = browser_usage_detail(queries.events(since, until), by)
+            if by == "principal":
+                index = principal_index()
+                for row in detail:
+                    kind, name = index.get(str(row["key"]), (None, None))
+                    row["type"], row["name"] = kind, name
+            return {
+                "module": "browser_detail",
+                "period_days": days,
+                "basis": "recorded counts only; no token or cost figures",
+                "truncated": len(detail) > 500,
+                "items": detail[:500],
+            }
         rows: dict[str, dict[str, Any]] = {}
         for key, calls, tin, tout, cost, est_cost, refused in queries.usage_by(by, since, until):
             rows[key] = {
@@ -680,12 +803,45 @@ def create_admin_app(
                 "estimated_cost_micros": est_cost,
                 "refused": refused,
             }
+        for key, n in queries.estimated_tokens_by(by, since, until).items():
+            if key in rows:
+                rows[key]["estimated_tokens"] = n
+        for r in rows.values():
+            r.setdefault("estimated_tokens", 0)
         total = sum(r["cost_micros"] for r in rows.values())
+        index = principal_index() if by == "principal" else {}
         items = [
-            {"key": k, **r, "share_pct": round(100 * r["cost_micros"] / total, 1) if total else 0.0}
+            {
+                "key": k,
+                # What the principal is and what it is called: the console uses these to tell
+                # people from apps, and to show one name for one person on every page.
+                **({"type": index[k][0], "name": index[k][1]} if k in index else {}),
+                **r,
+                "share_pct": round(100 * r["cost_micros"] / total, 1) if total else 0.0,
+            }
             for k, r in sorted(rows.items(), key=lambda kv: (-kv[1]["cost_micros"], kv[0]))
         ][:100]
-        return {"by": by, "period_days": days, "total_cost_micros": total, "items": items}
+        events_in_period = queries.events(since, until)
+        return {
+            "by": by,
+            "period_days": days,
+            "total_cost_micros": total,
+            "items": items,
+            # Stopped calls that no row can show because Captain could not tell who made them
+            # (a missing or wrong key): they are in Overview's "Stopped", not in any person's.
+            "unattributed_refused": (
+                sum(
+                    1
+                    for e in events_in_period
+                    if e.event_type == "call.refused" and not e.body.get("principal_id")
+                )
+                if by == "principal"
+                else 0
+            ),
+            # Browser counts sit beside the governed rows, never inside them: they carry no
+            # cost, so they add nothing to cost, share or totals above.
+            "browser_items": browser_usage_by_dimension(events_in_period, by)[:100],
+        }
 
     # ----------------------------------------------------------------- policy
     @app.get("/admin/v1/policy")
@@ -776,13 +932,27 @@ def create_admin_app(
     @app.get("/admin/v1/usage/breakdown.csv", response_model=None)
     def usage_breakdown_csv(
         a: Actor,
-        by: str = Query("principal", pattern="^(principal|project|app|cost_centre|team|model)$"),
+        by: str = Query(
+            "principal", pattern="^(principal|project|app|cost_centre|team|model|provider)$"
+        ),
         days: int = Query(30, ge=1, le=366),
+        include: str | None = Query(None, pattern="^browser$"),
     ) -> Response:
         data = usage_breakdown(a, by, days)
         fields = ["key", "calls", "refused", "tokens_in", "tokens_out", "cost_micros",
-                  "estimated_cost_micros", "share_pct"]  # fmt: skip
-        return _csv(f"captain-usage-by-{by}.csv", data["items"], fields)
+                  "estimated_cost_micros", "share_pct", "estimated_tokens"]  # fmt: skip
+        rows = data["items"]
+        if include == "browser":
+            # Same rows as the page's Browser adapter section (all of them, not the first 500).
+            # Every column is a recorded count; the browser has no token or cost columns.
+            since, until = _period(days)
+            fields += ["section", "platform", "module", "prompts", "allowed", "blocked",
+                       "submitted"]  # fmt: skip
+            rows = [{**r, "section": "governed"} for r in rows] + [
+                {**r, "section": "browser"}
+                for r in browser_usage_detail(queries.events(since, until), by)
+            ]
+        return _csv(f"captain-usage-by-{by}.csv", rows, fields)
 
     # ------------------------------------------------------------- vendor risk
     @app.get("/admin/v1/vendor-risk")
@@ -814,9 +984,11 @@ def create_admin_app(
         data = events(a, days, kind, decision, principal_id, register_id, 1000, 0)
         fields = ["recorded_at", "who", "headline", "outcome", "why", "category",
                   "event_type", "channel", "coverage", "principal_id",
-                  "register_id", "decision", "reason_code", "policy_version", "model", "tool",
-                  "risk_level", "cost_micros", "input_tokens", "output_tokens", "request_id",
-                  "trace_id"]  # fmt: skip
+                  "register_id", "decision", "reason_code", "policy_version", "model", "provider",
+                  "tool", "risk_level", "inspection", "cost_micros", "input_tokens",
+                  "output_tokens", "request_id", "trace_id", "usage_source", "cost_basis",
+                  "cached_input_tokens", "cache_write_tokens", "reasoning_tokens",
+                  "usage_outcome"]  # fmt: skip
         return _csv("captain-events.csv", data["items"], fields)
 
     # --------------------------------------------------------------- coverage
@@ -859,7 +1031,9 @@ def create_admin_app(
             "note": (
                 "Governed: Captain decided before the call. Observed: reported afterwards by "
                 "a vendor or hook. Bypass detected: seen going around Captain (needs the "
-                "discovery sources; none are connected unless listed on the Observed page)."
+                "discovery sources; none are connected unless listed on the Observed page). "
+                "A vendor's daily usage totals are not individual calls and are counted on the "
+                "Observed page, not here."
             ),
         }
 
@@ -923,13 +1097,20 @@ def create_admin_app(
         since, until = _period(366)
         by_source: dict[str, dict[str, Any]] = {}
         actors: dict[tuple[str, str], dict[str, Any]] = {}
-        daily: dict[str, dict[str, int]] = defaultdict(lambda: {"events": 0, "cost_micros": 0})
+        daily: dict[str, dict[str, int]] = defaultdict(
+            lambda: {"events": 0, "cost_micros": 0, "cost_events": 0}
+        )
         governed = 0
-        for e in queries.events(since, until):
-            b = e.body
-            u = b.get("usage") or {}
+        # A vendor may revise a day it already reported. Every revision stays in the ledger;
+        # the one shared rule keeps only the newest revision of each vendor/logical key.
+        events = newest_revisions(queries.events(since, until))
+        for e in events:
+            u = e.body.get("usage") or {}
             if e.event_type == "usage.settled" and e.recorded_at.date().isoformat() >= since_day:
                 governed += int(u.get("cost") or 0)
+        for e in events:
+            b = e.body
+            u = b.get("usage") or {}
             if b.get("coverage") != "OBSERVED" or e.event_type not in (
                 "call.observed",
                 "tool.executed",
@@ -945,11 +1126,18 @@ def create_admin_app(
             )
             who = str(b.get("principal_id") or "unattributed")
             tok = u.get("usage") or {}
-            cost, t_in, t_out = (
-                int(u.get("cost") or 0),
-                int(tok.get("input_tokens") or 0),
-                int(tok.get("output_tokens") or 0),
+            no_cost = cost_unavailable(b)
+            cost = 0 if no_cost else int(u.get("cost") or 0)
+            day_row = (
+                from_event(b.get("principal_id"), b.get("model"), d)
+                if d.get(LOGICAL_KEY) and "v_tokens_reported" in d
+                else None
             )
+            if day_row is not None:  # a vendor day: read its facts so every build agrees
+                t_in, t_out = canonical_tokens(day_row)
+            else:
+                t_in, t_out = tok.get("input_tokens"), tok.get("output_tokens")
+            t_in, t_out = int(t_in or 0), int(t_out or 0)
             mapped = d.get("principal_mapped") is not False
             s = by_source.setdefault(
                 source,
@@ -961,6 +1149,7 @@ def create_admin_app(
                     "tokens_in": 0,
                     "tokens_out": 0,
                     "cost_micros": 0,
+                    "cost_events": 0,
                     "first_day": day,
                     "last_day": day,
                     "_who": set(),
@@ -971,6 +1160,7 @@ def create_admin_app(
             s["tokens_in"] += t_in
             s["tokens_out"] += t_out
             s["cost_micros"] += cost
+            s["cost_events"] += not no_cost
             s["first_day"], s["last_day"] = min(s["first_day"], day), max(s["last_day"], day)
             s["_who"].add(who)
             x = actors.setdefault(
@@ -983,18 +1173,34 @@ def create_admin_app(
                     "tokens_in": 0,
                     "tokens_out": 0,
                     "cost_micros": 0,
+                    "cost_events": 0,
                 },
             )
             x["events"] += 1
             x["tokens_in"] += t_in
             x["tokens_out"] += t_out
             x["cost_micros"] += cost
+            x["cost_events"] += not no_cost
             daily[day]["events"] += 1
             daily[day]["cost_micros"] += cost
+            daily[day]["cost_events"] += not no_cost
         sources = sorted(by_source.values(), key=lambda s: -s["events"])
         for s in sources:
             s["principals"] = len(s.pop("_who"))
         top = sorted(actors.values(), key=lambda x: (-x["cost_micros"], -x["events"]))[:25]
+
+        def cost_view(row: dict[str, Any]) -> None:
+            """cost_micros is None when no event reported a cost (N/A, not $0); cost_partial
+            when only some did, so the figure is a lower bound. A reported zero stays 0."""
+            n = row.pop("cost_events")
+            row["cost_partial"] = 0 < n < row["events"]
+            if n == 0:
+                row["cost_micros"] = None
+
+        day_rows = [{"day": k, **v} for k, v in sorted(daily.items())]
+        for row in (*sources, *top, *day_rows):
+            cost_view(row)
+        reported = [r["cost_micros"] for r in sources if r["cost_micros"] is not None]
         return {
             "period_days": days,
             "totals": {
@@ -1004,12 +1210,14 @@ def create_admin_app(
                 "unmapped_events": sum(s["unmapped_events"] for s in sources),
                 "tokens_in": sum(s["tokens_in"] for s in sources),
                 "tokens_out": sum(s["tokens_out"] for s in sources),
-                "cost_micros": sum(s["cost_micros"] for s in sources),
+                "cost_micros": sum(reported) if reported else None,
+                "cost_partial": any(r["cost_partial"] for r in sources)
+                or (bool(reported) and len(reported) < len(sources)),
             },
             "governed_spend_micros": governed,
             "by_source": sources,
             "actors": top,
-            "daily": [{"day": k, **v} for k, v in sorted(daily.items())],
+            "daily": day_rows,
             "note": (
                 "Observed usage is reported by vendors or coding tools after the fact. Captain "
                 "did not route it and could not have stopped it. It is not part of governed spend "
@@ -1043,7 +1251,8 @@ def create_admin_app(
         total, rows = queries.events_page(
             since, until, types, decision, principal_id, register_id, limit, offset
         )
-        items = [_iso(event_view(e)) for e in rows]
+        names = shown_names()
+        items = [_iso(event_view(e, names)) for e in rows]
         if kind == "calls":
             ids = {i["request_id"] for i in items if i.get("request_id")}
             _, flagged = queries.events_page(
@@ -1072,7 +1281,8 @@ def create_admin_app(
         ]
         if not rows:
             raise HTTPException(404, {"error": "NOT_FOUND"})
-        return {"request_id": str(request_id), "events": [_iso(event_view(e)) for e in rows]}
+        names = shown_names()
+        return {"request_id": str(request_id), "events": [_iso(event_view(e, names)) for e in rows]}
 
     @app.get("/admin/v1/requests/{request_id}/input")
     def request_input(a: Actor, request_id: UUID) -> dict[str, Any]:
@@ -1097,7 +1307,7 @@ def create_admin_app(
     @app.get("/admin/v1/keys")
     def keys(a: Actor, principal_id: str | None = None) -> list[dict[str, Any]]:
         can(a, Permission.KEYS_READ)
-        return [_iso(key_view(k)) for k in queries.keys(principal_id)]
+        return [key_json(k) for k in queries.keys(principal_id)]
 
     def ensure_key_context(a: AdminActor, pid: str, body: IssueKeyBody) -> tuple[str, str]:
         """A key belongs to a project and an application tied to its AI use. The console
@@ -1161,9 +1371,11 @@ def create_admin_app(
             body.environment,
             timedelta(days=body.ttl_days) if body.ttl_days else None,
             body.label,
+            body.channel,
+            body.approval_ref,
         )
         return {
-            "key": _iso(key_view(issued.record)),
+            "key": key_json(issued.record),
             "raw_key": issued.raw_key,
             "notice": "Copy this key now. It is shown only once and cannot be recovered.",
         }
@@ -1226,7 +1438,7 @@ def create_admin_app(
     def rotate_key(a: Actor, key_id: str) -> dict[str, Any]:
         new = admin.rotate_key(a, key_id)
         return {
-            "key": _iso(key_view(new.record)),
+            "key": key_json(new.record),
             "raw_key": new.raw_key,
             "notice": "Copy this key now. It is shown only once and cannot be recovered.",
         }
@@ -1275,6 +1487,7 @@ def create_admin_app(
             [budget_view(d) for d in queries.budget_definitions()],
             lambda by, since: queries.usage_by(by, since, now + timedelta(seconds=1)),
             now,
+            principals=principal_index(),
         )
 
     @app.put("/admin/v1/budgets")
@@ -1474,7 +1687,7 @@ def create_admin_app(
     def set_price(a: Actor, alias: str, body: PriceBody) -> dict[str, str]:
         can(a, Permission.REGISTER_WRITE)
         cat, reg = core.m.prices, core.m.registry
-        model = reg.usable_model(alias) if reg else None
+        model = None if reg is None else reg.usable_model(alias)
         if cat is None or model is None:
             raise HTTPException(404, {"error": "NOT_FOUND", "message": "no such enabled model"})
         now = datetime.now(UTC)
@@ -1483,7 +1696,8 @@ def create_admin_app(
             return None if v is None else round(v * 1_000_000)
 
         price = ModelPrice(
-            alias, model.provider_id, "console-" + now.strftime("%Y%m%d%H%M%S%f"),
+            alias, model.provider_id,
+            "console-" + now.strftime("%Y%m%d%H%M%S%f"),
             now - timedelta(seconds=1), micro(body.input_usd_per_m) or 0,
             micro(body.output_usd_per_m) or 0,
             cached_input_per_m=micro(body.cached_input_usd_per_m),

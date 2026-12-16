@@ -100,9 +100,11 @@ def test_export_verifies_for_each_framework(ledger, fw: str) -> None:  # type: i
 def test_eu_ai_act_controls_have_evidence(ledger) -> None:  # type: ignore[no-untyped-def]
     _, store = ledger
     pkg = export_evidence(store.rows, "EU_AI_ACT", START, END)
+    import csv
+
     counts = {
-        r.split(",")[0]: int(r.split(",")[-3])
-        for r in pkg.files["controls.csv"].decode().splitlines()[1:]
+        r["control_id"]: int(r["evidence_events"])
+        for r in csv.DictReader(io.StringIO(pkg.files["controls.csv"].decode()))
     }
     assert counts["ART12"] > 0 and counts["ART14"] > 0  # logging + human oversight evidenced
 

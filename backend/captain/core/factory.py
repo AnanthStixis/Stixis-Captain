@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from captain.core.addresses import AddressStore, AddressWatch, InMemoryAddressStore
 from captain.core.alerts import (
     Alert,
     AlertService,
@@ -65,6 +66,7 @@ from captain.core.policy.company import (
     PolicySettingsStore,
 )
 from captain.core.policy.opa import PolicyEngine
+from captain.core.purpose.base import PurposeClassifier
 from captain.core.registry.service import RegistryService
 from captain.core.rejected import RejectedLog, RejectedStore
 from captain.core.scrub import InMemoryScrubber, Scrubber
@@ -102,6 +104,9 @@ class CoreInfra:
     ledger_store: LedgerStore = field(default_factory=InMemoryLedgerStore)
     worm: WormStore = field(default_factory=InMemoryWormStore)
     banned_terms: tuple[str, ...] = ()
+    # Purpose governance for the browser channel. None = off. Swap in any PurposeClassifier
+    # (rules today, a model later): nothing else in the Core changes.
+    purpose: PurposeClassifier | None = None
     work_terms: tuple[str, ...] = ()  # the company's own words, counted as work
     answer_check: bool = True  # log answers that may be made up
     answer_block: bool = False  # withhold answers the judge finds unsupported
@@ -134,8 +139,12 @@ class CoreInfra:
     policy_settings: PolicySettingsStore = field(default_factory=InMemoryPolicySettings)
     policy_documents: PolicyDocumentStore = field(default_factory=InMemoryPolicyDocuments)
     alert_store: AlertStore = field(default_factory=InMemoryAlertStore)
+    address_store: AddressStore = field(default_factory=InMemoryAddressStore)
     notifiers: tuple[Notifier, ...] = (LogNotifier(),)
     alert_recipients: RecipientResolver = lambda a: ()
+    # Release gate: API/SDK-bound keys may skip content inspection. Default off; turning it
+    # on needs architecture-owner approval. Read per call, by issuance and by runtime.
+    inspection_exempt_keys: bool = False
 
 
 @dataclass
@@ -225,6 +234,7 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
         context=ContextService(register, infra.context_store),
         killswitch=KillSwitch(infra.killswitch_store, infra.bus),
         guardrails=guardrails,
+        purpose=infra.purpose,
         company_policy=CompanyPolicy(infra.policy_settings),
         rejected=RejectedLog(
             infra.rejected_store, infra.rejected_wrapper, guardrails, infra.rejected_days,
@@ -256,6 +266,8 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
         )
         if infra.judge is not None and infra.rubric is not None
         else None,
+        addresses=AddressWatch(infra.address_store, infra.pepper, svc.raise_alert),
+        inspection_exempt_keys=infra.inspection_exempt_keys,
         answer_check=infra.answer_check,
         answer_block=infra.answer_block,
     )  # fmt: skip

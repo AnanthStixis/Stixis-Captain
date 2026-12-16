@@ -291,3 +291,78 @@ def test_registry_impact_reaches_real_opa(real) -> None:  # type: ignore[no-unty
         built.core.decide(req.model_copy(update={"context": ctx})).decision
         is DecisionType.REQUIRE_APPROVAL
     )
+
+
+# ---------------------------------------------------------- key-bound channel (real OPA + PG)
+def _bound_setup(built: BuiltCore, tier: RiskTier, channel: Channel = Channel.SDK):  # type: ignore[no-untyped-def]
+    """A register entry of `tier`, one normal key and one key bound to `channel`. The bound
+    key is created straight in the store, as a key issued earlier would be."""
+    ctx_store = built.infra.context_store
+    assert isinstance(ctx_store, PgContextStore)
+    rid = f"AI-bound-{tier.value}"
+    built.register.upsert(
+        RegisterEntry(
+            id=rid, name=rid, risk_tier=tier, autonomy=AutonomyLevel.A2, owner_id="own",
+            cost_centre="CC1", purpose="test", allowed_models=frozenset({"claude-sonnet"}),
+        )
+    )  # fmt: skip
+    ctx_store.put_application(Application(f"app-{rid}", "p1", rid, rid))
+    ids = built.core.m.identity
+    plain = ids.issue_key("svc", rid, "p1", f"app-{rid}", Environment.DEVELOPMENT, None)
+    bound = ids.issue_key(
+        "svc", rid, "p1", f"app-{rid}", Environment.DEVELOPMENT, None, channel=channel
+    )
+    return plain.raw_key, bound.raw_key
+
+
+def _text_call(ctx, text: str) -> GovernanceRequest:  # type: ignore[no-untyped-def]
+    from captain.core.models import ContentRef
+
+    return _model(ctx).model_copy(update={"contents": (ContentRef(text=text),)})
+
+
+SECRET = "my aws key is AKIAIOSFODNN7EXAMPLE and mail jane.doe@example.com"
+
+
+def test_real_bound_key_skips_inspection_through_real_opa_and_postgres(real) -> None:  # type: ignore[no-untyped-def]
+    built, _, _ = real
+    built.core.m.inspection_exempt_keys = True
+    plain_raw, bound_raw = _bound_setup(built, RiskTier.TIER_3)
+    bound = _ctx(built, bound_raw)
+    assert bound.key_channel is Channel.SDK  # survived the PostgreSQL round trip
+    assert _ctx(built, plain_raw).key_channel is None
+    d = built.core.decide(_text_call(bound, SECRET))
+    # Real OPA received risk = null and decided normally (no CONTROL_UNAVAILABLE).
+    assert d.decision is DecisionType.ALLOW and d.reason_code is ReasonCode.ALLOWED
+    assert not d.content_inspected and d.findings == () and d.risk_level is None
+    inspected = built.core.decide(_text_call(_ctx(built, plain_raw), SECRET))
+    assert inspected.content_inspected and inspected.findings and inspected.risk_level is not None
+    assert built.core.m.ledger.write_pending() >= 2
+    assert built.core.m.ledger.verify().ok
+
+
+@pytest.mark.parametrize("tier", [RiskTier.TIER_1, RiskTier.TIER_2])
+def test_real_tier_1_2_bound_key_falls_back_to_inspection(real, tier) -> None:  # type: ignore[no-untyped-def]
+    built, _, _ = real
+    built.core.m.inspection_exempt_keys = True
+    _, bound_raw = _bound_setup(built, tier)  # created directly: issuance would refuse it
+    d = built.core.decide(_text_call(_ctx(built, bound_raw), SECRET))
+    assert d.content_inspected  # Tier 1-2 are inspected: no guard model here, so they fail closed
+    assert (d.decision, d.reason_code) == (DecisionType.BLOCK, ReasonCode.CONTROL_UNAVAILABLE)
+
+
+def test_real_gate_off_inspects_bound_key_again(real) -> None:  # type: ignore[no-untyped-def]
+    built, _, _ = real
+    _, bound_raw = _bound_setup(built, RiskTier.TIER_3)
+    built.core.m.inspection_exempt_keys = False
+    assert built.core.decide(_text_call(_ctx(built, bound_raw), SECRET)).content_inspected
+
+
+def test_real_rotation_keeps_the_binding(real) -> None:  # type: ignore[no-untyped-def]
+    built, _, _ = real
+    built.core.m.inspection_exempt_keys = True
+    _, bound_raw = _bound_setup(built, RiskTier.TIER_3, Channel.API)
+    from captain.core.identity.keys import parse_key
+
+    new = built.core.m.identity.rotate_key(parse_key(bound_raw).key_id)
+    assert _ctx(built, new.raw_key).key_channel is Channel.API

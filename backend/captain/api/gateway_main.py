@@ -9,6 +9,8 @@ idempotency store so several gateway replicas behave as one.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 from pathlib import Path
 
@@ -51,6 +53,10 @@ def create_gateway_app_from_env() -> FastAPI:
         PgStateStore(engine, ttl_s=24 * 3600),
         captain_hosts=hosts,
         desktop_actors=actors,
+        # Same on every replica, derived from the key pepper: no new secret to manage.
+        receipt_key=hmac.new(
+            settings.pepper, b"captain-browser-receipt-v1", hashlib.sha256
+        ).digest(),
         # The same MCP address the console's downloads use (CAPTAIN_PUBLIC_MCP_URL).
         mcp_url=settings_from_env(env)[0].mcp,
     )

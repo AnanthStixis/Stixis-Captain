@@ -51,6 +51,18 @@ def test_pii_detection() -> None:
     assert entities("nothing to see") == set()
 
 
+def test_indian_pan_and_mobile_numbers_are_found_by_shape() -> None:
+    # A PAN is matched by its shape, so a mistyped or test PAN is still masked.
+    assert entities("Customer PAN is ABCDE1234F") == {"IN_PAN"}
+    # A mobile number needs no +91 when it is written as 5+5 or has a phone word before it.
+    assert entities("phone 98765 43210") == {"PHONE_NUMBER"}
+    assert entities("mobile no: 9876543210") == {"PHONE_NUMBER"}
+    # Ordinary numbers and codes are left alone.
+    assert entities("order number 9876543210 shipped") == set()
+    assert entities("ticket ABCDE12345 opened") == set()
+    assert entities("version 1234 5678 released") == set()
+
+
 def test_secret_detection() -> None:
     hits = {
         s.entity for s in SecretDetector().detect("key AKIAABCDEFGHIJKLMNOP and ghp_" + "a" * 36)
@@ -226,6 +238,44 @@ def test_ip_rule_finds_addresses_and_skips_versions_and_placeholders() -> None:
     assert ips("version 1.2.3.4 and v2.0.1.9 and release 3.4.5.6") == []
     assert ips("bind 0.0.0.0 or 127.0.0.1") == []
     assert ips("build 1.2.3.4.5 and 1.2.3.45678") == []
+
+
+def test_aws_secret_key_is_found_only_after_the_words_secret_key() -> None:
+    access = "AKIAIOSFODNN7EXAMPLE"
+    secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"  # AWS's documented example key
+    text = f"access key {access} and secret key {secret}. How do I fix this error?"
+    spans = SecretDetector().detect(text)
+    assert {s.entity for s in spans} == {"AWS_ACCESS_KEY", "AWS_SECRET_KEY"}
+    found = next(s for s in spans if s.entity == "AWS_SECRET_KEY")
+    assert text[found.start : found.end] == secret  # the value only, not the words before it
+    for ok in (
+        "aws_secret_access_key = " + secret,
+        'secret_key: "' + secret + '"',
+        "Secret Key is " + secret,
+    ):
+        assert "AWS_SECRET_KEY" in {s.entity for s in SecretDetector().detect(ok)}
+    # a long random string without the words, or a hash, is not flagged
+    assert SecretDetector().detect("checksum " + secret) == []
+    assert SecretDetector().detect("the secret key is a 40 character value you keep private") == []
+
+
+def test_whole_private_key_and_named_credentials_are_marked() -> None:
+    key = (
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAxyz123abc\nghijkLMNOP\n"
+        "-----END RSA PRIVATE KEY-----"
+    )
+    text = "here is my key:\n" + key + "\nwhy does it fail?"
+    (span,) = [s for s in SecretDetector().detect(text) if s.entity == "PRIVATE_KEY"]
+    assert text[span.start : span.end] == key  # header, body and footer
+    cut = "-----BEGIN PRIVATE KEY-----\nMIIEowIBAAKCAQEAxyz123abcdefg\nhijklmnop0123456789"
+    (span,) = [s for s in SecretDetector().detect(cut) if s.entity == "PRIVATE_KEY"]
+    assert "hijklmnop0123456789" in cut[span.start : span.end]  # no footer: body still masked
+    value = "8f14e45fceea167a5a36dedd4bea2543"
+    for line in (f"api_key = {value}", f'"access_token": "{value}"', f"CLIENT_SECRET={value}"):
+        found = [s for s in SecretDetector().detect(line) if s.entity == "NAMED_SECRET"]
+        assert [line[s.start : s.end] for s in found] == [value]
+    for harmless in ("api_key = YOUR_API_KEY_HERE", "the api key is required", "token = None"):
+        assert SecretDetector().detect(harmless) == []
 
 
 def test_guard_reads_neither_instructions_nor_replies_nor_earlier_turns() -> None:

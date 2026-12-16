@@ -17,6 +17,7 @@ import {
   IconActivity,
   IconAlertTriangle,
   IconBook2,
+  IconBrowser,
   IconRobot,
   IconChartPie,
   IconBox,
@@ -66,6 +67,7 @@ import { C } from "./theme";
 import { AlertsPage } from "./pages/Alerts";
 import { ApprovalsPage } from "./pages/Approvals";
 import { AuditPage } from "./pages/Audit";
+import { BrowserUsagePage } from "./pages/BrowserUsage";
 import { BudgetsPage } from "./pages/Budgets";
 import { EventsPage } from "./pages/Events";
 import { AiKeysPage } from "./pages/AiKeys";
@@ -96,6 +98,35 @@ interface NavItem {
   hidden?: boolean; // not in the side menu or search; links to the page still work
 }
 
+// The pages this dashboard shows, in menu order; the first is the landing page. Every other
+// page stays in the code but is hidden from the menu and its address redirects to the
+// landing page. To bring a page back, add its path here.
+export const SHOWN_PATHS = [
+  "/browser-usage", // landing page stays first
+  "/",              // Overview
+  "/activity",
+  "/usage",         // Usage by…
+  "/coverage",
+  "/agents",
+  "/observed",
+  "/approvals",
+  "/budgets",
+  "/keys",
+  "/ai-keys",
+  "/connect",
+  "/register",
+  "/registry",
+  "/policy",
+  "/killswitch",
+  "/alerts",
+  "/audit",
+  "/users",
+  "/setup",
+];
+
+// Pages kept in the code but not shown in the menu. Remove a path here to show it again.
+const HIDDEN_PATHS = ["/browser-usage"];
+
 export const NAV: NavItem[] = [
   {
     path: "/",
@@ -120,6 +151,14 @@ export const NAV: NavItem[] = [
     icon: IconUsers,
     needs: "usage:read",
     element: <UsageBreakdownPage />,
+  },
+  {
+    path: "/browser-usage",
+    group: "main",
+    label: "Browser usage",
+    icon: IconBrowser,
+    needs: "usage:read",
+    element: <BrowserUsagePage />,
   },
   {
     path: "/approvals",
@@ -602,8 +641,9 @@ export function App() {
     );
   const allowed = NAV.filter(
     (n) =>
-      can(me.data, n.needs) ||
-      (n.path === "/approvals" && can(me.data, "audit:read")),
+      !HIDDEN_PATHS.includes(n.path) &&
+      (can(me.data, n.needs) ||
+        (n.path === "/approvals" && can(me.data, "audit:read"))),
   );
   // Stixis console (control plane): only what a Stixis super admin needs. Everything else
   // governs a company's own AI use and lives in that company's Captain.
@@ -613,7 +653,6 @@ export function App() {
       )
     : allowed;
   const waiting = (pending.data ?? []).filter((t) => t.state === "PENDING").length;
-
   return (
     <Shell
       me={me.data}

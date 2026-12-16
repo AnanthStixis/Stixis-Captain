@@ -634,12 +634,13 @@ def test_usage_for_requests_finds_only_those_requests_costs(pg: Engine) -> None:
 def test_overview_and_usage_aggregates_equal_the_in_python_versions(pg: Engine) -> None:
     from captain.api.admin_queries import (
         PgAdminQueries,
+        estimated_tokens_from_entries,
         latencies_from_entries,
         overview_from_entries,
         percentile,
         usage_from_entries,
     )
-    from captain.core.models import ActualUsage, TokenUsage, UsageSource
+    from captain.core.models import ActualUsage, CostBasis, TokenBasis, TokenUsage, UsageSource
 
     svc, _ = _ledger(pg)
     people = ["u1", "u2", "u3"]
@@ -656,9 +657,15 @@ def test_overview_and_usage_aggregates_equal_the_in_python_versions(pg: Engine) 
                 register_id="AI-1",
                 model=model,
                 usage=ActualUsage(
-                    usage=TokenUsage(input_tokens=10 + i, output_tokens=5 + i),
+                    usage=TokenUsage(
+                        input_tokens=10 + i,
+                        output_tokens=5 + i,
+                        basis={"output_tokens": TokenBasis.ESTIMATED} if i % 6 == 0 else {},
+                    ),
                     source=UsageSource.PROVIDER_REPORTED if i % 5 else UsageSource.ESTIMATED,
                     cost=100 + i,
+                    # i % 4 == 0: a record from before cost_basis existed (judged by source)
+                    cost_basis=(None, CostBasis.CALCULATED, *[CostBasis.ESTIMATED] * 2)[i % 4],
                     price_version="v1",
                     latency_ms=(20 + 7 * i) if i % 4 else None,
                     time_to_first_token_ms=(10 + i) if i % 3 == 0 else None,
@@ -702,9 +709,13 @@ def test_overview_and_usage_aggregates_equal_the_in_python_versions(pg: Engine) 
     t50, t95 = q.latency_percentiles(None, None, "time_to_first_token_ms")
     assert ttft and t50 == pytest.approx(percentile(ttft, 0.5))
     assert t95 == pytest.approx(percentile(ttft, 0.95))
-    for by in ("principal", "project", "app", "cost_centre", "team", "model"):
+    for by in ("principal", "project", "app", "cost_centre", "team", "model", "provider"):
         got = sorted(q.usage_by(by, None, None), key=repr)
         assert got == sorted(usage_from_entries(entries, by), key=repr), by
+        assert q.estimated_tokens_by(by, None, None) == estimated_tokens_from_entries(
+            entries, by
+        ), by
+    assert sum(estimated_tokens_from_entries(entries, "model").values()) > 0
 
 
 def test_admin_queries_keep_the_anchor_so_an_evidence_package_reports_it(pg: Engine) -> None:
@@ -892,3 +903,83 @@ def test_pg_company_store_round_trip(pg: Engine) -> None:
     st.put_channel("early", {"version": "1.0.0"})
     assert st.channels() == {"stable": {"version": "0.9.3"}, "early": {"version": "1.0.0"}}
     assert [d["code"] for d in st.all()] == ["abc", "xyz"]  # channels are not companies
+
+
+def test_browser_events_leave_governed_usage_alone_and_report_the_same_in_pg(pg: Engine) -> None:
+    from typing import Any
+    from uuid import uuid4
+
+    from captain.api.admin_queries import (
+        PgAdminQueries,
+        browser_usage_detail,
+        browser_usage_total,
+        usage_from_entries,
+    )
+    from captain.core.models import ActualUsage, TokenUsage, UsageSource
+
+    dims = ("principal", "project", "app", "cost_centre", "team", "model")
+    svc, _ = _ledger(pg)
+    for i in range(6):  # gateway traffic
+        who = f"u{i % 2}"
+        svc.enqueue(UsageEvent(
+            trace_id=f"g{i}", event_type=EventType.USAGE_SETTLED, channel=Channel.API,
+            coverage=CoverageClass.GOVERNED, principal_id=who, register_id="AI-1",
+            model="claude-sonnet",
+            usage=ActualUsage(
+                usage=TokenUsage(input_tokens=10 + i, output_tokens=5 + i),
+                source=UsageSource.PROVIDER_REPORTED, cost=100 + i, price_version="v1",
+                latency_ms=20, provider="mock",
+            ),
+            details={"scopes": f"org:o,project:p{i % 2},app:a1,principal:{who},model:claude-sonnet"},
+        ))  # fmt: skip
+    svc.write_pending()
+    q = PgAdminQueries(pg)
+    before = {by: sorted(q.usage_by(by, None, None), key=repr) for by in dims}
+
+    def browser(etype: Any, rid: Any, who: str, platform: str, **d: Any) -> None:
+        svc.enqueue(UsageEvent(
+            trace_id=uuid4().hex, request_id=rid, event_type=etype, channel=Channel.BROWSER,
+            coverage=CoverageClass.GOVERNED, principal_id=who, register_id="AI-1",
+            details={"platform": platform, **d},
+        ))  # fmt: skip
+
+    ids = {n: uuid4() for n in ("r1", "r2", "r3", "r4", "r5", "r6")}
+    base = {"basis": "submitted"}
+    sc_a = "org:o,team:t1,project:p1,app:app-a,principal:emp-a"
+    plan = [  # the same six requests as tests/unit/test_browser_usage_detail.py
+        ("r1", "emp-a", "chatgpt", True, True, sc_a),
+        ("r2", "emp-a", "chatgpt", True, True, sc_a),
+        ("r3", "emp-a", "gemini", True, True, sc_a),
+        ("r4", "emp-b", "chatgpt", False, False, None),
+        ("r5", "emp-b", "chatgpt", True, True, None),
+        ("r6", "emp-b", "chatgpt", True, True, "org:o,team:t2,principal:emp-b"),
+    ]
+    for n, who, platform, ok, was_sent, scopes in plan:
+        browser(EventType.CALL_ALLOWED if ok else EventType.CALL_REFUSED, ids[n], who, platform)
+        if was_sent:
+            extra = {"attribution": scopes} if scopes else {}
+            browser(EventType.USAGE_SETTLED, ids[n], who, platform, **base, **extra)
+        if n == "r3":  # a duplicate report for the same request
+            browser(EventType.USAGE_SETTLED, ids[n], who, platform, attribution=scopes, **base)
+    svc.write_pending()
+
+    after = {by: sorted(q.usage_by(by, None, None), key=repr) for by in dims}
+    for by in dims:
+        if by == "principal":  # a stopped prompt may add a refusal row, never calls or cost
+            assert all(r in after[by] for r in before[by])
+            assert all(r[1] == 0 and r[4] == 0 for r in after[by] if r not in before[by])
+        else:
+            assert after[by] == before[by], by
+    entries = q.events(None, None)
+    for by in dims:  # PostgreSQL and in-memory aggregation agree with browser events present
+        if by != "principal":
+            assert after[by] == sorted(usage_from_entries(entries, by), key=repr), by
+    total = browser_usage_total(entries)
+    expect = {"prompts": 6, "allowed": 5, "blocked": 1, "submitted": 5}
+    assert {k: total[k] for k in expect} == expect
+    for by in dims:
+        rows = browser_usage_detail(entries, by)
+        if by == "model":  # the extension never learns which model answered
+            assert rows == []
+            continue
+        assert {k: sum(r[k] for r in rows) for k in expect} == expect, by

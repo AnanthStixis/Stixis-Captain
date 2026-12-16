@@ -300,6 +300,9 @@ TOPICS: tuple[Topic, ...] = (
             r"|stomach\s*ache|back\s*ache|back\s+pain|diarrh?o?ea|rash|acidity|migraine|flu"
             r"|sore\s+throat|anxiety|insomnia|nausea|dizzy|sick)\b",
             r"\b(?:home\s+)?remed(?:y|ies)\s+for\b",
+            # the person's own medical results ("my blood report shows ...")
+            r"\bmy\s+(?:blood|lab|medical|health|scan|x-?ray|mri|ecg|urine)\s+(?:report|reports"
+            r"|test|tests|results?|sugar|pressure|count|levels?)\b",
             r"\b(?:medicine|tablet|tablets|syrup|dose|dosage)\s+for\s+(?:my\s+)?(?:fever|cold"
             r"|cough|headache|pain|acidity|son|daughter|mother|father|mom|dad|baby|kid|child"
             r"|wife|husband)\b",
@@ -433,6 +436,9 @@ TOPICS: tuple[Topic, ...] = (
             r"|toast|gifts?|captions?|status|party|celebration|planning|plan|decorations?"
             r"|invitations?|invites?|poem|song|cake)\b",
             r"\bhappy\s+(?:birthday|b'?day|anniversary|diwali|holi|new\s+year)\b",
+            # "function" alone is a code word; with a personal qualifier it is a social occasion.
+            r"\b(?:family|wedding|marriage|engagement|school|college|temple|cultural|farewell"
+            r"|housewarming|religious|social)\s+(?:function|functions|ceremony|ceremonies)\b",
             r"\b(?:love\s+(?:letters?|poems?|messages?|quotes?|notes?)|pick-?up\s+lines?"
             r"|flirt\w*|propose\s+to\s+(?:my|her|him|a\s+girl|a\s+boy)|dating\s+(?:apps?"
             r"|profile|bio|tips|advice)|tinder|bumble|hinge\s+profile|first\s+date"
@@ -443,6 +449,12 @@ TOPICS: tuple[Topic, ...] = (
             r"\b(?:my\s+)?(?:girlfriend|boyfriend|gf|bf|wife|husband|fianc[eé]e?|ex)\s+"
             r"(?:is\s+)?(?:angry|upset|mad|ignoring\s+me|not\s+talking|cheating|left\s+me"
             r"|broke\s+up)\b",
+            # A relative's or friend's social event ("my sister's wedding", "his birthday party").
+            r"\b(?:my|his|her|our)\s+"
+            + _FAMILY
+            + r"(?:'s|\u2019s)?\s+(?:wedding|engagement|marriage"
+            r"|birthday|housewarming|baby\s+shower|reception|anniversary)\b",
+            r"\b(?:nanny|babysitter|baby-?sitter|au\s+pair|house\s*maid|domestic\s+help)\b",
             r"\b(?:divorce|alimony|child\s+custody|matrimon\w*|marriage\s+proposal"
             r"|arranged\s+marriage|horoscope\s+matching)\b",
             r"\b(?:instagram|insta|facebook|fb|whatsapp|snapchat)\s+(?:caption|captions|bio"
@@ -592,6 +604,47 @@ TOPICS: tuple[Topic, ...] = (
         _purpose(r"\b(?:fashion|beauty|apparel|cosmetic\w*|salon|lifestyle|retail|clothing)"),
     ),
     Topic(
+        "CLINICAL",
+        "patient or clinical records",
+        _c(
+            # a named patient and what happened to them ("Patient A. Kumar was diagnosed with ...")
+            r"\bpatients?\s+(?:[\w.'-]+\s+){0,3}?(?:was|were|is|has\s+been|had|presented\s+with"
+            r"|complains?\s+of|reports?)\s+(?:\w+\s+){0,2}?(?:diagnos\w+|prescrib\w+|admitt\w+"
+            r"|treated|discharg\w+|referred|hospitali[sz]ed|symptoms?|history\s+of)\b",
+            # writing a clinical document about someone
+            r"\b(?:write|draft|prepare|generate|create|compose)\s+(?:a\s+|an\s+|the\s+)?(?:\w+\s+){0,2}?"
+            r"(?:clinical|discharge|progress|consultation|referral|doctor'?s)\s+"
+            r"(?:note|notes|summary|letter|report)\b",
+            r"\bmy\s+patients?\b",
+        ),
+        (),
+        _purpose(
+            r"\b(?:clinic\w*|patient\w*|hospital\w*|medical|health\s*care|healthcare|doctor\w*"
+            r"|physician\w*|pharmac\w*|nurs\w*|telehealth|diagnos\w*)"
+        ),
+    ),
+    Topic(
+        "WELLBEING",
+        "personal stress, mood or emotional wellbeing",
+        _c(
+            r"\b(?:i\s+(?:am\s+|'m\s+)?(?:feel(?:ing)?|get|got)|i\s+am|i'?m|feeling|feel)\s+"
+            r"(?:so\s+|very\s+|really\s+|too\s+|a\s+bit\s+|quite\s+|constantly\s+)?"
+            r"(?:stress(?:ed)?(?:\s+out)?|anxious|burn(?:t|ed)[\s-]*out|overwhelmed|depress\w*"
+            r"|sad|down|low|lonely|exhausted|demotivated|unmotivated|worthless|hopeless"
+            r"|panicky|nervous)\b",
+            r"\b(?:manage|cope\s+with|deal\s+with|reduce|handle|overcome|beat|get\s+over)"
+            r"\s+my\s+(?:stress|anxiety|burn-?out|depression|loneliness|sadness|anger|mood"
+            r"|panic|fear)\b",
+            r"\b(?:tips|advice|ways|help|how)\s+(?:to|for|with)\s+(?:cope|coping|relax|relaxing"
+            r"|calm\s+down|feel\s+better|stop\s+(?:overthinking|worrying))\b",
+        ),
+        (),
+        _purpose(
+            r"\b(?:wellbeing|well-being|counsel\w*|mental\s+health|employee\s+assistance"
+            r"|health|wellness|hr\b|human\s+resources)"
+        ),
+    ),
+    Topic(
         "PERSONAL_LIFE",
         "family or personal life",
         _c(
@@ -644,6 +697,11 @@ PERSONAL_CONTEXT: tuple[re.Pattern[str], ...] = _c(
     r"|anniversary|wedding|marriage|health|weight|diet|body|skin|hair|savings|salary"
     r"|landlord|ex|crush|personal)\b",
     r"\b(?:this|next|coming)\s+(?:weekend|sunday|saturday|holiday|vacation)\b",
+    # a personal reason or occasion given for a request ("due to a family function")
+    r"\b(?:due\s+to|because\s+of|for|attend(?:ing)?|attended)\s+(?:a\s+|an\s+|the\s+|my\s+)?"
+    r"(?:family|wedding|marriage|engagement|school|college|temple|cultural|farewell|housewarming"
+    r"|religious|social)\s+(?:function|functions|ceremony|ceremonies)\b",
+    r"\bpersonal\s+(?:reasons?|work|matter|matters|emergency)\b",
     r"\bnear\s+me\b",
     r"\bin\s+my\s+(?:area|city|locality|neighbou?rhood)\b",
     r"\bat\s+home\b",
@@ -662,7 +720,11 @@ WORK_CONTEXT: tuple[re.Pattern[str], ...] = _c(
     r"(?<!coupon )(?<!promo )(?<!discount )(?<!voucher )(?<!referral )(?<!pin )(?<!postal )"
     r"(?<!zip )(?<!dress )(?<!ifsc )(?<!isd )(?<!std )\bcode\b",
     r"\b(?:coding|codebase|source\s+code|snippet)\b",
-    r"\b(?:function|functions|variable|variables|parameter|parameters)\b",
+    # "function", but not a social occasion ("family function", "farewell function")
+    r"(?<!family )(?<!wedding )(?<!marriage )(?<!engagement )(?<!school )(?<!college )"
+    r"(?<!temple )(?<!cultural )(?<!farewell )(?<!housewarming )(?<!religious )(?<!social )"
+    r"\b(?:function|functions)\b",
+    r"\b(?:variable|variables|parameter|parameters)\b",
     r"\b(?:api|apis|endpoint|endpoints|sdk|webhooks?|payload|https?|graphql|grpc|json|yaml"
     r"|xml|csv|regex|sql|nosql|database|databases|schema|schemas)\b",
     r"\b(?:bug|bugs|debug|debugging|error|errors|exception|exceptions|stack\s*trace"

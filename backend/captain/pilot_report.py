@@ -41,7 +41,7 @@ def build_report(q: AdminQueries, days: int = 14, now: datetime | None = None) -
         cov,
         _risk,
         model,
-        source,
+        cost_basis,
         n,
         cost,
         tin,
@@ -54,7 +54,7 @@ def build_report(q: AdminQueries, days: int = 14, now: datetime | None = None) -
                 refusals[reason or "UNKNOWN"] += n
         elif etype == "usage.settled":
             spend += cost
-            est += cost if source != "PROVIDER_REPORTED" else 0
+            est += cost if cost_basis != "CALCULATED" else 0
             tokens_in += tin
             tokens_out += tout
             by_model[model or "unknown"] += cost

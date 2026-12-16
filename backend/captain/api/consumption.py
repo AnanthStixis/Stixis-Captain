@@ -14,15 +14,25 @@ A limit counts as a row's own only when its scope is exactly the one the gateway
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from captain.api.admin_queries import UsageRow
 
+# Principal types that are not a person. An application, agent or service account owns keys
+# like a person does, but it is not one: it is counted under Apps. The `app:<name>` id is the
+# older way to say the same thing and is still honoured.
+NON_PERSON_TYPES = frozenset({"APPLICATION", "AGENT", "SERVICE_ACCOUNT"})
 
-def _any(_: str) -> bool:
+
+def is_app(key: str, kind: str | None) -> bool:
+    """True when a principal is an application, agent or service account, not a person."""
+    return key.startswith("app:") or (kind or "") in NON_PERSON_TYPES
+
+
+def _any(_: str, __: bool) -> bool:
     return True
 
 
@@ -34,18 +44,19 @@ def _same(k: str) -> str:
 class Group:
     by: str  # the usage dimension (scope kind charged on every call)
     own: tuple[str, ...] = ()  # scope kinds that are a row's own limit, first match wins
-    keep: Callable[[str], bool] = _any  # which keys of the dimension belong to this group
+    keep: Callable[[str, bool], bool] = _any  # (key, is it an app?) -> belongs to this group
     key: Callable[[str], str] = _same  # the row a key is counted in
 
 
-# People and apps both own Captain keys (an app's id is "app:<name>"); teams are the team
+# People and apps both own Captain keys (an app is an APPLICATION, AGENT or SERVICE_ACCOUNT
+# principal, or an id like "app:<name>"; see `is_app`); teams are the team
 # chosen on the key (as on Usage), or a people's-team limit of the same name; a tool is how
 # the key connects (vscode, browser, claude-code, ...), so "vscode.payments.ai-dev" counts
 # as vscode.
 GROUPS: dict[str, Group] = {
-    "people": Group("principal", ("principal",), lambda k: not k.startswith("app:")),
+    "people": Group("principal", ("principal",), lambda k, app: not app),
     "teams": Group("project", ("project", "team")),
-    "apps": Group("principal", ("principal",), lambda k: k.startswith("app:")),
+    "apps": Group("principal", ("principal",), lambda k, app: app),
     "tools": Group("app", key=lambda k: k.split(".", 1)[0]),
     "models": Group("model", ("model",)),
     "cost_centres": Group("cost_centre", ("cost_centre",)),
@@ -82,9 +93,20 @@ def consumption(
     usage_by: Callable[[str, datetime], list[UsageRow]],
     now: datetime,
     limit: int = 100,
+    principals: Mapping[str, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """`budgets` as GET /budgets lists them; `usage_by(dimension, since)` the settled spend
-    per key from `since` until now (AdminQueries.usage_by)."""
+    per key from `since` until now (AdminQueries.usage_by). `principals` maps a principal id
+    to (type, display name): it decides who is a person and who is an app, and the name a
+    row shows. Without it a principal is an app only when its id starts with `app:`."""
+    known = principals or {}
+
+    def app_of(g: Group, key: str) -> bool:
+        return g.by == "principal" and is_app(key, (known.get(key) or ("", ""))[0])
+
+    def name_of(g: Group, key: str) -> str | None:
+        return (known.get(key) or ("", ""))[1] or None if g.by == "principal" else None
+
     company = next((b for b in budgets if b["scope"].startswith("org:")), None)
     period = company["period"] if company else "MONTHLY"
     since = period_start(period, now)
@@ -103,12 +125,12 @@ def consumption(
     for name, g in GROUPS.items():
         acc: dict[str, list[int]] = {}  # row -> [calls, spent, estimated]
         for key, calls, _tin, _tout, cost, est, _refused in rows(g.by):
-            if calls and g.keep(key):
+            if calls and g.keep(key, app_of(g, key)):
                 a = acc.setdefault(g.key(key), [0, 0, 0])
                 a[0], a[1], a[2] = a[0] + calls, a[1] + cost, a[2] + est
         for b in budgets:  # a limit of its own shows even before anything is spent
             kind, _, target = b["scope"].partition(":")
-            if kind in g.own and g.keep(target):
+            if kind in g.own and g.keep(target, app_of(g, target)):
                 acc.setdefault(target, [0, 0, 0])
         items: list[dict[str, Any]] = []
         for k, (calls, spent, est) in acc.items():
@@ -118,6 +140,7 @@ def consumption(
             items.append(
                 {
                     "key": k,
+                    "name": name_of(g, k),
                     "calls": calls,
                     "spent_micros": spent,
                     "estimated_micros": est,

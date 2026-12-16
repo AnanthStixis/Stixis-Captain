@@ -175,11 +175,18 @@ def to_openai(body: dict[str, Any]) -> tuple[Translated, list[dict[str, Any]], A
 
 
 def usage_dict(u: dict[str, int]) -> dict[str, Any]:
+    """The Responses contract requires both details objects, with `cached_tokens`,
+    `cache_write_tokens` and `reasoning_tokens` inside (checked against the current OpenAI SDK
+    types). A count the provider reported is shown; one it did not report is 0 here, at the
+    protocol boundary only: the ledger keeps it marked unavailable."""
     return {
         "input_tokens": u["input_tokens"],
-        "input_tokens_details": {"cached_tokens": 0},
+        "input_tokens_details": {
+            "cached_tokens": u.get("cached_tokens", 0),
+            "cache_write_tokens": u.get("cache_write_tokens", 0),
+        },
         "output_tokens": u["output_tokens"],
-        "output_tokens_details": {"reasoning_tokens": 0},
+        "output_tokens_details": {"reasoning_tokens": u.get("reasoning_tokens", 0)},
         "total_tokens": u["input_tokens"] + u["output_tokens"],
     }
 
@@ -252,6 +259,7 @@ def to_response(
     in_chars: int,
     tools: list[dict[str, Any]],
     tool_choice: Any,
+    usage: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     from captain.integrations.api_gateway.messages import usage_of
 
@@ -274,7 +282,7 @@ def to_response(
         tools,
         tool_choice,
         status,
-        usage_of(data.get("usage"), in_chars, out_chars),
+        usage if usage is not None else usage_of(data.get("usage"), in_chars, out_chars),
         incomplete,
     )
 

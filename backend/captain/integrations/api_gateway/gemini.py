@@ -236,7 +236,12 @@ def _call_part(call: dict[str, Any]) -> dict[str, Any]:
 
 
 def to_response(
-    data: dict[str, Any], alias: str, rid: str, text: str, in_chars: int
+    data: dict[str, Any],
+    alias: str,
+    rid: str,
+    text: str,
+    in_chars: int,
+    usage: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     choice = (data.get("choices") or [{}])[0]
     parts: list[dict[str, Any]] = [{"text": text}] if text else []
@@ -251,7 +256,15 @@ def to_response(
             "finishReason": _FINISH.get(choice.get("finish_reason") or "stop", "OTHER"),
             "index": 0,
         }],
-        "usageMetadata": usage_metadata(data.get("usage"), in_chars, out_chars),
+        "usageMetadata": (
+            {
+                "promptTokenCount": usage["input_tokens"],
+                "candidatesTokenCount": usage["output_tokens"],
+                "totalTokenCount": usage["input_tokens"] + usage["output_tokens"],
+            }
+            if usage is not None
+            else usage_metadata(data.get("usage"), in_chars, out_chars)
+        ),
         "modelVersion": alias,
         "responseId": rid,
     }  # fmt: skip
