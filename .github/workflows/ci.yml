@@ -116,3 +116,56 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  licences:
+    # Fails on a dependency licence outside the allowed set (docs/licences.md explains the policy).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -e "backend[dev]"
+      - run: npm ci --no-audit --no-fund
+        working-directory: console
+      - run: npm ci --no-audit --no-fund
+        working-directory: ide/vscode
+      - run: npm ci --no-audit --no-fund
+        working-directory: sdk/js
+      - run: python backend/scripts/licence_register.py --check
+
+  dependency-scan:
+    # Known vulnerabilities in what ships: Python packages and the npm packages that are built
+    # into the console. Fails on a high or critical finding.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -e backend pip-audit
+      - run: pip-audit --skip-editable
+      - run: npm ci --no-fund
+        working-directory: console
+      - run: npm audit --omit=dev --audit-level=high
+        working-directory: console
+
+  container-scan:
+    # Builds the QA image and scans it (operating-system packages and libraries inside it).
+    # Findings with no fix available yet are ignored; fixed high and critical ones fail the job.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f deploy/qa/Dockerfile -t captain:scan .
+      - uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: captain:scan
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
