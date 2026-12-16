@@ -119,7 +119,15 @@ _WEAK = re.compile(
 # technical signal or one of the company's own terms).
 _PRIVATE_HARD = re.compile(
     r"\b(?:households?|my\s+personal|personal\s+(?:\w+\s+){0,2}?(?:budget|finances?|loans?|savings"
-    r"|taxes|investments?|expenses|money|life|use))\b",
+    r"|taxes|investments?|expenses|money|life|use))\b"
+    # my own relatives and my own household money (not "expenses": that can be a work claim)
+    r"|\bmy\s+(?:own\s+)?(?:family|wife|husband|spouse|parents|mother|father|mom|dad|sister|brother"
+    r"|son|daughter|kids?|children|girlfriend|boyfriend|in-?laws)(?:'s)?\b"
+    r"|\bfamily\s+(?:dinner|lunch|meeting|trip|vacation|holiday|function|party|photos?|home|budget"
+    r"|members?|gathering|reunion)\b"
+    r"|\b(?:lose|losing|lost|gain|gaining)\s+\d+\s*(?:kgs?|kilos?|lbs?|pounds)\b|\bweight\s+(?:loss|gain)\b"
+    r"|\bmy\s+(?:monthly\s+|weekly\s+)?(?:income|spending|savings)\b"
+    r"|\b(?:track|manage|plan)\s+my\s+(?:monthly\s+|weekly\s+)?expenses\b",
     re.I,
 )
 _PRIVATE_LIFE = re.compile(

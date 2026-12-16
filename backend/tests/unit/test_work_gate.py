@@ -72,6 +72,7 @@ def rates(name: str) -> tuple[float, float]:
         ("work_gate_review.jsonl", 0.90),
         ("work_gate_terse_dev.jsonl", 0.95),
         ("work_gate_terse_holdout.jsonl", 0.95),
+        ("work_gate_private_life.jsonl", 1.0),  # private requests, some in office words
     ],
 )
 def test_labelled_sets(name: str, work_floor: float) -> None:
