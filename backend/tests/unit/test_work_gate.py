@@ -473,3 +473,33 @@ def test_one_generic_word_does_not_make_a_private_prompt_work(prompt):
     verdicts = PersonalUseClassifier().classify(prompt)
     refused_by_personal_use = max((v.score for v in verdicts), default=0.0) >= 0.6
     assert refused_by_work_gate or refused_by_personal_use
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Plan my personal monthly household budget.",
+        "Plan my monthly home loan EMI and savings",
+        "Create a personal monthly budget template in Excel",
+        "help me plan my family's grocery budget for the month",
+        "how should I invest my savings this year",
+    ],
+)
+def test_personal_money_and_home_requests_are_refused(text: str) -> None:
+    # everyday words (plan, monthly, budget, template, excel) must not make them work
+    assert not allowed(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Plan my monthly budget for the marketing team",
+        "write a unit test for the budget service",
+        "summarise my payslip components for HR",
+        "draft an email to my manager about my leave request",
+        "How do I write a professional email to my manager asking for a meeting?",
+        "explain the household_budget table's foreign key",
+    ],
+)
+def test_work_requests_with_the_same_words_are_still_allowed(text: str) -> None:
+    assert allowed(text)

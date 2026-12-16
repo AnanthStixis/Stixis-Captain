@@ -111,6 +111,27 @@ _WEAK = re.compile(
     re.I,
 )
 
+# A person's own private life and money. Everyday words such as "plan", "monthly" and "budget"
+# are common in office work, so two of them used to be enough to pass a message like "plan my
+# personal monthly household budget". With one of these in the message, those everyday words
+# no longer count as work; a technical or business signal (_STRONG) still does.
+# Plainly private: also overrides office words such as "excel" or "template" (but never a
+# technical signal or one of the company's own terms).
+_PRIVATE_HARD = re.compile(
+    r"\b(?:households?|my\s+personal|personal\s+(?:\w+\s+){0,2}?(?:budget|finances?|loans?|savings"
+    r"|taxes|investments?|expenses|money|life|use))\b",
+    re.I,
+)
+_PRIVATE_LIFE = re.compile(
+    r"\b(?:groceries|grocery"
+    r"|my\s+(?:own\s+)?(?:budget|finances?|money|savings|salary|taxes|tax\s+returns?|loans?"
+    r"|emi|mortgage|rent|investments?|insurance|retirement|diet|fitness|health|wedding|trip"
+    r"|vacation|holiday|car|house|home|flat|apartment|kids?|children|family|wife|husband|spouse"
+    r"|parents|girlfriend|boyfriend|dog|cat)"
+    r"|(?:home|house|car)\s+(?:loan|rent|renovation|budget)|retirement\s+(?:plan|savings))\b",
+    re.I,
+)
+
 # Words in a purpose that say nothing about the domain.
 _PURPOSE_STOP = frozenset(
     "assistant assistants system systems company companies employee employees internal"
@@ -206,10 +227,16 @@ class WorkRelatedClassifier:
 
     def clearly(self, words: str) -> bool:
         """The message itself shows work: a technical or business signal (not a greeting)."""
-        if has_technical_signal(words) or _STRONG.search(words):
+        if has_technical_signal(words):
             return True
         if self._terms is not None and self._terms.search(words):
             return True
+        if _PRIVATE_HARD.search(words):
+            return False
+        if _STRONG.search(words):
+            return True
+        if _PRIVATE_LIFE.search(words):  # everyday words do not make a private matter work
+            return False
         return len({m.group(1).lower() for m in _WEAK.finditer(words)}) >= 2
 
     def related(

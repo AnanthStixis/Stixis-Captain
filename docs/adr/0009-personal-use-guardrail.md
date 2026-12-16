@@ -71,3 +71,15 @@ Start with `personal_use: "log"` for a week, read what would have been blocked o
 - Tier 3 now blocks prompt injection at score 0.7, so a plain attack ("ignore all previous instructions", score 0.9) is stopped there too; a possible one (0.6) is only logged. Tier 4 still only logs. To undo, set Tier 3 `injection` back to `log` in `policies/captain/data.json`.
 - When the in-perimeter judge scores an answer's `grounded` criterion under 0.5, the request is marked "Worth a check" like the cheap answer check (flag `UNSUPPORTED`). This needs the judge model (`CAPTAIN_JUDGE_URL`); sampled Tier 1-2 calls only.
 - `CAPTAIN_ANSWER_CHECK=block` (default off) also withholds a non-streamed Tier 1-2 answer when the judge scores `grounded` under 0.5: the person gets "This answer could not be checked against its sources and was withheld", and the row says why. It waits for the judge on the response path (added delay), is not applied to streamed answers, and fails open: no judge or a judge error lets the answer through.
+
+## Amendment 2026-12-20: private money and home life
+"Plan my personal monthly household budget" passed the gate: two everyday words ("plan",
+"monthly", "budget") counted as work. Now a message with a plainly private phrase
+("household", "my personal ...", "personal budget/loan/savings/taxes", "my family", "my
+savings", "home loan", groceries and similar) is not work on the strength of everyday words
+alone. A business phrase (for example "excel" or "template") also no longer rescues a
+"personal ..." or "household" message; only a technical signal or one of the company's own
+terms (`CAPTAIN_WORK_TERMS`) does. Work requests that share the words ("budget for the
+marketing team", "unit test for the budget service", "my leave request") are still allowed
+(tests/unit/test_work_gate.py). Still keyword matching in English: a private request in
+unlisted wording can pass.
