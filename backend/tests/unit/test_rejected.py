@@ -134,3 +134,54 @@ def test_a_coding_tool_keeps_only_the_question_not_the_attached_files() -> None:
     assert kept["text"].startswith("say hello")
     assert "quarterly" not in kept["text"] and "f1d8f1d8" not in kept["text"]
     assert "not kept" in kept["text"]
+
+
+def test_how_long_text_is_kept_follows_the_risk_level_and_zero_keeps_none() -> None:
+    h, ctx, store, now = harness()
+    log = h.built.core.m.rejected
+    assert log is not None
+    log.tier_days = {"TIER_3": 90}  # the harness's AI use is Tier 3
+    req = request(ctx, "hello there", model="claude-sonnet")
+    h.built.core.decide(req)
+    row = store.rows[str(req.request_id)]
+    assert row.expires_at == row.at + timedelta(days=90)
+    assert log.read(str(req.request_id))["expires_at"] == row.expires_at.isoformat()  # type: ignore[index]
+    now[0] += timedelta(days=60)  # past the default 30 days, inside this level's 90
+    assert log.purge() == 0 and str(req.request_id) in store.rows
+    now[0] += timedelta(days=31)
+    assert log.purge() == 1 and not store.rows
+    # 0 days for the level: nothing at all is kept (metadata only)
+    log.tier_days = {"TIER_3": 0}
+    req2 = request(ctx, "another", model="claude-sonnet")
+    h.built.core.decide(req2)
+    assert not store.rows and log.read(str(req2.request_id)) is None
+
+
+def test_a_row_from_before_per_level_expiry_follows_the_default() -> None:
+    from dataclasses import replace
+
+    h, ctx, store, now = harness()
+    log = h.built.core.m.rejected
+    assert log is not None
+    req = request(ctx, "old row", model="claude-sonnet")
+    h.built.core.decide(req)
+    store.rows[str(req.request_id)] = replace(store.rows[str(req.request_id)], expires_at=None)
+    now[0] += timedelta(days=31)
+    assert log.purge() == 1
+
+
+def test_the_setting_is_read_strictly() -> None:
+    from captain.config import parse_tier_days
+
+    assert parse_tier_days(None) == {} and parse_tier_days(" ") == {}
+    assert parse_tier_days('{"TIER_1": 90, "TIER_4": 0}') == {"TIER_1": 90, "TIER_4": 0}
+    for bad in (
+        "nope",
+        '{"TIER_9": 5}',
+        '{"TIER_1": -1}',
+        '{"TIER_1": 999}',
+        '{"TIER_1": "7"}',
+        "[1]",
+    ):
+        with pytest.raises(ValueError):
+            parse_tier_days(bad)

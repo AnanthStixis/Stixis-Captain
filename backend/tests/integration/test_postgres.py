@@ -1008,3 +1008,26 @@ def test_pg_policy_history_and_proposals_round_trip(pg: Engine) -> None:
     assert store.decide(done) is True
     assert store.decide(replace(p, status="rejected")) is False  # already decided
     assert store.get("p1").status == "published"  # type: ignore[union-attr]
+
+
+def test_pg_request_text_expires_per_row_and_old_rows_follow_the_default(pg: Engine) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from captain.core.rejected import RejectedInput
+    from captain.db.rejected_store import PgRejectedStore
+
+    store = PgRejectedStore(pg)
+    now = datetime(2026, 12, 20, tzinfo=UTC)
+
+    def row(rid: str, age_days: int, expires: datetime | None) -> RejectedInput:
+        return RejectedInput(rid, "p", now - timedelta(days=age_days), b"c", b"n", b"w", expires)
+
+    store.put(row("short", 5, now - timedelta(days=1)))  # its own expiry has passed
+    store.put(row("long", 40, now + timedelta(days=50)))  # older than 30 days, but kept 90
+    store.put(row("legacy-old", 40, None))  # no expiry: follows the default
+    store.put(row("legacy-new", 3, None))
+    assert store.delete_expired(now, now - timedelta(days=30)) == 2
+    assert store.get("short") is None and store.get("legacy-old") is None
+    kept = store.get("long")
+    assert kept is not None and kept.expires_at == now + timedelta(days=50)
+    assert store.get("legacy-new") is not None

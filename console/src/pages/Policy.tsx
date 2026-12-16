@@ -3,7 +3,7 @@ import { IconDownload, IconFileText, IconFlask, IconListCheck, IconPencil, IconS
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { api, ApiError, download, type PolicyDocument, type PolicyHistory, type PolicyInfo, type PolicyProposal, type RegisterEntry, type SimulationResult, type UserView } from "../api";
+import { api, ApiError, download, type ContentLogging, type PolicyDocument, type PolicyHistory, type PolicyInfo, type PolicyProposal, type RegisterEntry, type SimulationResult, type UserView } from "../api";
 import { can, useMe } from "../App";
 import { DecisionBadge, PageHeader, QueryState, notifyError, notifyOk } from "../components/common";
 import { Code, EmptyState, Section, StatusBadge } from "../components/ui";
@@ -275,6 +275,7 @@ export function PolicyPage() {
             </ScrollArea>
           </Section>
         )}
+        <KeptText />
         <PolicyLifecycle canEdit={canEdit} meId={me?.id} />
         <PolicyDocuments canEdit={canEdit} />
         <TryRequest hasRules={rules.length > 0} />
@@ -356,6 +357,35 @@ function SaveRules({ changes, review, onClose, onSaved }: { changes: Draft; revi
         </Group>
       </Stack>
     </Modal>
+  );
+}
+
+/** How long the masked text of requests is kept, per risk level. Set by the install, not here. */
+function KeptText() {
+  const q = useQuery({ queryKey: ["content-logging"], queryFn: () => api.get<ContentLogging>("/content-logging"), retry: false });
+  const d = q.data;
+  if (!d || typeof d.enabled !== "boolean") return null;
+  const words = (n: number) => (n <= 0 ? "Not kept (details only)" : `${n} day${n === 1 ? "" : "s"}`);
+  return (
+    <Section
+      title="How long request text is kept"
+      description="Passwords and personal details are hidden before saving. The AI's answers are never kept. Your technical team sets these times."
+    >
+      {!d.enabled ? (
+        <Text size="sm">No request text is kept.</Text>
+      ) : (
+        <Table withRowBorders verticalSpacing="xs">
+          <Table.Tbody>
+            {LEVELS.map((l) => (
+              <Table.Tr key={l.value}>
+                <Table.Td>{l.label} risk</Table.Td>
+                <Table.Td>{words(d.by_tier[l.value] ?? d.default_days)}</Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      )}
+    </Section>
   );
 }
 

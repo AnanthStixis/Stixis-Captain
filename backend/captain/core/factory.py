@@ -137,6 +137,7 @@ class CoreInfra:
     rejected_store: RejectedStore | None = None
     rejected_wrapper: KeyWrapper | None = None
     rejected_days: int = 30
+    rejected_tier_days: dict[str, int] = field(default_factory=dict)  # per risk level; 0 = none
     rejected_background: bool = False  # production: masking must not slow a call
     # The org's own policy settings and policy document (ADR-017).
     policy_settings: PolicySettingsStore = field(default_factory=InMemoryPolicySettings)
@@ -242,11 +243,11 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
         company_policy=CompanyPolicy(infra.policy_settings),
         rejected=RejectedLog(
             infra.rejected_store, infra.rejected_wrapper, guardrails, infra.rejected_days,
-            background=infra.rejected_background,
+            background=infra.rejected_background, tier_days=infra.rejected_tier_days,
         )
         if infra.rejected_store is not None
         and infra.rejected_wrapper is not None
-        and infra.rejected_days > 0
+        and max([infra.rejected_days, *infra.rejected_tier_days.values()]) > 0
         else None,
         policy=infra.policy,
         budget=BudgetService(

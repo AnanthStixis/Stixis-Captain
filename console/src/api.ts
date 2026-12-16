@@ -560,6 +560,12 @@ export interface PolicyDocument {
   uploaded_by: string;
   uploaded_at: string;
 }
+export interface ContentLogging {
+  enabled: boolean;
+  default_days: number;
+  by_tier: Record<string, number>;
+  answers_kept: boolean;
+}
 export interface PolicyVersion {
   version: number;
   changed_by: string;
