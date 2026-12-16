@@ -688,7 +688,7 @@ class CaptainCore:
     def _remember(self, request: GovernanceRequest, d: Decision) -> None:
         """ADR-016: keep what every request sent (masked), whatever was decided."""
         if self.m.rejected is not None:
-            self.m.rejected.capture(request)
+            self.m.rejected.capture(request, d.risk_tier.value)
 
     def _tool_rate_check(self, request: GovernanceRequest, d: Decision) -> Decision:
         """Per-tool requests-per-minute limits (scopes `tool:<name>` and `ptool:<who>:<name>`).

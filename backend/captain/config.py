@@ -472,6 +472,7 @@ def build_from_settings(s: Settings) -> BuiltCore:
             rejected_wrapper=_wrapper(s),
             rejected_background=True,
             rejected_days=int(current_env().get("CAPTAIN_REJECTED_INPUT_DAYS", "30")),
+            rejected_tier_days=parse_tier_days(current_env().get("CAPTAIN_INPUT_LOG_DAYS_BY_TIER")),
         )
     )
 
@@ -489,6 +490,27 @@ def escalation_approvers_from_env() -> Callable[[ApprovalTicket], tuple[str, ...
         return backup
 
     return resolve
+
+
+def parse_tier_days(raw: str | None) -> dict[str, int]:
+    """CAPTAIN_INPUT_LOG_DAYS_BY_TIER, for example {"TIER_1": 90, "TIER_4": 0}: days to keep
+    the (masked) text of requests, per risk level; 0 keeps none (metadata only). A level that
+    is not listed uses CAPTAIN_REJECTED_INPUT_DAYS. Anything else is refused at start-up."""
+    if not raw or not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError as e:
+        raise ValueError("CAPTAIN_INPUT_LOG_DAYS_BY_TIER must be JSON") from e
+    ok = isinstance(data, dict) and all(
+        k in ("TIER_1", "TIER_2", "TIER_3", "TIER_4") and type(v) is int and 0 <= v <= 365
+        for k, v in data.items()
+    )
+    if not ok:
+        raise ValueError(
+            "CAPTAIN_INPUT_LOG_DAYS_BY_TIER: use levels TIER_1 to TIER_4 and whole days 0 to 365"
+        )
+    return dict(data)
 
 
 def _wrapper(s: Settings) -> KeyWrapper | None:

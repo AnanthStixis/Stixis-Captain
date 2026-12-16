@@ -31,3 +31,15 @@ and holds no text.
   on the detectors and cannot promise to catch every detail; privacy notices should say so.
 - Table `rejected_requests` (migration 0017). Database backups keep the encrypted rows for
   as long as the backups live.
+
+## Amendment 2026-12-16: how long, per risk level
+- `CAPTAIN_INPUT_LOG_DAYS_BY_TIER`, for example `{"TIER_1": 90, "TIER_4": 0}`, sets the days
+  per risk level; a level not listed uses `CAPTAIN_REJECTED_INPUT_DAYS` (default 30). `0`
+  keeps no text for that level (details only). Whole days 0 to 365; anything else stops
+  start-up. The default is unchanged, so nothing changes until it is set.
+- Each row carries its own expiry (`expires_at`, migration 0023). Rows from before it follow
+  the single default. Lowering a level's days does not shorten rows already stored.
+- v0.9 section 7.4 asks for full text encrypted at Tier 1 and none at Tier 4. Captain masks
+  the text at every level before storing, which is stricter than "full" at Tier 1: an admin
+  cannot read back an unmasked Tier 1 request. To follow the table, set Tier 4 to `0`.
+- `GET /admin/v1/content-logging` reports the times; the Policy page shows them read-only.

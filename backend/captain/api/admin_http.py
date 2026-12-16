@@ -1301,6 +1301,20 @@ def create_admin_app(
         core.record(admin_event(EventType.INPUT_VIEWED, a.id, {"request": str(request_id)}))
         return kept
 
+    @app.get("/admin/v1/content-logging")
+    def content_logging(a: Actor) -> dict[str, Any]:
+        """How long the (masked) text of requests is kept, per risk level (ADR-016)."""
+        can(a, Permission.POLICY_READ)
+        log = core.m.rejected
+        if log is None:
+            return {"enabled": False, "default_days": 0, "by_tier": {}, "answers_kept": False}
+        return {
+            "enabled": True,
+            "default_days": log.days,
+            "by_tier": {t: log.days_for(t) for t in ("TIER_1", "TIER_2", "TIER_3", "TIER_4")},
+            "answers_kept": False,  # the AI's answers are never stored
+        }
+
     # ----------------------------------------------------------- principals/keys
     @app.get("/admin/v1/principals")
     def principals(a: Actor) -> list[dict[str, Any]]:

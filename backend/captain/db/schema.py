@@ -349,6 +349,7 @@ rejected_requests = Table(
     Column("ciphertext", LargeBinary, nullable=False),
     Column("nonce", LargeBinary, nullable=False),
     Column("wrapped_dek", LargeBinary, nullable=False),
+    Column("expires_at", TS, index=True),  # per risk level; NULL on rows from before 0023
 )  # fmt: skip
 
 # A company's own policy settings (ADR-017): every version is kept.

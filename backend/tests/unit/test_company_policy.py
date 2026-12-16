@@ -244,3 +244,17 @@ def test_with_review_on_a_rollback_is_drafted_not_applied() -> None:
     )
     assert r.json()["drafted"] is True and r.json()["status"] == "pending"
     assert h.built.infra.policy_settings.latest().version == 1  # type: ignore[union-attr]
+
+
+def test_the_admin_api_says_how_long_request_text_is_kept() -> None:
+    from captain.core.rejected import InMemoryRejectedStore, RejectedLog
+    from captain.core.secrets_store import LocalKeyWrapper
+
+    h, c, hdr = two_admins(review=False)
+    assert c.get("/admin/v1/content-logging", headers=hdr).json()["enabled"] is False
+    m = h.built.core.m
+    m.rejected = RejectedLog(InMemoryRejectedStore(), LocalKeyWrapper(bytes(range(32))),
+                             m.guardrails, 30, tier_days={"TIER_1": 90, "TIER_4": 0})  # fmt: skip
+    body = c.get("/admin/v1/content-logging", headers=hdr).json()
+    assert body["by_tier"] == {"TIER_1": 90, "TIER_2": 30, "TIER_3": 30, "TIER_4": 0}
+    assert body["answers_kept"] is False

@@ -71,7 +71,7 @@ def pg(pg_engine: Engine) -> Engine:
             "kill_switches, workload_bindings, virtual_keys, principals, applications, projects, "
             "register_entries, organization, provider_secrets, cp_companies, cp_release_channels, "
             "model_prices, alerts, registry_items, budget_alert_marks, api_state, subject_keys, "
-            "policy_settings, policy_proposals"
+            "policy_settings, policy_proposals, rejected_requests"
         ))  # fmt: skip
         c.execute(text("ALTER TABLE evidence_ledger ENABLE TRIGGER USER"))
     return pg_engine
