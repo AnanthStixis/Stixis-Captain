@@ -2,7 +2,7 @@
  * runs (ADR-013). Stixis sets a version for each channel; a dedicated install follows one
  * channel or is pinned to a version. Nothing is pushed: whoever runs the install upgrades
  * it with Helm. Versions come from each install's health check. */
-import { Button, Group, Modal, Select, Stack, Table, Text, TextInput, Textarea } from "@mantine/core";
+import { Button, Group, Modal, Select, Stack, Table, Text, TextInput, Textarea, VisuallyHidden } from "@mantine/core";
 import { IconAlertTriangle, IconCircleCheck, IconRocket } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -89,7 +89,7 @@ export function ReleasesPage() {
                     <Table.Th>Version</Table.Th>
                     <Table.Th>Notes</Table.Th>
                     <Table.Th>Set</Table.Th>
-                    <Table.Th />
+                    <Table.Th><VisuallyHidden>Actions</VisuallyHidden></Table.Th>
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
@@ -152,7 +152,7 @@ export function ReleasesPage() {
                       <Table.Th>Should run</Table.Th>
                       <Table.Th>Runs</Table.Th>
                       <Table.Th>Status</Table.Th>
-                      <Table.Th />
+                      <Table.Th><VisuallyHidden>Actions</VisuallyHidden></Table.Th>
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>

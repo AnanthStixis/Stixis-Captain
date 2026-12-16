@@ -1,19 +1,4 @@
-import {
-  ActionIcon,
-  Autocomplete,
-  Button,
-  Group,
-  Menu,
-  Modal,
-  NumberInput,
-  ScrollArea,
-  Select,
-  SimpleGrid,
-  Stack,
-  Switch,
-  Table,
-  Text,
-} from "@mantine/core";
+import { ActionIcon, Autocomplete, Button, Group, Menu, Modal, NumberInput, ScrollArea, Select, SimpleGrid, Stack, Switch, Table, Text, VisuallyHidden } from "@mantine/core";
 import { IconBell, IconBolt, IconDots, IconDownload, IconHandStop, IconPencil, IconPlus, IconTrash, IconWallet } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -161,7 +146,7 @@ export function BudgetsPage() {
                     <Table.Th ta="right">Spent</Table.Th>
                     <Table.Th ta="right">Reserved</Table.Th>
                     <Table.Th ta="right">Limit</Table.Th>
-                    <Table.Th w={56} aria-label="Actions" />
+                    <Table.Th w={56}><VisuallyHidden>Actions</VisuallyHidden></Table.Th>
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
