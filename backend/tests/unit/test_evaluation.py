@@ -225,6 +225,35 @@ def test_full_pool_skips_instead_of_queueing() -> None:
     assert len(events) == 2
 
 
+def test_tier_rates_apply_by_tier_and_a_system_rate_still_wins() -> None:
+    svc, _, _ = service(
+        FakeJudge(), rate=0.05, rates={"AI-1": 0.5}, tier_rates={"TIER_1": 0.10, "TIER_2": 0.02}
+    )
+    assert svc.rate_for("other", "TIER_1") == 0.10
+    assert svc.rate_for("other", "TIER_2") == 0.02
+    assert svc.rate_for("other", "TIER_3") == 0.05  # no tier rate: the default
+    assert svc.rate_for("AI-1", "TIER_1") == 0.5  # a system's own rate wins
+    svc.shutdown()
+
+
+def test_default_tier_rates_are_10_and_5_and_one_rate_keeps_its_old_meaning() -> None:
+    base = {
+        "CAPTAIN_DATABASE_URL": "postgresql+psycopg://x",
+        "CAPTAIN_KEY_PEPPER": "00" * 32,
+        "CAPTAIN_LEDGER_KEY": "pem:k.pem",
+        "CAPTAIN_WORM": "dir:w",
+    }
+    assert load_settings(base).eval_tier_rates == {"TIER_1": 0.10, "TIER_2": 0.05}
+    # An existing single rate still applies to every judged tier.
+    assert load_settings({**base, "CAPTAIN_EVAL_SAMPLE_RATE": "0.2"}).eval_tier_rates == {}
+    s = load_settings({**base, "CAPTAIN_EVAL_TIER_RATES": '{"TIER_1": 0.25}'})
+    assert s.eval_tier_rates == {"TIER_1": 0.25, "TIER_2": 0.05}
+    with pytest.raises(ConfigError, match="TIER_1 and TIER_2"):
+        load_settings({**base, "CAPTAIN_EVAL_TIER_RATES": '{"TIER_3": 0.01}'})
+    with pytest.raises(ConfigError, match="between 0 and 1"):
+        load_settings({**base, "CAPTAIN_EVAL_TIER_RATES": '{"TIER_1": 2}'})
+
+
 # ------------------------------------------------------------------- config
 
 
