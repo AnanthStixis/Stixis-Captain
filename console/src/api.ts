@@ -146,6 +146,8 @@ export interface AuthConfig {
   admin_key?: boolean;
   stixis_console?: boolean;
   email_link?: boolean;
+  /** Stixis console: staff sign in with email and password. */
+  password?: boolean;
 }
 
 export interface Overview {
@@ -597,6 +599,11 @@ export interface UserView {
   keys_revoked?: number;
   /** Facts for attribute rules (ADR-011), e.g. { department: "HR" }. */
   attributes?: Record<string, string>;
+  /** Stixis staff only. */
+  first_name?: string | null;
+  last_name?: string | null;
+  mobile?: string | null;
+  has_password?: boolean;
 }
 
 export interface Contact {

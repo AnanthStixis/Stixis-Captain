@@ -144,6 +144,10 @@ def test_add_list_and_update_users(env: Env) -> None:
         "roles": ["finops"],
         "active": True,
         "attributes": {},
+        "first_name": None,
+        "last_name": None,
+        "mobile": None,
+        "has_password": False,
     }
     assert env.c.post("/admin/v1/users", json=new, headers=H()).status_code == 409
     assert env.c.get("/admin/v1/users", headers=H(VIEWER)).status_code == 403

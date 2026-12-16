@@ -38,6 +38,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { api, download } from "../api";
+import { can, useMe } from "../App";
 import {
   notifyError,
   notifyOk,
@@ -126,6 +127,7 @@ function RowAction({ label, color = "gray", onClick, children }: { label: string
 
 export function CompaniesPage() {
   const qc = useQueryClient();
+  const write = can(useMe().data, "companies:write"); // a Visitor only looks
   const q = useQuery({
     queryKey: ["companies"],
     queryFn: () => api.get<Company[]>("/companies"),
@@ -177,12 +179,14 @@ export function CompaniesPage() {
         title="Companies"
         description="Stixis only: the companies using Captain. Each company has its own separate Captain; this list holds its details, where its Captain is, and a health check. No company's AI activity or evidence comes here."
         actions={
-          <Button
-            leftSection={<IconPlus size={16} />}
-            onClick={() => setAdding(true)}
-          >
-            Add a company
-          </Button>
+          write && (
+            <Button
+              leftSection={<IconPlus size={16} />}
+              onClick={() => setAdding(true)}
+            >
+              Add a company
+            </Button>
+          )
         }
       />
       <Section
@@ -216,12 +220,14 @@ export function CompaniesPage() {
               title="No companies yet"
               icon={IconBuilding}
               action={
-                <Button leftSection={<IconPlus size={16} />} onClick={() => setAdding(true)}>
-                  Add a company
-                </Button>
+                write && (
+                  <Button leftSection={<IconPlus size={16} />} onClick={() => setAdding(true)}>
+                    Add a company
+                  </Button>
+                )
               }
             >
-              Add the first company that will use Captain.
+              {write ? "Add the first company that will use Captain." : "No company has been added yet."}
             </EmptyState>
           ) : rows.length === 0 ? (
             <EmptyState
@@ -276,7 +282,7 @@ export function CompaniesPage() {
                           <Switch
                             aria-label={`Active: ${c.details.company_name}`}
                             checked={c.status === "active"}
-                            disabled={switching === c.code}
+                            disabled={!write || switching === c.code}
                             onChange={(e) => setActive(c, e.currentTarget.checked)}
                           />
                         </Table.Td>
@@ -295,12 +301,16 @@ export function CompaniesPage() {
                             <RowAction label={`View ${c.details.company_name}`} onClick={() => setViewing(c.code)}>
                               <IconEye size={16} />
                             </RowAction>
-                            <RowAction label={`Edit ${c.details.company_name}`} onClick={() => setEditing(c.code)}>
-                              <IconPencil size={16} />
-                            </RowAction>
-                            <RowAction label={`Delete ${c.details.company_name}`} color="red" onClick={() => setDeleting(c)}>
-                              <IconTrash size={16} />
-                            </RowAction>
+                            {write && (
+                              <>
+                                <RowAction label={`Edit ${c.details.company_name}`} onClick={() => setEditing(c.code)}>
+                                  <IconPencil size={16} />
+                                </RowAction>
+                                <RowAction label={`Delete ${c.details.company_name}`} color="red" onClick={() => setDeleting(c)}>
+                                  <IconTrash size={16} />
+                                </RowAction>
+                              </>
+                            )}
                           </Group>
                         </Table.Td>
                       </Table.Tr>
@@ -331,7 +341,7 @@ export function CompaniesPage() {
           )}
         </QueryState>
       </Section>
-      {!!removed.data?.length && <DeletedCompanies rows={removed.data} onDestroy={setDestroying} onRestored={refresh} />}
+      {!!removed.data?.length && <DeletedCompanies rows={removed.data} write={write} onDestroy={setDestroying} onRestored={refresh} />}
       {destroying && (
         <DestroyData
           company={destroying}
@@ -424,10 +434,12 @@ function AddCompany({
 
 function DeletedCompanies({
   rows,
+  write,
   onDestroy,
   onRestored,
 }: {
   rows: Company[];
+  write: boolean;
   onDestroy: (c: Company) => void;
   onRestored: () => Promise<void>;
 }) {
@@ -506,12 +518,12 @@ function DeletedCompanies({
                                 Its data is in its own install
                               </Text>
                             )}
-                            {!c.destroy_started && (
+                            {write && !c.destroy_started && (
                               <Button size="xs" variant="default" loading={restoring === c.code} onClick={() => restore(c.code)}>
                                 Restore
                               </Button>
                             )}
-                            {c.shared && (
+                            {write && c.shared && (
                               <Button size="xs" color="red" variant="subtle" onClick={() => onDestroy(c)}>
                                 Destroy data
                               </Button>
@@ -726,6 +738,7 @@ function ViewCompany({
   onChanged: () => Promise<void>;
 }) {
   const { busy, run } = useActions(onChanged);
+  const write = can(useMe().data, "companies:write");
   const s = c.last_summary;
   return (
     <Drawer opened onClose={onClose} title={c.details.company_name} position="right" size="lg">
@@ -763,6 +776,7 @@ function ViewCompany({
           <Text size="sm" c="dimmed">
             {c.last_checked ? `Checked ${ago(c.last_checked)}` : "Not checked yet"}
           </Text>
+          {write && (
           <Button
             size="xs"
             mt={8}
@@ -778,6 +792,7 @@ function ViewCompany({
           >
             Refresh status
           </Button>
+          )}
         </Box>
       </Stack>
     </Drawer>

@@ -1,7 +1,9 @@
 """Stixis control plane: the client companies and their installs (plan step 5).
 
 Runs on Stixis's own Captain install (CAPTAIN_CONTROL_PLANE=1), so Stixis staff sign in with
-Stixis SSO and every change lands in Stixis's evidence ledger. Role `platform-admin`.
+Stixis SSO (or a password) and every change lands in Stixis's evidence ledger. Role
+`platform-admin` can do everything here; role `visitor` can only look (the GET routes, which
+need `companies:read`) and cannot add or change anything.
 
     GET  /admin/v1/companies                     the company list (with last health check)
     POST /admin/v1/companies                     add a company (makes its platform token,
@@ -387,7 +389,7 @@ def install_controlplane_routes(
     def dashboard(a: Actor) -> dict[str, Any]:
         """The Stixis dashboard: built from the company list and each company's last health
         summary (counts only). No company's evidence is read."""
-        require(a.roles, Permission.COMPANIES_WRITE)
+        require(a.roles, Permission.COMPANIES_READ)
         docs = current()
         status = {k: 0 for k in ("onboarding", "active", "suspended")}
         health = {k: 0 for k in ("healthy", "problem", "not_installed", "not_checked")}
@@ -452,7 +454,7 @@ def install_controlplane_routes(
 
     @app.get("/admin/v1/companies")
     def list_companies(a: Actor, deleted: bool = False) -> list[dict[str, Any]]:
-        require(a.roles, Permission.COMPANIES_WRITE)
+        require(a.roles, Permission.COMPANIES_READ)
         docs = [d for d in store.all() if d.get("status") == DELETED] if deleted else current()
         return [company_view(d) for d in docs]
 
@@ -502,7 +504,7 @@ def install_controlplane_routes(
 
     @app.get("/admin/v1/companies/{code}")
     def get_company(a: Actor, code: str) -> dict[str, Any]:
-        require(a.roles, Permission.COMPANIES_WRITE)
+        require(a.roles, Permission.COMPANIES_READ)
         return company_view(load(code))
 
     @app.put("/admin/v1/companies/{code}")
@@ -676,7 +678,7 @@ def install_controlplane_routes(
     # ------------------------------------------------------------ releases (ADR-013)
     @app.get("/admin/v1/releases")
     def releases(a: Actor) -> dict[str, Any]:
-        require(a.roles, Permission.COMPANIES_WRITE)
+        require(a.roles, Permission.COMPANIES_READ)
         channels, here = store.channels(), shared_version()
         rows = [release_of(d, channels, here) for d in current()]
         counts = {k: 0 for k in RELEASE_STATES}

@@ -49,6 +49,10 @@ principals = Table(
     Column("active", Boolean, nullable=False, server_default="true"),
     Column("job_title", String(128)),
     Column("attributes", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("first_name", String(128)),
+    Column("last_name", String(128)),
+    Column("mobile", String(32)),
+    Column("password_hash", String(256)),
 )  # fmt: skip
 
 virtual_keys = Table(

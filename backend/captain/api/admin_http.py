@@ -578,6 +578,8 @@ def create_admin_app(
             "dev_token": dev_token_enabled,
             "admin_key": admin_key_enabled,
             "stixis_console": companies is not None,
+            # Stixis staff sign in with email and password (until SSO is turned on).
+            "password": companies is not None and live.get() is None and invites is not None,
             # Companies without SSO: people get a one-time sign-in link by email.
             "email_link": live.get() is None
             and invites is not None
@@ -600,7 +602,8 @@ def create_admin_app(
     # One company-profile store, shared by the org pages and the platform bootstrap.
     org_store = org_store or InMemoryOrganizationStore()
     install_org_routes(app, built, admin, queries, actor, org_store, invites, live, session_of,
-                       signin_mailer, console_url)  # fmt: skip
+                       signin_mailer, console_url,
+                       password_login=companies is not None)  # fmt: skip
     install_platform_routes(app, built, queries, org_store, invites)
     if companies is not None:  # Stixis's own install only (CAPTAIN_CONTROL_PLANE=1)
         install_controlplane_routes(app, built, actor, companies, ai_keys, http=company_http,

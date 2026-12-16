@@ -70,3 +70,11 @@ class PrincipalRecord:
     job_title: str | None = None  # e.g. Developer, Manager, HR: for people, not access
     # Facts such as department or location, for attribute rules (ADR-011).
     attributes: dict[str, str] = field(default_factory=dict, hash=False)
+    # Stixis staff are added with a first and last name and a mobile number. `display_name`
+    # stays the full name everywhere else.
+    first_name: str | None = None
+    last_name: str | None = None
+    mobile: str | None = None
+    # Salted scrypt hash (captain.core.identity.passwords); only Stixis staff sign in with a
+    # password. Never leaves the server: it is not in any API answer and not in the evidence.
+    password_hash: str | None = field(default=None, repr=False)

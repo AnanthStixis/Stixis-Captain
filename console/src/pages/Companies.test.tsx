@@ -41,6 +41,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const ADMIN = {
+  id: "ops@stixis.example",
+  roles: ["platform-admin"],
+  permissions: ["companies:read", "companies:write"],
+  csrf_token: "t",
+};
+const VISITOR = { ...ADMIN, roles: ["visitor"], permissions: ["companies:read"] };
+
 function renderPage() {
   render(
     <MantineProvider>
@@ -55,7 +63,7 @@ function renderPage() {
 
 async function openDelete(overrides: Partial<typeof company> = {}) {
   let listed = [{ ...company, ...overrides }];
-  vi.spyOn(api, "get").mockImplementation(async (path) => (path.includes("deleted") ? [] : listed) as never);
+  vi.spyOn(api, "get").mockImplementation(async (path) => (path === "/auth/session" ? ADMIN : path.includes("deleted") ? [] : listed) as never);
   const post = vi.spyOn(api, "post").mockImplementation(async () => {
     listed = [];
     return { status: "deleted" } as never;
@@ -98,7 +106,7 @@ describe("destroying a deleted company's data", () => {
   const gone = { ...company, status: "deleted", deleted_at: "2026-12-01T00:00:00Z" };
 
   function listDeleted(rows: object[]) {
-    vi.spyOn(api, "get").mockImplementation(async (path) => (path.includes("deleted") ? rows : []) as never);
+    vi.spyOn(api, "get").mockImplementation(async (path) => (path === "/auth/session" ? ADMIN : path.includes("deleted") ? rows : []) as never);
   }
 
   it("needs the name typed again", async () => {
@@ -135,7 +143,7 @@ describe("restoring a deleted company", () => {
   const gone = { ...company, status: "deleted", deleted_at: "2026-12-01T00:00:00Z" };
 
   function listDeleted(rows: object[]) {
-    vi.spyOn(api, "get").mockImplementation(async (path) => (path.includes("deleted") ? rows : []) as never);
+    vi.spyOn(api, "get").mockImplementation(async (path) => (path === "/auth/session" ? ADMIN : path.includes("deleted") ? rows : []) as never);
   }
 
   it("restores it with one click", async () => {
@@ -169,7 +177,7 @@ describe("the company list", () => {
   }));
 
   function list(rows: object[], deleted: object[] = []) {
-    vi.spyOn(api, "get").mockImplementation(async (path) => (path.includes("deleted") ? deleted : rows) as never);
+    vi.spyOn(api, "get").mockImplementation(async (path) => (path === "/auth/session" ? ADMIN : path.includes("deleted") ? deleted : rows) as never);
   }
 
   it("shows the newest first, numbered, ten to a page", async () => {
@@ -236,5 +244,25 @@ describe("the company list", () => {
     expect(header.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("Deleted on")).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Restore" })).toBeTruthy();
+  });
+});
+
+describe("a Visitor", () => {
+  it("sees the companies but no way to add, edit, delete or switch one", async () => {
+    vi.spyOn(api, "get").mockImplementation(
+      async (path) =>
+        (path === "/auth/session" ? VISITOR : path.includes("deleted") ? [] : [company]) as never,
+    );
+    const post = vi.spyOn(api, "post").mockResolvedValue({} as never);
+    renderPage();
+    expect(await screen.findByRole("button", { name: "View ABC Pvt Ltd" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add a company" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit ABC Pvt Ltd" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete ABC Pvt Ltd" })).toBeNull();
+    expect((screen.getByRole("switch", { name: "Active: ABC Pvt Ltd" }) as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "View ABC Pvt Ltd" }));
+    expect(await screen.findByText("Company captain URL")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Refresh status" })).toBeNull();
+    expect(post).not.toHaveBeenCalled();
   });
 });
