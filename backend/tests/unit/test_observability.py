@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 
 from captain.api.observability import Metrics, ObservabilityMiddleware, OtlpExporter, instrument
 from captain.core.alerts import Alert, Severity
+from captain.core.siem import SiemError, SiemNotifier
+from captain.core.slack import SlackError, SlackNotifier
 from captain.core.teams import TeamsError, TeamsNotifier
 from captain.integrations.api_gateway.output_schema import matches, output_schema
 from tests.unit.test_gateway import chat, gateway, ledger_types
@@ -100,6 +102,60 @@ def test_teams_failure_never_repeats_the_webhook_address() -> None:
     assert "topsecret" not in str(e.value)
     with pytest.raises(ValueError):
         TeamsNotifier("http://example.invalid/hook")
+
+
+def hooked(status: int, sent: list[Any], make: Any, **kw: Any) -> Any:
+    def handle(r: httpx.Request) -> httpx.Response:
+        sent.append((json.loads(r.content), dict(r.headers)))
+        return httpx.Response(status)
+
+    return make(SECRET_URL, client=httpx.Client(transport=httpx.MockTransport(handle)), **kw)
+
+
+def test_slack_message_for_warnings_and_up() -> None:
+    sent: list[Any] = []
+    n = hooked(200, sent, SlackNotifier)
+    n.send(Alert("x", Severity.INFO, "quiet", {}))
+    n.send(Alert("budget.forecast", Severity.WARNING, "Budget low", {"spent": 5}))
+    ((body, _),) = sent
+    assert "Budget low" in body["text"]
+    assert "*spent*: 5" in body["blocks"][1]["text"]["text"]
+
+
+def test_slack_failure_never_repeats_the_webhook_address() -> None:
+    with pytest.raises(SlackError) as e:
+        hooked(500, [], SlackNotifier).send(Alert("x", Severity.CRITICAL, "s", {}))
+    assert "topsecret" not in str(e.value)
+    with pytest.raises(ValueError):
+        SlackNotifier("http://example.invalid/hook")
+
+
+def test_siem_sends_every_alert_as_json_with_a_bearer_token() -> None:
+    sent: list[Any] = []
+    n = hooked(200, sent, SiemNotifier, token="t0ken")
+    n.send(Alert("x", Severity.INFO, "quiet", {"n": 1}))
+    ((body, headers),) = sent
+    assert body["source"] == "captain" and body["kind"] == "x" and body["details"] == {"n": "1"}
+    assert headers["authorization"] == "Bearer t0ken"
+
+
+def test_siem_splunk_format_and_guards() -> None:
+    sent: list[Any] = []
+    hooked(200, sent, SiemNotifier, token="t0ken", fmt="splunk").send(
+        Alert("x", Severity.WARNING, "s", {})
+    )
+    ((body, headers),) = sent
+    assert body["sourcetype"] == "captain:alert" and body["event"]["subject"] == "s"
+    assert headers["authorization"] == "Splunk t0ken"
+    with pytest.raises(SiemError) as e:
+        hooked(503, [], SiemNotifier).send(Alert("x", Severity.INFO, "s", {}))
+    assert "topsecret" not in str(e.value)
+    with pytest.raises(ValueError):
+        SiemNotifier("http://example.invalid/x")
+    with pytest.raises(ValueError, match="token"):
+        SiemNotifier(SECRET_URL, fmt="splunk")
+    with pytest.raises(ValueError, match="json or splunk"):
+        SiemNotifier(SECRET_URL, fmt="xml")
 
 
 def fmt(schema: dict[str, Any]) -> dict[str, Any]:

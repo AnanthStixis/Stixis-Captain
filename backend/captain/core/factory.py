@@ -124,6 +124,7 @@ class CoreInfra:
     rubric: Rubric | None = None
     eval_default_rate: float = DEFAULT_SAMPLE_RATE
     eval_rates: dict[str, float] = field(default_factory=dict)
+    eval_tier_rates: dict[str, float] = field(default_factory=dict)
     # Erasure (ADR-005): where person keys live. None = identifiers are written in the
     # clear (unit-test default); production settings always set it.
     subject_store: SubjectStore | None = None
@@ -262,7 +263,7 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
         prices=infra.prices,
         evaluation=EvaluationService(
             infra.judge, infra.rubric, ledger.enqueue, svc.raise_alert,
-            infra.eval_default_rate, infra.eval_rates,
+            infra.eval_default_rate, infra.eval_rates, infra.eval_tier_rates,
         )
         if infra.judge is not None and infra.rubric is not None
         else None,
