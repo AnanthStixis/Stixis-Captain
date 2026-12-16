@@ -31,3 +31,18 @@ where people can read it.
   OPA process must be restarted to load it.
 - The standard is not editable per company: model lists, tool lists and attribute rules keep
   their own paths.
+
+## Lifecycle: draft, approve, publish, roll back (added 2026-12-16)
+- Every saved change was already a numbered version. Now `GET /admin/v1/policy/history` lists
+  them and `POST /admin/v1/policy/rollback` saves an earlier version (or the standard levels,
+  version 0) as a NEW version. History is never rewritten. Going back to something weaker
+  needs the approval reference, like any weakening.
+- `CAPTAIN_POLICY_REVIEW=1` (off by default) turns on four eyes: the direct change is refused
+  (`409 REVIEW_REQUIRED`). A change is drafted (`POST .../proposals`), a DIFFERENT org admin
+  approves it (`.../approve`), and only then it becomes the next version. The drafter can
+  withdraw it; anyone else can reject it. A draft is refused at approval if the policy moved
+  on since it was drafted (`STALE`). A rollback is drafted the same way.
+- Drafts, approvals, rejections and rollbacks are written to the evidence ledger as
+  `policy.changed`. Table `policy_proposals` (migration 0022).
+- Not covered: drafts never expire, and there is no notification to the
+  approver; they see it on the Policy page.

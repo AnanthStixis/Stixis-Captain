@@ -107,6 +107,27 @@ class PolicySettings:
 
 
 @dataclass(frozen=True)
+class PolicyProposal:
+    """A change somebody drafted and somebody else must approve before it takes effect.
+
+    status: pending -> published | rejected | withdrawn. `base_version` is the version in
+    force when it was drafted; approving it after another change is refused (draft again)."""
+
+    id: str
+    tiers: dict[str, dict[str, Any]]  # the whole wanted settings, per level
+    reason: str
+    approval_ref: str | None
+    proposed_by: str
+    at: datetime
+    base_version: int
+    status: str = "pending"
+    decided_by: str | None = None
+    decided_at: datetime | None = None
+    decision_note: str = ""
+    published_version: int | None = None
+
+
+@dataclass(frozen=True)
 class PolicyDocument:
     """The company's own written policy, kept for people to read. Captain does not read it."""
 
@@ -122,6 +143,16 @@ class PolicyDocument:
 class PolicySettingsStore(Protocol):
     def latest(self) -> PolicySettings | None: ...
     def add(self, s: PolicySettings) -> None: ...
+    def history(self) -> list[PolicySettings]: ...  # newest first
+
+
+class PolicyProposalStore(Protocol):
+    def add(self, p: PolicyProposal) -> None: ...
+    def get(self, proposal_id: str) -> PolicyProposal | None: ...
+    def list(self) -> list[PolicyProposal]: ...  # newest first
+    def decide(self, p: PolicyProposal) -> bool:
+        """Store the decision only if the stored one is still pending."""
+        ...
 
 
 class PolicyDocumentStore(Protocol):
@@ -142,6 +173,30 @@ class InMemoryPolicySettings:
         if any(r.version == s.version for r in self.rows):
             raise ValueError("the policy was changed by someone else; reload and try again")
         self.rows.append(s)
+
+    def history(self) -> list[PolicySettings]:
+        return sorted(self.rows, key=lambda r: -r.version)
+
+
+class InMemoryPolicyProposals:
+    def __init__(self) -> None:
+        self.rows: dict[str, PolicyProposal] = {}
+
+    def add(self, p: PolicyProposal) -> None:
+        self.rows[p.id] = p
+
+    def get(self, proposal_id: str) -> PolicyProposal | None:
+        return self.rows.get(proposal_id)
+
+    def list(self) -> list[PolicyProposal]:
+        return sorted(self.rows.values(), key=lambda p: p.at, reverse=True)
+
+    def decide(self, p: PolicyProposal) -> bool:
+        old = self.rows.get(p.id)
+        if old is None or old.status != "pending":
+            return False
+        self.rows[p.id] = p
+        return True
 
 
 class InMemoryPolicyDocuments:

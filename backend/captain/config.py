@@ -27,6 +27,8 @@ variables by the client's secret store; they are never in code or config files.
 | CAPTAIN_ALERT_RECIPIENTS          |          | comma list for alerts without own recipients    |
 | CAPTAIN_SERVICENOW_URL/_USER/_PASSWORD |     | open ServiceNow incidents for alerts            |
 | CAPTAIN_TEAMS_WEBHOOK_URL / _MIN_SEVERITY |  | alerts to a Teams channel (WARNING and up)      |
+| CAPTAIN_SLACK_WEBHOOK_URL / _MIN_SEVERITY |  | alerts to a Slack channel (WARNING and up)      |
+| CAPTAIN_SIEM_URL / _TOKEN / _FORMAT |  | every alert to a SIEM (json or splunk)          |
 | CAPTAIN_METRICS_TOKEN           |          | serves /metrics (Prometheus) to this bearer     |
 | CAPTAIN_OTLP_URL                |          | OpenTelemetry collector for request spans       |
 | CAPTAIN_SERVICENOW_MIN_SEVERITY / _GROUP |   | INFO|WARNING|CRITICAL (default) / assignment group|
@@ -45,7 +47,8 @@ variables by the client's secret store; they are never in code or config files.
 |                                   |          | back answers the judge (CAPTAIN_JUDGE_URL) finds |
 |                                   |          | unsupported, Tier 1-2, non-streamed only         |
 | CAPTAIN_EVAL_RUBRIC               |          | rubric file (policies/evaluation/rubric.json)    |
-| CAPTAIN_EVAL_SAMPLE_RATE          |          | share of Tier 1-2 calls judged, default 0.05    |
+| CAPTAIN_EVAL_SAMPLE_RATE          |          | one rate for every judged tier (overrides 10/5) |
+| CAPTAIN_EVAL_TIER_RATES           |          | JSON {"TIER_1": 0.10, "TIER_2": 0.05} (default)  |
 | CAPTAIN_SECRETS_KEY               |          | AI keys entered on screen: hex:<64 hex> (dev) or |
 |                                   |          | azurekv:<Key Vault RSA key URL> or awskms:<KMS   |
 |                                   |          | symmetric key ARN>; unset = off                  |
@@ -67,7 +70,7 @@ from sqlalchemy import create_engine
 
 from captain.core.alerts import EmailNotifier, LogNotifier, Notifier, Severity
 from captain.core.evaluation.judge import HttpJudgeClient, Rubric
-from captain.core.evaluation.service import DEFAULT_SAMPLE_RATE
+from captain.core.evaluation.service import DEFAULT_SAMPLE_RATE, DEFAULT_TIER_RATES
 from captain.core.factory import BuiltCore, CoreInfra, build_core
 from captain.core.guardrails.detectors import Detector, RegexPiiDetector
 from captain.core.guardrails.guard import HttpGuardClient
@@ -90,9 +93,11 @@ from captain.core.purpose.rules import RulesPurposeClassifier
 from captain.core.registry.service import RegistryService
 from captain.core.secrets_store import KeyWrapper, SecretsService, build_wrapper
 from captain.core.servicenow import ServiceNowNotifier
+from captain.core.siem import SiemNotifier
+from captain.core.slack import SlackNotifier
 from captain.core.teams import TeamsNotifier
 from captain.db.bus import PostgresBus
-from captain.db.policy_store import PgPolicyDocuments, PgPolicySettings
+from captain.db.policy_store import PgPolicyDocuments, PgPolicyProposals, PgPolicySettings
 from captain.db.registry_store import PgRegistryStore
 from captain.db.rejected_store import PgRejectedStore
 from captain.db.scrub import PgScrubber
@@ -147,12 +152,15 @@ class Settings:
     alert_recipients: tuple[str, ...]
     servicenow: dict[str, str]
     teams: dict[str, str]
+    slack: dict[str, str]
+    siem: dict[str, str]
     judge_url: str | None = None
     judge_model: str | None = None
     judge_key: str | None = None
     eval_rubric: Path = DEFAULT_RUBRIC
     eval_sample_rate: float = DEFAULT_SAMPLE_RATE
     eval_rates: dict[str, float] = field(default_factory=dict)
+    eval_tier_rates: dict[str, float] = field(default_factory=dict)
     secrets_key: str | None = None  # CAPTAIN_SECRETS_KEY
     classifier_url: str | None = None  # CAPTAIN_CLASSIFIER_URL: personal-use model
     classifier_model: str | None = None
@@ -242,6 +250,16 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
             for k in ("WEBHOOK_URL", "MIN_SEVERITY")
             if env.get(f"CAPTAIN_TEAMS_{k}")
         },
+        slack={
+            k: env[f"CAPTAIN_SLACK_{k}"]
+            for k in ("WEBHOOK_URL", "MIN_SEVERITY")
+            if env.get(f"CAPTAIN_SLACK_{k}")
+        },
+        siem={
+            k: env[f"CAPTAIN_SIEM_{k}"]
+            for k in ("URL", "TOKEN", "FORMAT", "MIN_SEVERITY")
+            if env.get(f"CAPTAIN_SIEM_{k}")
+        },
         servicenow={
             k: env[f"CAPTAIN_SERVICENOW_{k}"]
             for k in ("URL", "USER", "PASSWORD", "MIN_SEVERITY", "GROUP")
@@ -291,6 +309,7 @@ class _EvalSettings(TypedDict):
     eval_rubric: Path
     eval_sample_rate: float
     eval_rates: dict[str, float]
+    eval_tier_rates: dict[str, float]
 
 
 def _eval_settings(env: Mapping[str, str]) -> _EvalSettings:
@@ -300,7 +319,15 @@ def _eval_settings(env: Mapping[str, str]) -> _EvalSettings:
         raise ConfigError("CAPTAIN_JUDGE_MODEL is required when CAPTAIN_JUDGE_URL is set")
     rate = float(env.get("CAPTAIN_EVAL_SAMPLE_RATE", str(DEFAULT_SAMPLE_RATE)))
     rates = {str(k): float(v) for k, v in json.loads(env.get("CAPTAIN_EVAL_RATES", "{}")).items()}
-    if not all(0 <= r <= 1 for r in (rate, *rates.values())):
+    # A single CAPTAIN_EVAL_SAMPLE_RATE keeps its old meaning (every judged tier); without it
+    # Tier 1 is judged at 10% and Tier 2 at 5%. CAPTAIN_EVAL_TIER_RATES overrides either.
+    tier_rates = {} if "CAPTAIN_EVAL_SAMPLE_RATE" in env else dict(DEFAULT_TIER_RATES)
+    tier_rates.update(
+        {str(k): float(v) for k, v in json.loads(env.get("CAPTAIN_EVAL_TIER_RATES", "{}")).items()}
+    )
+    if set(tier_rates) - {"TIER_1", "TIER_2"}:
+        raise ConfigError("CAPTAIN_EVAL_TIER_RATES may only name TIER_1 and TIER_2")
+    if not all(0 <= r <= 1 for r in (rate, *rates.values(), *tier_rates.values())):
         raise ConfigError("evaluation sample rates must be between 0 and 1")
     rubric = env.get("CAPTAIN_EVAL_RUBRIC")
     return {
@@ -310,6 +337,7 @@ def _eval_settings(env: Mapping[str, str]) -> _EvalSettings:
         "eval_rubric": Path(rubric) if rubric else DEFAULT_RUBRIC,
         "eval_sample_rate": rate,
         "eval_rates": rates,
+        "eval_tier_rates": tier_rates,
     }
 
 
@@ -332,9 +360,7 @@ def _purpose(s: Settings) -> PurposeClassifier | None:
         return None
     if name == "rules":
         return RulesPurposeClassifier()
-    raise ConfigError(
-        f"CAPTAIN_PURPOSE_CLASSIFIER: unknown classifier '{name}' (use off or rules)"
-    )
+    raise ConfigError(f"CAPTAIN_PURPOSE_CLASSIFIER: unknown classifier '{name}' (use off or rules)")
 
 
 def build_worm(spec: str, retention_days: int) -> WormStore:
@@ -403,6 +429,19 @@ def build_from_settings(s: Settings) -> BuiltCore:
         notifiers.append(
             TeamsNotifier(s.teams["WEBHOOK_URL"], Severity(s.teams.get("MIN_SEVERITY", "WARNING")))
         )
+    if "WEBHOOK_URL" in s.slack:
+        notifiers.append(
+            SlackNotifier(s.slack["WEBHOOK_URL"], Severity(s.slack.get("MIN_SEVERITY", "WARNING")))
+        )
+    if "URL" in s.siem:
+        notifiers.append(
+            SiemNotifier(
+                s.siem["URL"],
+                s.siem.get("TOKEN"),
+                s.siem.get("FORMAT", "json"),
+                Severity(s.siem.get("MIN_SEVERITY", "INFO")),
+            )
+        )
     issuers = {i.issuer: i for i in s.oidc_issuers}
 
     def approvers(req: GovernanceRequest) -> tuple[str, ...]:
@@ -462,15 +501,18 @@ def build_from_settings(s: Settings) -> BuiltCore:
             rubric=Rubric.load(s.eval_rubric) if s.judge_url else None,
             eval_default_rate=s.eval_sample_rate,
             eval_rates=s.eval_rates,
+            eval_tier_rates=s.eval_tier_rates,
             subject_store=PgSubjectStore(engine),
             scrubber=PgScrubber(engine),
             # ADR-016: requests' text, only with a key to encrypt it.
             policy_settings=PgPolicySettings(engine),
             policy_documents=PgPolicyDocuments(engine),
+            policy_proposals=PgPolicyProposals(engine),
             rejected_store=PgRejectedStore(engine),
             rejected_wrapper=_wrapper(s),
             rejected_background=True,
             rejected_days=int(current_env().get("CAPTAIN_REJECTED_INPUT_DAYS", "30")),
+            rejected_tier_days=parse_tier_days(current_env().get("CAPTAIN_INPUT_LOG_DAYS_BY_TIER")),
         )
     )
 
@@ -488,6 +530,27 @@ def escalation_approvers_from_env() -> Callable[[ApprovalTicket], tuple[str, ...
         return backup
 
     return resolve
+
+
+def parse_tier_days(raw: str | None) -> dict[str, int]:
+    """CAPTAIN_INPUT_LOG_DAYS_BY_TIER, for example {"TIER_1": 90, "TIER_4": 0}: days to keep
+    the (masked) text of requests, per risk level; 0 keeps none (metadata only). A level that
+    is not listed uses CAPTAIN_REJECTED_INPUT_DAYS. Anything else is refused at start-up."""
+    if not raw or not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError as e:
+        raise ValueError("CAPTAIN_INPUT_LOG_DAYS_BY_TIER must be JSON") from e
+    ok = isinstance(data, dict) and all(
+        k in ("TIER_1", "TIER_2", "TIER_3", "TIER_4") and type(v) is int and 0 <= v <= 365
+        for k, v in data.items()
+    )
+    if not ok:
+        raise ValueError(
+            "CAPTAIN_INPUT_LOG_DAYS_BY_TIER: use levels TIER_1 to TIER_4 and whole days 0 to 365"
+        )
+    return dict(data)
 
 
 def _wrapper(s: Settings) -> KeyWrapper | None:

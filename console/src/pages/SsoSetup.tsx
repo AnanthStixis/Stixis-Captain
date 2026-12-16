@@ -12,6 +12,7 @@ import {
   SimpleGrid,
   Stack,
   Text,
+  Textarea,
   TextInput,
 } from "@mantine/core";
 import { CopyButton } from "../components/CopyButton";
@@ -62,6 +63,8 @@ interface SsoPublic {
   secret_last4: string;
   roles_claim: string;
   group_roles: Record<string, string[]>;
+  idp_sso_url?: string;
+  groups_attribute?: string;
   tested_by: string | null;
   tested_at: string | null;
   turned_on_by: string | null;
@@ -70,17 +73,19 @@ interface SsoView {
   on: boolean;
   managed_by_install: boolean;
   redirect_uri: string | null;
+  acs_url?: string | null;
   can_edit: boolean;
   active: SsoPublic | null;
   draft: SsoPublic | null;
 }
 
-type Provider = "entra" | "okta" | "google" | "oidc";
+type Provider = "entra" | "okta" | "google" | "oidc" | "saml";
 const PROVIDERS: { value: Provider; label: string }[] = [
   { value: "entra", label: "Microsoft Entra ID" },
   { value: "okta", label: "Okta" },
   { value: "google", label: "Google" },
   { value: "oidc", label: "Other (OpenID Connect)" },
+  { value: "saml", label: "SAML 2.0 (not yet tried with a real provider)" },
 ];
 
 const TEST_RESULTS: Record<string, { ok: boolean; text: string }> = {
@@ -150,6 +155,9 @@ export function SsoSetup() {
   const [where, setWhere] = useState("");
   const [clientId, setClientId] = useState("");
   const [secret, setSecret] = useState("");
+  const [ssoUrl, setSsoUrl] = useState("");
+  const [cert, setCert] = useState("");
+  const [groupsAttr, setGroupsAttr] = useState("groups");
   const [groups, setGroups] = useState<{ group: string; roles: string[] }[]>(
     [],
   );
@@ -160,6 +168,8 @@ export function SsoSetup() {
     setProvider(p);
     setWhere(fieldOf(p, cur.issuer));
     setClientId(cur.client_id);
+    setSsoUrl(cur.idp_sso_url ?? "");
+    setGroupsAttr(cur.groups_attribute ?? "groups");
     setGroups(
       Object.entries(cur.group_roles).map(([group, roles]) => ({
         group,
@@ -197,18 +207,21 @@ export function SsoSetup() {
       </Alert>
     );
 
+  const saml = provider === "saml";
   const tested = !!v.draft?.tested_at;
   const whereLabel = {
     entra: "Directory (tenant) ID",
     okta: "Okta domain",
     google: "",
     oidc: "Issuer URL",
+    saml: "Provider entity ID (issuer)",
   }[provider];
   const wherePh = {
     entra: "00000000-0000-0000-0000-000000000000",
     okta: "abc.okta.com",
     google: "",
     oidc: "https://login.example.com",
+    saml: "https://sts.windows.net/<tenant>/",
   }[provider];
   return (
     <Stack gap="sm">
@@ -234,12 +247,13 @@ export function SsoSetup() {
       <Stack gap={6}>
         <StepTitle n={1}>Register Captain in your provider</StepTitle>
         <Text size="sm" c="dimmed">
-          Create a web app called "Captain" with this redirect address, and add
-          a groups claim to its tokens:
+          {saml
+            ? "Create a SAML app called \"Captain\" with this reply (ACS) address, send the user's email and groups as attributes, and ask for signed, unencrypted assertions:"
+            : "Create a web app called \"Captain\" with this redirect address, and add a groups claim to its tokens:"}
         </Text>
         <Group gap="xs" wrap="nowrap">
-          <Code style={{ flex: 1, wordBreak: "break-all" }}>{v.redirect_uri}</Code>
-          <CopyButton value={v.redirect_uri ?? ""}>
+          <Code style={{ flex: 1, wordBreak: "break-all" }}>{saml ? v.acs_url : v.redirect_uri}</Code>
+          <CopyButton value={(saml ? v.acs_url : v.redirect_uri) ?? ""}>
             {({ copied, copy }) => (
               <Button size="xs" variant="default" leftSection={copied ? <IconCheck size={14} /> : <IconCopy size={14} />} onClick={copy}>
                 {copied ? "Copied" : "Copy"}
@@ -269,7 +283,26 @@ export function SsoSetup() {
           required
         />
       )}
-      <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+      {saml && (
+        <>
+          <Alert color="yellow">
+            SAML has been tested only against sample responses, not a real provider. Use "Test sign-in" before turning it on, and keep another way in.
+          </Alert>
+          <TextInput label="Sign-in address (SSO URL)" placeholder="https://login.example.com/saml2" value={ssoUrl} onChange={(e) => setSsoUrl(e.currentTarget.value)} required />
+          <Textarea
+            label="Provider certificate (PEM)"
+            description="Stored encrypted. Leave empty to keep the saved one."
+            placeholder="-----BEGIN CERTIFICATE-----"
+            value={cert}
+            onChange={(e) => setCert(e.currentTarget.value)}
+            autosize
+            minRows={3}
+            maxRows={8}
+          />
+          <TextInput label="Groups attribute name" value={groupsAttr} onChange={(e) => setGroupsAttr(e.currentTarget.value)} maw={360} />
+        </>
+      )}
+      <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm" style={saml ? { display: "none" } : undefined}>
         <TextInput
           label="Application (client) ID"
           value={clientId}
@@ -346,12 +379,29 @@ export function SsoSetup() {
           variant="default"
           loading={busy === "save"}
           disabled={
-            !clientId.trim() ||
-            (provider !== "google" && !where.trim()) ||
-            (!cur && secret.trim().length < 16)
+            saml
+              ? !where.trim() || !ssoUrl.trim() || (!cur?.idp_sso_url && !cert.trim())
+              : !clientId.trim() ||
+                (provider !== "google" && !where.trim()) ||
+                (!cur && secret.trim().length < 16)
           }
           onClick={() =>
             run("save", async () => {
+              if (saml) {
+                await api.put("/sso/settings", {
+                  provider,
+                  idp_entity_id: where.trim(),
+                  idp_sso_url: ssoUrl.trim(),
+                  idp_cert_pem: cert.trim() || null,
+                  groups_attribute: groupsAttr.trim() || "groups",
+                  group_roles: Object.fromEntries(
+                    groups.filter((g) => g.group.trim() && g.roles.length).map((g) => [g.group.trim(), g.roles]),
+                  ),
+                });
+                setCert("");
+                notifyOk("Saved. Now test the sign-in.");
+                return;
+              }
               await api.put("/sso/settings", {
                 provider,
                 issuer: issuerOf(provider, where),

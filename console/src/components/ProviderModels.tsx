@@ -1,17 +1,4 @@
-import {
-  Alert,
-  Button,
-  Checkbox,
-  Group,
-  Loader,
-  Modal,
-  NumberInput,
-  ScrollArea,
-  Stack,
-  Table,
-  Text,
-  TextInput,
-} from "@mantine/core";
+import { Alert, Button, Checkbox, Group, Loader, Modal, NumberInput, ScrollArea, Stack, Table, Text, TextInput, VisuallyHidden } from "@mantine/core";
 import { IconCircleCheck, IconSearch } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -126,7 +113,7 @@ export function ProviderModelsModal({
             <Table highlightOnHover stickyHeader>
               <Table.Thead>
                 <Table.Tr>
-                  <Table.Th />
+                  <Table.Th><VisuallyHidden>Actions</VisuallyHidden></Table.Th>
                   <Table.Th>Model</Table.Th>
                   <Table.Th w={130}>Input price</Table.Th>
                   <Table.Th w={130}>Output price</Table.Th>

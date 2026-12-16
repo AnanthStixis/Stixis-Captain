@@ -1,24 +1,4 @@
-import {
-  ActionIcon,
-  Alert,
-  Anchor,
-  Box,
-  Button,
-  Code,
-  Collapse,
-  Drawer,
-  Group,
-  Modal,
-  ScrollArea,
-  Select,
-  Stack,
-  Switch,
-  Table,
-  Text,
-  TextInput,
-  Tooltip,
-  UnstyledButton,
-} from "@mantine/core";
+import { ActionIcon, Alert, Anchor, Box, Button, Code, Collapse, Drawer, Group, Modal, ScrollArea, Select, Stack, Switch, Table, Text, TextInput, Tooltip, UnstyledButton, VisuallyHidden } from "@mantine/core";
 import {
   IconBuilding,
   IconChevronDown,
@@ -480,7 +460,7 @@ function DeletedCompanies({
                   <Table.Tr>
                     <Table.Th>Company</Table.Th>
                     <Table.Th>Deleted on</Table.Th>
-                    <Table.Th />
+                    <Table.Th><VisuallyHidden>Actions</VisuallyHidden></Table.Th>
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>

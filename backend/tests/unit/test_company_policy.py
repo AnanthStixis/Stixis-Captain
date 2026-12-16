@@ -128,3 +128,133 @@ def test_the_policy_document_is_versioned_downloaded_and_checked() -> None:
         assert c.post(f"{url}?filename={name}", headers=H, content=data).status_code == 400
     assert c.delete(f"{url}/{first.json()['id']}", headers=H).status_code == 200
     assert len(c.get(url, headers=H).json()) == 1
+
+
+# ---------------------------------------------------------------- lifecycle
+def two_admins(review: bool = True) -> tuple[CaptainCoreHarness, TestClient, dict[str, str]]:
+    """The Admin API with review on, and headers for a second admin (another dev token)."""
+    from captain.api import admin_policy
+
+    h = CaptainCoreHarness()
+    h.built.core.m.policy = Readable()
+    queries = InMemoryAdminQueries(h.built.infra)
+    orig = admin_policy.install_policy_routes
+
+    def forced(*a: Any, **k: Any) -> None:
+        orig(*a, review_required=review, **k)
+
+    import captain.api.admin_http as ah
+
+    ah.install_policy_routes = forced  # type: ignore[assignment]
+    try:
+        app = create_admin_app(h.built, DevTokenAuthenticator(TOKEN), queries)
+    finally:
+        ah.install_policy_routes = orig  # type: ignore[assignment]
+    return h, TestClient(app), H
+
+
+def test_with_review_on_a_change_is_drafted_then_approved_by_someone_else() -> None:
+    h, c, hdr = two_admins()
+    direct = c.put("/admin/v1/policy/settings", headers=hdr, json={"tiers": {}})
+    assert direct.status_code == 409 and "REVIEW_REQUIRED" in direct.text
+    p = c.post("/admin/v1/policy/proposals", headers=hdr,
+               json={"tiers": {"TIER_3": {"secrets": "block"}}, "reason": "tighten"})  # fmt: skip
+    assert p.status_code == 200 and p.json()["status"] == "pending"
+    pid = p.json()["id"]
+    assert h.built.infra.policy_settings.latest() is None  # a draft changes nothing
+    # The same person cannot approve their own draft (one dev token = one person).
+    own = c.post(f"/admin/v1/policy/proposals/{pid}/approve", headers=hdr, json={})
+    assert own.status_code == 403 and "SAME_PERSON" in own.text
+    # Another person approves: it is published as version 1.
+    store = h.built.infra.policy_proposals
+    from dataclasses import replace
+
+    store.rows[pid] = replace(store.rows[pid], proposed_by="someone-else")
+    ok = c.post(f"/admin/v1/policy/proposals/{pid}/approve", headers=hdr, json={"note": "ok"})
+    assert ok.status_code == 200 and ok.json()["status"] == "published"
+    assert ok.json()["published_version"] == 1
+    assert h.built.infra.policy_settings.latest().tiers["TIER_3"]["secrets"] == "block"
+    again = c.post(f"/admin/v1/policy/proposals/{pid}/approve", headers=hdr, json={})
+    assert again.status_code == 409 and "DECIDED" in again.text
+
+
+def test_a_draft_goes_stale_and_a_rejection_is_final() -> None:
+    from dataclasses import replace
+
+    h, c, hdr = two_admins()
+    mk = lambda secrets: c.post(  # noqa: E731
+        "/admin/v1/policy/proposals", headers=hdr, json={"tiers": {"TIER_3": {"secrets": secrets}}}
+    ).json()["id"]
+    first, second = mk("block"), mk("block")
+    store = h.built.infra.policy_proposals
+    for pid in (first, second):
+        store.rows[pid] = replace(store.rows[pid], proposed_by="someone-else")
+    assert (
+        c.post(f"/admin/v1/policy/proposals/{first}/approve", headers=hdr, json={}).status_code
+        == 200
+    )
+    stale = c.post(f"/admin/v1/policy/proposals/{second}/approve", headers=hdr, json={})
+    assert stale.status_code == 409 and "STALE" in stale.text
+    r = c.post(f"/admin/v1/policy/proposals/{second}/reject", headers=hdr, json={"note": "no"})
+    assert r.json()["status"] == "rejected"
+    assert (
+        c.post(f"/admin/v1/policy/proposals/{second}/approve", headers=hdr, json={}).status_code
+        == 409
+    )
+    # Weakening needs its approval reference already at draft time.
+    weak = c.post("/admin/v1/policy/proposals", headers=hdr,
+                  json={"tiers": {"TIER_3": {"secrets": "log"}}})  # fmt: skip
+    assert weak.status_code == 409 and "APPROVAL_REQUIRED" in weak.text
+
+
+def test_rollback_publishes_old_settings_as_a_new_version_and_keeps_history() -> None:
+    h, c, hdr = two_admins(review=False)
+    put = lambda t, **k: c.put("/admin/v1/policy/settings", headers=hdr, json={"tiers": t, **k})  # noqa: E731
+    put({"TIER_3": {"secrets": "block"}})
+    put({"TIER_3": {"secrets": "log"}}, approval_ref="SEC-1")  # back to standard
+    put({"TIER_3": {"secrets": "block"}, "TIER_4": {"secrets": "block"}})
+    hist = c.get("/admin/v1/policy/history", headers=hdr).json()
+    assert hist["current"] == 3 and [v["version"] for v in hist["versions"]] == [3, 2, 1]
+    # Rolling back to version 1 (only TIER_3 blocked) loosens TIER_4: needs an approval ref.
+    no = c.post("/admin/v1/policy/rollback", headers=hdr, json={"version": 1})
+    assert no.status_code == 409 and "APPROVAL_REQUIRED" in no.text
+    ok = c.post(
+        "/admin/v1/policy/rollback", headers=hdr, json={"version": 1, "approval_ref": "SEC-2"}
+    )
+    assert ok.json() == {"status": "saved", "version": 4}
+    now = h.built.infra.policy_settings.latest()
+    assert (
+        now.version == 4 and "TIER_4" not in now.tiers and now.tiers["TIER_3"]["secrets"] == "block"
+    )
+    assert len(c.get("/admin/v1/policy/history", headers=hdr).json()["versions"]) == 4
+    assert c.post("/admin/v1/policy/rollback", headers=hdr, json={"version": 99}).status_code == 404
+    assert (
+        c.post("/admin/v1/policy/rollback", headers=hdr, json={"version": 4}).json()["status"]
+        == "unchanged"
+    )
+
+
+def test_with_review_on_a_rollback_is_drafted_not_applied() -> None:
+    h, c, hdr = two_admins()
+    h.built.infra.policy_settings.add(
+        cp.PolicySettings(1, {"TIER_3": {"secrets": "block"}}, "a", datetime.now(UTC))
+    )
+    r = c.post(
+        "/admin/v1/policy/rollback", headers=hdr, json={"version": 0, "approval_ref": "SEC-3"}
+    )
+    assert r.json()["drafted"] is True and r.json()["status"] == "pending"
+    assert h.built.infra.policy_settings.latest().version == 1  # type: ignore[union-attr]
+
+
+def test_the_admin_api_says_how_long_request_text_is_kept() -> None:
+    from captain.core.rejected import InMemoryRejectedStore, RejectedLog
+    from captain.core.secrets_store import LocalKeyWrapper
+
+    h, c, hdr = two_admins(review=False)
+    assert c.get("/admin/v1/content-logging", headers=hdr).json()["enabled"] is False
+    m = h.built.core.m
+    m.rejected = RejectedLog(InMemoryRejectedStore(), LocalKeyWrapper(bytes(range(32))),
+                             m.guardrails, 30, tier_days={"TIER_1": 90, "TIER_4": 0})  # fmt: skip
+    body = c.get("/admin/v1/content-logging", headers=hdr).json()
+    assert body["by_tier"] == {"TIER_1": 90, "TIER_2": 30, "TIER_3": 30, "TIER_4": 0}
+    assert body["answers_kept"] is False

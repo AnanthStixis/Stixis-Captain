@@ -1,9 +1,9 @@
-import { Alert, Box, Button, FileButton, Group, List, Modal, MultiSelect, NumberInput, ScrollArea, Select, SimpleGrid, Stack, Table, Text, Textarea, TextInput, Tooltip } from "@mantine/core";
+import { Alert, Box, Button, FileButton, Group, List, Modal, MultiSelect, NumberInput, ScrollArea, Select, SimpleGrid, Stack, Table, Text, TextInput, Textarea, Tooltip, VisuallyHidden } from "@mantine/core";
 import { IconDownload, IconFileText, IconFlask, IconListCheck, IconPencil, IconShieldCheck, IconUpload } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { api, ApiError, download, type PolicyDocument, type PolicyInfo, type RegisterEntry, type SimulationResult, type UserView } from "../api";
+import { api, ApiError, download, type ContentLogging, type PolicyDocument, type PolicyHistory, type PolicyInfo, type PolicyProposal, type RegisterEntry, type SimulationResult, type UserView } from "../api";
 import { can, useMe } from "../App";
 import { DecisionBadge, PageHeader, QueryState, notifyError, notifyOk } from "../components/common";
 import { Code, EmptyState, Section, StatusBadge } from "../components/ui";
@@ -99,6 +99,8 @@ export function PolicyPage() {
   const changed = Object.keys(changes).length > 0;
   const differs = (tier: string, key: string) => standard[tier]?.[key] !== undefined && standard[tier]?.[key] !== tiers[tier]?.[key];
   const own = q.data?.company;
+  const hist = useQuery({ queryKey: ["policy-history"], queryFn: () => api.get<PolicyHistory>("/policy/history"), retry: false });
+  const review = hist.data?.review_required === true;
 
   return (
     <>
@@ -273,11 +275,14 @@ export function PolicyPage() {
             </ScrollArea>
           </Section>
         )}
+        <KeptText />
+        <PolicyLifecycle canEdit={canEdit} meId={me?.id} />
         <PolicyDocuments canEdit={canEdit} />
         <TryRequest hasRules={rules.length > 0} />
       </Stack>
       {saving && (
         <SaveRules
+          review={review}
           changes={changes}
           onClose={() => setSaving(false)}
           onSaved={async () => {
@@ -294,7 +299,7 @@ export function PolicyPage() {
 const SETTING_NAME = Object.fromEntries(CHECKS.map((c) => [c.key, c.label]));
 
 /** Says what changes, asks why, and asks for an approval reference when a check gets weaker. */
-function SaveRules({ changes, onClose, onSaved }: { changes: Draft; onClose: () => void; onSaved: () => Promise<void> }) {
+function SaveRules({ changes, review, onClose, onSaved }: { changes: Draft; review: boolean; onClose: () => void; onSaved: () => Promise<void> }) {
   const [reason, setReason] = useState("");
   const [approval, setApproval] = useState("");
   const [needsApproval, setNeedsApproval] = useState(false);
@@ -330,8 +335,14 @@ function SaveRules({ changes, onClose, onSaved }: { changes: Draft; onClose: () 
             onClick={async () => {
               setBusy(true);
               try {
-                await api.put("/policy/settings", { tiers: changes, reason: reason.trim(), approval_ref: approval.trim() || null });
-                notifyOk("Policy saved. It applies to new requests within a minute.");
+                const body = { tiers: changes, reason: reason.trim(), approval_ref: approval.trim() || null };
+                if (review) {
+                  await api.post("/policy/proposals", body);
+                  notifyOk("Sent for approval. Nothing changes until a second admin approves it.");
+                } else {
+                  await api.put("/policy/settings", body);
+                  notifyOk("Policy saved. It applies to new requests within a minute.");
+                }
                 await onSaved();
               } catch (e) {
                 if (e instanceof ApiError && e.code === "APPROVAL_REQUIRED") setNeedsApproval(true);
@@ -341,11 +352,202 @@ function SaveRules({ changes, onClose, onSaved }: { changes: Draft; onClose: () 
               }
             }}
           >
-            Save
+            {review ? "Send for approval" : "Save"}
           </Button>
         </Group>
       </Stack>
     </Modal>
+  );
+}
+
+/** How long the masked text of requests is kept, per risk level. Set by the install, not here. */
+function KeptText() {
+  const q = useQuery({ queryKey: ["content-logging"], queryFn: () => api.get<ContentLogging>("/content-logging"), retry: false });
+  const d = q.data;
+  if (!d || typeof d.enabled !== "boolean") return null;
+  const words = (n: number) => (n <= 0 ? "Not kept (details only)" : `${n} day${n === 1 ? "" : "s"}`);
+  return (
+    <Section
+      title="How long request text is kept"
+      description="Passwords and personal details are hidden before saving. The AI's answers are never kept. Your technical team sets these times."
+    >
+      {!d.enabled ? (
+        <Text size="sm">No request text is kept.</Text>
+      ) : (
+        <Table withRowBorders verticalSpacing="xs">
+          <Table.Tbody>
+            {LEVELS.map((l) => (
+              <Table.Tr key={l.value}>
+                <Table.Td>{l.label} risk</Table.Td>
+                <Table.Td>{words(d.by_tier[l.value] ?? d.default_days)}</Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      )}
+    </Section>
+  );
+}
+
+/** A change is drafted, a second admin approves it, and any earlier version can be restored. */
+function PolicyLifecycle({ canEdit, meId }: { canEdit: boolean; meId?: string }) {
+  const qc = useQueryClient();
+  const hist = useQuery({ queryKey: ["policy-history"], queryFn: () => api.get<PolicyHistory>("/policy/history"), retry: false });
+  const props = useQuery({ queryKey: ["policy-proposals"], queryFn: () => api.get<PolicyProposal[]>("/policy/proposals"), retry: false });
+  const [back, setBack] = useState<number | null>(null);
+  const [reason, setReason] = useState("");
+  const [approval, setApproval] = useState("");
+  const [busy, setBusy] = useState(false);
+  const versions = Array.isArray(hist.data?.versions) ? hist.data.versions : [];
+  const proposals = Array.isArray(props.data) ? props.data : [];
+  const review = hist.data?.review_required === true;
+  if (!hist.data || (versions.length === 0 && proposals.length === 0)) return null;
+  const refresh = async () => {
+    await qc.invalidateQueries({ queryKey: ["policy"] });
+    await qc.invalidateQueries({ queryKey: ["policy-history"] });
+    await qc.invalidateQueries({ queryKey: ["policy-proposals"] });
+  };
+  const decide = async (p: PolicyProposal, action: "approve" | "reject") => {
+    try {
+      await api.post(`/policy/proposals/${p.id}/${action}`, {});
+      notifyOk(action === "approve" ? `Published as version ${p.base_version + 1}.` : "Done.");
+      await refresh();
+    } catch (e) {
+      notifyError(e);
+    }
+  };
+  const summary = (t: Record<string, Record<string, unknown>>) =>
+    Object.keys(t).length === 0
+      ? "Captain's standard levels"
+      : Object.entries(t)
+          .map(([tier, v]) => `${LEVELS.find((l) => l.value === tier)?.label ?? tier}: ${Object.keys(v).map((k) => SETTING_NAME[k] ?? k).join(", ")}`)
+          .join(" · ");
+  const waiting = proposals.filter((p) => p.status === "pending");
+  return (
+    <Section
+      title="Changes and history"
+      description={
+        review
+          ? "A change is drafted, then a second admin approves it before it takes effect."
+          : "Every saved change is a version. Going back saves the old settings as a new version."
+      }
+    >
+      <Stack gap="sm">
+        {waiting.map((p) => (
+          <Box key={p.id} p="sm" style={{ border: `1px solid ${C.line}`, borderRadius: 8 }}>
+            <Group justify="space-between" align="flex-start">
+              <Stack gap={2}>
+                <Text size="sm" fw={600}>
+                  {p.proposed_by} drafted a change · {when(p.at)}
+                </Text>
+                <Text size="sm">{summary(p.tiers)}</Text>
+                {p.reason && <Text size="xs" c="dimmed">Why: {p.reason}</Text>}
+                {p.stale && <Text size="xs" c="red">The policy changed after this was drafted. Draft it again.</Text>}
+              </Stack>
+              {canEdit && (
+                <Group gap="xs">
+                  {p.proposed_by !== meId && !p.stale && (
+                    <Button size="xs" onClick={() => decide(p, "approve")}>
+                      Approve and publish
+                    </Button>
+                  )}
+                  <Button size="xs" variant="default" onClick={() => decide(p, "reject")}>
+                    {p.proposed_by === meId ? "Withdraw" : "Reject"}
+                  </Button>
+                </Group>
+              )}
+            </Group>
+          </Box>
+        ))}
+        {versions.length > 0 && (
+          <Table withRowBorders verticalSpacing="xs">
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>Version</Table.Th>
+                <Table.Th>Changed by</Table.Th>
+                <Table.Th>Why</Table.Th>
+                <Table.Th />
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {versions.map((v) => (
+                <Table.Tr key={v.version}>
+                  <Table.Td>
+                    v{v.version}
+                    {v.version === hist.data?.current ? " (in force)" : ""}
+                  </Table.Td>
+                  <Table.Td>
+                    {v.changed_by}
+                    <Text size="xs" c="dimmed">{when(v.at)}</Text>
+                  </Table.Td>
+                  <Table.Td>
+                    <Text size="sm">{v.reason || "–"}</Text>
+                    <Text size="xs" c="dimmed">{summary(v.tiers)}</Text>
+                  </Table.Td>
+                  <Table.Td>
+                    {canEdit && v.version !== hist.data?.current && (
+                      <Button size="compact-xs" variant="default" onClick={() => setBack(v.version)}>
+                        Go back to this
+                      </Button>
+                    )}
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+              <Table.Tr>
+                <Table.Td>Standard</Table.Td>
+                <Table.Td colSpan={2}>
+                  <Text size="sm" c="dimmed">Captain's own levels, without your changes</Text>
+                </Table.Td>
+                <Table.Td>
+                  {canEdit && hist.data.current !== 0 && (
+                    <Button size="compact-xs" variant="default" onClick={() => setBack(0)}>
+                      Go back to this
+                    </Button>
+                  )}
+                </Table.Td>
+              </Table.Tr>
+            </Table.Tbody>
+          </Table>
+        )}
+      </Stack>
+      {back !== null && (
+        <Modal opened onClose={() => setBack(null)} title={back === 0 ? "Go back to the standard levels" : `Go back to version ${back}`} centered>
+          <Stack>
+            <Text size="sm">
+              {review ? "This is sent for approval like any other change." : "It applies to new requests within a minute."} History is kept: this becomes a new version.
+            </Text>
+            <Textarea label="Why? (recorded)" value={reason} onChange={(e) => setReason(e.currentTarget.value)} autosize minRows={2} maxLength={500} />
+            <TextInput label="Approval reference (needed if it makes any check weaker)" value={approval} onChange={(e) => setApproval(e.currentTarget.value)} />
+            <Group justify="flex-end">
+              <Button variant="default" onClick={() => setBack(null)}>
+                Cancel
+              </Button>
+              <Button
+                loading={busy}
+                disabled={!reason.trim()}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await api.post("/policy/rollback", { version: back, reason: reason.trim(), approval_ref: approval.trim() || null });
+                    notifyOk(review ? "Sent for approval." : "Done. History is kept.");
+                    setBack(null);
+                    setReason("");
+                    setApproval("");
+                    await refresh();
+                  } catch (e) {
+                    notifyError(e);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                {review ? "Send for approval" : "Go back"}
+              </Button>
+            </Group>
+          </Stack>
+        </Modal>
+      )}
+    </Section>
   );
 }
 
@@ -402,7 +604,7 @@ function PolicyDocuments({ canEdit }: { canEdit: boolean }) {
                 <Table.Th>Version</Table.Th>
                 <Table.Th>File</Table.Th>
                 <Table.Th>Uploaded</Table.Th>
-                <Table.Th w={160} />
+                <Table.Th w={160}><VisuallyHidden>Actions</VisuallyHidden></Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>

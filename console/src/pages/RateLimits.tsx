@@ -1,4 +1,4 @@
-import { Button, Code as MCode, Group, Modal, NumberInput, ScrollArea, Stack, Table, TextInput } from "@mantine/core";
+import { Button, Code as MCode, Group, Modal, NumberInput, ScrollArea, Stack, Table, TextInput, VisuallyHidden } from "@mantine/core";
 import { IconPlus } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -48,7 +48,7 @@ export function RateLimitsSection() {
                   <Table.Th>Scope</Table.Th>
                   <Table.Th ta="right">Requests / minute</Table.Th>
                   <Table.Th ta="right">Tokens / minute</Table.Th>
-                  <Table.Th />
+                  <Table.Th><VisuallyHidden>Actions</VisuallyHidden></Table.Th>
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>

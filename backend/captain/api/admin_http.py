@@ -53,6 +53,7 @@ from captain.api.admin_queries import (
     same_team,
     usage_channels_by_dimension,
 )
+from captain.api.admin_saml import SamlService
 from captain.api.admin_sso import LOGIN_TTL_S, CsrfError, LoginCookie, SsoError, SsoService
 from captain.api.consumption import consumption
 from captain.api.controlplane import CompanyStore, install_controlplane_routes
@@ -344,8 +345,9 @@ def _install_sso_routes(
             log.warning("SSO login could not start: %s", e)
             return fail("unreachable", bool(test))
         r = RedirectResponse(url, status_code=303)
-        r.set_cookie(LoginCookie.NAME, sealed, max_age=LOGIN_TTL_S, path="/admin/v1/auth",
-                     httponly=True, samesite="lax", secure=svc.cfg.secure_cookies)  # fmt: skip
+        if sealed:  # SAML keeps the login on the server: the IdP's POST would not carry a cookie
+            r.set_cookie(LoginCookie.NAME, sealed, max_age=LOGIN_TTL_S, path="/admin/v1/auth",
+                         httponly=True, samesite="lax", secure=svc.cfg.secure_cookies)  # fmt: skip
         return r
 
     @app.get("/admin/v1/auth/callback")
@@ -353,13 +355,15 @@ def _install_sso_routes(
         sealed = request.cookies.get(LoginCookie.NAME)
         test = False
         probe = live.get() or live.draft()
+        if isinstance(probe, SamlService):  # SAML answers at its own address
+            return fail("not_configured")
         if probe is not None and sealed:
             try:
                 test = probe.login_cookie.open(sealed)[0].startswith("t.")
             except SsoError:
                 pass
         svc = live.draft() if test else live.get()
-        if svc is None:
+        if svc is None or isinstance(svc, SamlService):
             return fail("not_configured", test)
         try:
             a, sid, _ = svc.finish(dict(request.query_params), sealed, open_session=not test)
@@ -383,6 +387,38 @@ def _install_sso_routes(
         r.delete_cookie(LoginCookie.NAME, path="/admin/v1/auth")
         r.set_cookie(svc.cookie_name, sid, max_age=svc.cfg.session_lifetime_s, path="/",
                      httponly=True, samesite="lax", secure=svc.cfg.secure_cookies)  # fmt: skip
+        return r
+
+    @app.post("/admin/v1/auth/saml/acs")
+    async def saml_acs(request: Request) -> Response:
+        """The SAML identity provider posts its signed answer here (the browser carries it)."""
+        from urllib.parse import parse_qsl
+
+        form = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+        relay = form.get("RelayState", "")
+        # Which settings started this login: the turned-on ones, or the draft being tested.
+        candidates = [s for s in (live.get(), live.draft()) if isinstance(s, SamlService)]
+        pick = next((s for s in candidates if s.peek_test(relay) is not None), None)
+        if pick is None:
+            return fail("state")
+        test = bool(pick.peek_test(relay))
+        try:
+            a, sid, _, _ = pick.finish_post(form)
+        except SsoError as e:
+            log.warning("SAML sign-in refused (%s): %s", e.code, e)
+            return fail(e.code, test)
+        except Exception as e:  # noqa: BLE001 - one safe answer for anything unexpected
+            log.warning("SAML sign-in refused: %s", type(e).__name__)
+            return fail("failed", test)
+        if test:
+            if Permission.ORG_WRITE not in permissions_for(a.roles):
+                return fail("not_admin", True)
+            on_test(a)
+            return RedirectResponse("/setup?sso_test=ok", status_code=303)
+        log.info("SAML sign-in: %s roles=%s", a.id, sorted(a.roles))
+        r = RedirectResponse("/", status_code=303)  # fixed target: no open redirect
+        r.set_cookie(pick.cookie_name, sid, max_age=pick.cfg.session_lifetime_s, path="/",
+                     httponly=True, samesite="lax", secure=pick.cfg.secure_cookies)  # fmt: skip
         return r
 
     @app.get("/admin/v1/auth/session")
@@ -1300,6 +1336,20 @@ def create_admin_app(
             raise HTTPException(404, {"error": "NOT_KEPT", "message": message})
         core.record(admin_event(EventType.INPUT_VIEWED, a.id, {"request": str(request_id)}))
         return kept
+
+    @app.get("/admin/v1/content-logging")
+    def content_logging(a: Actor) -> dict[str, Any]:
+        """How long the (masked) text of requests is kept, per risk level (ADR-016)."""
+        can(a, Permission.POLICY_READ)
+        log = core.m.rejected
+        if log is None:
+            return {"enabled": False, "default_days": 0, "by_tier": {}, "answers_kept": False}
+        return {
+            "enabled": True,
+            "default_days": log.days,
+            "by_tier": {t: log.days_for(t) for t in ("TIER_1", "TIER_2", "TIER_3", "TIER_4")},
+            "answers_kept": False,  # the AI's answers are never stored
+        }
 
     # ----------------------------------------------------------- principals/keys
     @app.get("/admin/v1/principals")

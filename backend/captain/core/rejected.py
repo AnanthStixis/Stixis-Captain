@@ -43,13 +43,17 @@ class RejectedInput:
     ciphertext: bytes
     nonce: bytes
     wrapped_dek: bytes
+    expires_at: datetime | None = None  # None: a row from before per-level retention
 
 
 class RejectedStore(Protocol):
     def put(self, r: RejectedInput) -> None: ...
     def get(self, request_id: str) -> RejectedInput | None: ...
     def delete_for(self, principal_id: str) -> int: ...
-    def delete_before(self, when: datetime) -> int: ...
+    def delete_expired(self, now: datetime, legacy_before: datetime) -> int:
+        """Drop rows past their own `expires_at`, and rows without one older than
+        `legacy_before`."""
+        ...
 
 
 class InMemoryRejectedStore:
@@ -65,8 +69,10 @@ class InMemoryRejectedStore:
     def delete_for(self, principal_id: str) -> int:
         return self._drop(lambda r: r.principal_id == principal_id)
 
-    def delete_before(self, when: datetime) -> int:
-        return self._drop(lambda r: r.at < when)
+    def delete_expired(self, now: datetime, legacy_before: datetime) -> int:
+        return self._drop(
+            lambda r: r.expires_at < now if r.expires_at is not None else r.at < legacy_before
+        )
 
     def _drop(self, gone: Callable[[RejectedInput], bool]) -> int:
         ids = [k for k, r in list(self.rows.items()) if gone(r)]
@@ -131,33 +137,46 @@ class RejectedLog:
         days: int = 30,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         background: bool = False,
+        tier_days: dict[str, int] | None = None,
     ) -> None:
         self._store = store
         self._wrap = wrapper
         self._guardrails = guardrails
         self.days = days
+        # Per risk level (TIER_1..4): days to keep the text; 0 = keep none, metadata only.
+        # A level not listed uses `days`.
+        self.tier_days = dict(tier_days or {})
         self._now = clock
         # Masking runs every detector: for allowed calls that must not slow the answer.
         self._pool = ThreadPoolExecutor(2, "captain-input-log") if background else None
         self._waiting = 0
 
-    def capture(self, request: GovernanceRequest) -> None:
-        """Keep what a request sent. Never raises, and never holds up the call."""
+    def days_for(self, tier: str | None) -> int:
+        return self.tier_days.get(tier, self.days) if tier else self.days
+
+    def longest(self) -> int:
+        return max([self.days, *self.tier_days.values()])
+
+    def capture(self, request: GovernanceRequest, tier: str | None = None) -> None:
+        """Keep what a request sent. Never raises, and never holds up the call. `tier` is
+        the AI use's risk level: it decides how long the text is kept (0: not at all)."""
+        if self.days_for(tier) <= 0:
+            return
         if self._pool is None:
-            self._keep(request)
+            self._keep(request, tier)
         elif self._waiting < MAX_WAITING:
             self._waiting += 1
-            self._pool.submit(self._keep_then_free, request)
+            self._pool.submit(self._keep_then_free, request, tier)
         else:
             log.warning("a request's text was not kept (too many waiting)")
 
-    def _keep_then_free(self, request: GovernanceRequest) -> None:
+    def _keep_then_free(self, request: GovernanceRequest, tier: str | None) -> None:
         try:
-            self._keep(request)
+            self._keep(request, tier)
         finally:
             self._waiting -= 1
 
-    def _keep(self, request: GovernanceRequest) -> None:
+    def _keep(self, request: GovernanceRequest, tier: str | None = None) -> None:
         try:
             text = self._masked(_sent(request))
             if not text:
@@ -170,6 +189,7 @@ class RejectedLog:
             now = self._now()
             self._store.put(RejectedInput(
                 request_id, request.context.principal.id, now, ct, nonce, self._wrap.wrap(dek),
+                now + timedelta(days=self.days_for(tier)),
             ))  # fmt: skip
             self.purge()
         except Exception as e:  # noqa: BLE001 - and never log the text
@@ -197,7 +217,7 @@ class RejectedLog:
             "request_id": r.request_id,
             "text": text,
             "stored_at": r.at.isoformat(),
-            "expires_at": (r.at + timedelta(days=self.days)).isoformat(),
+            "expires_at": (r.expires_at or r.at + timedelta(days=self.days)).isoformat(),
         }
 
     def forget(self, principal_id: str) -> int:
@@ -205,4 +225,5 @@ class RejectedLog:
         return self._store.delete_for(principal_id)
 
     def purge(self) -> int:
-        return self._store.delete_before(self._now() - timedelta(days=self.days))
+        now = self._now()
+        return self._store.delete_expired(now, now - timedelta(days=self.days))

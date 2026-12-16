@@ -5,7 +5,8 @@
 $ErrorActionPreference = "Stop"
 $backend = Split-Path -Parent $PSScriptRoot
 Set-Location $backend
-$py = Join-Path $backend "venv\Scripts\python.exe"
+$py = Join-Path $backend ".venv\Scripts\python.exe"
+if (-not (Test-Path $py)) { $py = Join-Path $backend "venv\Scripts\python.exe" }  # either folder name
 $opa = Join-Path $backend "..\tools\opa\opa.exe"
 $logs = Join-Path $backend ".dev\logs"
 New-Item -ItemType Directory -Force $logs | Out-Null

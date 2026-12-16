@@ -61,8 +61,10 @@ from captain.core.models import GovernanceRequest, PrincipalType, RegisterEntry
 from captain.core.policy.company import (
     CompanyPolicy,
     InMemoryPolicyDocuments,
+    InMemoryPolicyProposals,
     InMemoryPolicySettings,
     PolicyDocumentStore,
+    PolicyProposalStore,
     PolicySettingsStore,
 )
 from captain.core.policy.opa import PolicyEngine
@@ -124,6 +126,7 @@ class CoreInfra:
     rubric: Rubric | None = None
     eval_default_rate: float = DEFAULT_SAMPLE_RATE
     eval_rates: dict[str, float] = field(default_factory=dict)
+    eval_tier_rates: dict[str, float] = field(default_factory=dict)
     # Erasure (ADR-005): where person keys live. None = identifiers are written in the
     # clear (unit-test default); production settings always set it.
     subject_store: SubjectStore | None = None
@@ -134,10 +137,12 @@ class CoreInfra:
     rejected_store: RejectedStore | None = None
     rejected_wrapper: KeyWrapper | None = None
     rejected_days: int = 30
+    rejected_tier_days: dict[str, int] = field(default_factory=dict)  # per risk level; 0 = none
     rejected_background: bool = False  # production: masking must not slow a call
     # The org's own policy settings and policy document (ADR-017).
     policy_settings: PolicySettingsStore = field(default_factory=InMemoryPolicySettings)
     policy_documents: PolicyDocumentStore = field(default_factory=InMemoryPolicyDocuments)
+    policy_proposals: PolicyProposalStore = field(default_factory=InMemoryPolicyProposals)
     alert_store: AlertStore = field(default_factory=InMemoryAlertStore)
     address_store: AddressStore = field(default_factory=InMemoryAddressStore)
     notifiers: tuple[Notifier, ...] = (LogNotifier(),)
@@ -238,11 +243,11 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
         company_policy=CompanyPolicy(infra.policy_settings),
         rejected=RejectedLog(
             infra.rejected_store, infra.rejected_wrapper, guardrails, infra.rejected_days,
-            background=infra.rejected_background,
+            background=infra.rejected_background, tier_days=infra.rejected_tier_days,
         )
         if infra.rejected_store is not None
         and infra.rejected_wrapper is not None
-        and infra.rejected_days > 0
+        and max([infra.rejected_days, *infra.rejected_tier_days.values()]) > 0
         else None,
         policy=infra.policy,
         budget=BudgetService(
@@ -262,7 +267,7 @@ def build_core(infra: CoreInfra, approval_ttl_s: float = 1800) -> BuiltCore:
         prices=infra.prices,
         evaluation=EvaluationService(
             infra.judge, infra.rubric, ledger.enqueue, svc.raise_alert,
-            infra.eval_default_rate, infra.eval_rates,
+            infra.eval_default_rate, infra.eval_rates, infra.eval_tier_rates,
         )
         if infra.judge is not None and infra.rubric is not None
         else None,
