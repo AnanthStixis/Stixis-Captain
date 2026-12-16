@@ -74,6 +74,9 @@ WORK: Cat = {
         "microservice", "authentication", "oauth", "oauth2", "jwt", "ci/cd", "git", "code",
         "script", "debug", "typeerror", "null pointer", "server", "staging", "azure", "aws",
         "gcp", "terraform", "component", "stack trace",
+        # cloud and infrastructure vocabulary ("explain cloud computing in simple terms")
+        "cloud", "cloud computing", "serverless", "virtual machine", "devops", "saas", "iaas",
+        "paas", "load balancer", "container", "data center", "high availability",
     )),
     "BUSINESS": (1.0, (
         "customer", "client", "invoice", "quarterly", "stakeholder", "roadmap", "requirements",

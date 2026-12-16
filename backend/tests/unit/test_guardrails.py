@@ -51,6 +51,38 @@ def test_pii_detection() -> None:
     assert entities("nothing to see") == set()
 
 
+def test_card_security_code_is_found_by_its_name_only() -> None:
+    for text in (
+        "test card 5555 5555 5555 4444, expiry 12/28, CVV 123",
+        "cvc: 4567",
+        "CVV2 = 987",
+        "the security code is 321",
+        "card verification value 456",
+    ):
+        assert "CVV" in entities(text), text
+    spans = RegexPiiDetector().detect("expiry 12/28, CVV 123")
+    assert [("expiry 12/28, CVV 123")[s.start : s.end] for s in spans] == ["123"]
+    # Numbers with no security-code name before them, and longer numbers, are left alone.
+    for text in ("expiry 12/28 and order 123", "cvv", "CVV 12345", "security code review 2024"):
+        assert "CVV" not in entities(text), text
+
+
+def test_iban_is_found_by_shape_and_check_digits() -> None:
+    for text in (
+        "check this IBAN GB82 WEST 1234 5698 7654 32 is valid",
+        "account GB82WEST12345698765432",
+        "DE89 3704 0044 0532 0130 00",
+    ):
+        assert entities(text) == {"IBAN_CODE"}, text
+    # Wrong check digits, lower case and ordinary codes are left alone.
+    for text in (
+        "GB83 WEST 1234 5698 7654 32",
+        "gb82 west 1234 5698 7654 32",
+        "ticket AB12 CD34 EF56",
+    ):
+        assert "IBAN_CODE" not in entities(text), text
+
+
 def test_indian_pan_and_mobile_numbers_are_found_by_shape() -> None:
     # A PAN is matched by its shape, so a mistyped or test PAN is still masked.
     assert entities("Customer PAN is ABCDE1234F") == {"IN_PAN"}

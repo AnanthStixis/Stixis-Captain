@@ -54,6 +54,9 @@ _STRONG = re.compile(
     r"|integration\s+tests?|test\s+cases?|bugs?|https?|dns|ssl|tls|oauth2?|jwt|ssh|vpn"
     r"|firewall|ip\s+address|localhost|encrypt\w*|decrypt\w*|authenticat\w*|authoriz\w*"
     r"|webhooks?|websockets?|llms?|machine\s+learning|neural\s+network|software"
+    # cloud and infrastructure: "cloud" alone is not enough ("cloud storage for my photos")
+    r"|cloud\s+(?:computing|native|infrastructure|migration|platforms?|providers?|architecture)"
+    r"|serverless|saas|iaas|paas|virtual\s+machines?|load\s+balanc\w+|data\s+cent(?:er|re)s?"
     r"|source\s+control|syntax|runtime|boolean|integer|null\s+pointer|seg(?:mentation\s+)?"
     r"fault|memory\s+leak|async(?:hronous)?|recursion|data\s+structures?|time\s+complexity"
     r"|(?:in|on|to)\s+(?:qa|uat|staging|prod)"
