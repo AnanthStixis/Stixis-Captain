@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from captain.api.admin_queries import AdminQueries, same_team, team_names
 from captain.api.org import (
@@ -163,18 +163,34 @@ LOGINS_FAILED_PER_HOST = 30
 
 
 class SsoSettingsBody(_Body):
-    provider: str = Field(default="oidc", max_length=20)  # entra | okta | google | oidc
-    issuer: str = Field(min_length=8, max_length=300)
-    client_id: str = Field(min_length=2, max_length=200)
+    provider: str = Field(default="oidc", max_length=20)  # entra | okta | google | oidc | saml
+    issuer: str = Field(default="", max_length=300)
+    client_id: str = Field(default="", max_length=200)
     client_secret: str | None = Field(default=None, max_length=500)  # empty = keep
     roles_claim: str = Field(default="groups", max_length=40)
     group_roles: dict[str, list[str]] = Field(default_factory=dict, max_length=50)
+    # SAML only (not tried with a real identity provider; see admin_saml.py)
+    idp_entity_id: str | None = Field(default=None, max_length=300)
+    idp_sso_url: str | None = Field(default=None, max_length=500)
+    idp_cert_pem: str | None = Field(default=None, max_length=10_000)  # empty = keep
+    sp_entity_id: str | None = Field(default=None, max_length=300)
+    email_attribute: str | None = Field(default=None, max_length=200)
+    groups_attribute: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _needed(self) -> "SsoSettingsBody":
+        if self.provider == "saml":
+            if not (self.idp_entity_id and self.idp_sso_url):
+                raise ValueError("enter the provider's entity id and sign-in address")
+        elif len(self.issuer) < 8 or len(self.client_id) < 2:
+            raise ValueError("enter the provider address and the client id")
+        return self
 
     @field_validator("issuer")
     @classmethod
     def _https(cls, v: str) -> str:
         v = v.strip()
-        if not (v.startswith("https://") or v.startswith("http://127.0.0.1")
+        if v and not (v.startswith("https://") or v.startswith("http://127.0.0.1")
                 or v.startswith("http://localhost")):  # fmt: skip
             raise ValueError("the provider address must start with https://")
         return v

@@ -59,3 +59,31 @@ What it cannot check: that your test user's token actually contains the group or
    ```
    It writes the settings to `backend\.env`, keeps the previous value as `CAPTAIN_ADMIN_OIDC_PREVIOUS`, and runs the check.
 7. **Restart the Admin API**, open `http://localhost:8100`, click "Sign in with SSO", and sign in as a user in one of your mapped groups.
+
+## SAML 2.0 (not yet tried with a real identity provider)
+
+Captain can sign people in over SAML as well as OIDC. **It has been tested only against
+sample responses that the tests sign themselves, never against Entra ID, Okta or ADFS.** Use
+OIDC if your provider offers it. If you need SAML, do a **Test sign-in** and keep another way
+in before you turn it on, and tell us what your provider did so we can fix what differs.
+
+1. **Install the libraries.** SAML needs `pip install 'captain[saml]'` (signature checking:
+   `signxml` and `lxml`). The stock Docker images do not include them yet.
+2. **Register Captain at the provider** as a SAML app. Reply (ACS) address: the address shown on
+   the Setup page, `https://<console>/admin/v1/auth/saml/acs`. Entity ID (audience):
+   `https://<console>/saml`. Ask for **signed** assertions, **not encrypted**, and send the
+   user's **email** and **groups** as attributes (names `email` and `groups` unless you change
+   them on the Setup page).
+3. **On the Setup page** choose "SAML 2.0", then enter the provider's entity ID, its sign-in
+   address (SSO URL) and its signing certificate (PEM), and map groups to roles.
+4. **Test sign-in, then turn on**, as for OIDC.
+
+What Captain checks on every response: the signature (from the pasted certificate, SHA-256 or
+better), that only the signed part is read, the provider's entity ID, our address and entity
+ID, that the response answers a sign-in that Captain started (once), the validity times
+(2 minutes of clock difference allowed), and that the same assertion is not used twice.
+
+Not supported: provider-started sign-in, encrypted assertions, signed requests, single
+logout, and importing the provider's metadata file. SAML sign-in cannot be combined with the
+bearer tokens of OIDC (API clients keep using their own keys).
+
