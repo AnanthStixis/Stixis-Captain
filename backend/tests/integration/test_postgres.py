@@ -983,3 +983,28 @@ def test_browser_events_leave_governed_usage_alone_and_report_the_same_in_pg(pg:
             assert rows == []
             continue
         assert {k: sum(r[k] for r in rows) for k in expect} == expect, by
+
+
+def test_pg_policy_history_and_proposals_round_trip(pg: Engine) -> None:
+    from datetime import UTC, datetime
+
+    from captain.core.policy.company import PolicyProposal, PolicySettings
+    from captain.db.policy_store import PgPolicyProposals, PgPolicySettings
+
+    now = datetime.now(UTC)
+    st = PgPolicySettings(pg)
+    for v in (1, 2):
+        st.add(PolicySettings(v, {"TIER_3": {"secrets": "block"}}, "a", now, "r", None))
+    assert [r.version for r in st.history()] == [2, 1] and st.latest().version == 2  # type: ignore[union-attr]
+    with pytest.raises(ValueError):
+        st.add(PolicySettings(2, {}, "a", now))
+    store = PgPolicyProposals(pg)
+    p = PolicyProposal("p1", {"TIER_3": {"secrets": "block"}}, "why", None, "a", now, 2)
+    store.add(p)
+    assert store.get("p1") == p and [x.id for x in store.list()] == ["p1"]
+    from dataclasses import replace
+
+    done = replace(p, status="published", decided_by="b", decided_at=now, published_version=3)
+    assert store.decide(done) is True
+    assert store.decide(replace(p, status="rejected")) is False  # already decided
+    assert store.get("p1").status == "published"  # type: ignore[union-attr]

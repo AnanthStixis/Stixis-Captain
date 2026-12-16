@@ -98,4 +98,31 @@ describe("attribute rules on the policy page", () => {
     expect(body.system_attributes).toEqual({ data_classification: "restricted" });
     expect(await screen.findByText("ATTRIBUTE_RULE_BLOCKED")).toBeTruthy();
   });
+
+  it("shows a draft to a second admin, who can approve it, and offers going back", async () => {
+    const draft = { id: "p1", status: "pending", reason: "tighten", approval_ref: null, proposed_by: "ravi@abc.example", at: "2026-12-16T10:00:00Z", base_version: 1, tiers: { TIER_3: { secrets: "block" } }, decided_by: null, decided_at: null, decision_note: "", published_version: null, stale: false };
+    vi.spyOn(api, "get").mockImplementation(async (path: string) => {
+      if (path === "/policy") return policy as never;
+      if (path === "/policy/documents") return [] as never;
+      if (path === "/policy/history")
+        return { current: 1, review_required: true, versions: [{ version: 1, changed_by: "asha@abc.example", at: "2026-12-15T10:00:00Z", reason: "first", approval_ref: null, tiers: {} }] } as never;
+      if (path === "/policy/proposals") return [draft] as never;
+      if (path === "/register" || path === "/registry/model" || path === "/users") return [] as never;
+      return { csrf_token: "t", id: "asha@abc.example", roles: ["org-admin"], permissions: ["policy:publish"] } as never;
+    });
+    const post = vi.spyOn(api, "post").mockResolvedValue({} as never);
+    render(
+      <MantineProvider>
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <PolicyPage />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+    expect(await screen.findByText(/ravi@abc.example drafted a change/)).toBeTruthy();
+    expect(screen.getByText("Standard")).toBeTruthy(); // the standard levels can be restored too
+    fireEvent.click(await screen.findByRole("button", { name: "Approve and publish" }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/policy/proposals/p1/approve", {}));
+  });
 });

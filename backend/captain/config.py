@@ -97,7 +97,7 @@ from captain.core.siem import SiemNotifier
 from captain.core.slack import SlackNotifier
 from captain.core.teams import TeamsNotifier
 from captain.db.bus import PostgresBus
-from captain.db.policy_store import PgPolicyDocuments, PgPolicySettings
+from captain.db.policy_store import PgPolicyDocuments, PgPolicyProposals, PgPolicySettings
 from captain.db.registry_store import PgRegistryStore
 from captain.db.rejected_store import PgRejectedStore
 from captain.db.scrub import PgScrubber
@@ -507,6 +507,7 @@ def build_from_settings(s: Settings) -> BuiltCore:
             # ADR-016: requests' text, only with a key to encrypt it.
             policy_settings=PgPolicySettings(engine),
             policy_documents=PgPolicyDocuments(engine),
+            policy_proposals=PgPolicyProposals(engine),
             rejected_store=PgRejectedStore(engine),
             rejected_wrapper=_wrapper(s),
             rejected_background=True,

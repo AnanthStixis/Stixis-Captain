@@ -362,6 +362,23 @@ policy_settings = Table(
     Column("approval_ref", String(200)),
 )  # fmt: skip
 
+# Drafted policy changes waiting for a second person (ADR-017, lifecycle).
+policy_proposals = Table(
+    "policy_proposals", metadata,
+    Column("id", String(64), primary_key=True),
+    Column("tiers", JSONB, nullable=False),
+    Column("reason", String(500), nullable=False, server_default=""),
+    Column("approval_ref", String(200)),
+    Column("proposed_by", String(128), nullable=False),
+    Column("at", TS, nullable=False, index=True),
+    Column("base_version", Integer, nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("decided_by", String(128)),
+    Column("decided_at", TS),
+    Column("decision_note", String(500), nullable=False, server_default=""),
+    Column("published_version", Integer),
+)  # fmt: skip
+
 policy_documents = Table(
     "policy_documents", metadata,
     Column("id", String(64), primary_key=True),
@@ -391,4 +408,5 @@ TABLES_SINCE = {
     "0017": ("rejected_requests",),
     "0018": ("policy_settings", "policy_documents"),
     "0019": ("key_addresses",),
+    "0022": ("policy_proposals",),
 }

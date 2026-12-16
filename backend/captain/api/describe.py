@@ -722,6 +722,12 @@ def _settings(et: str, v: dict[str, Any], d: dict[str, Any], who: str, cat: str)
         )
     elif et == EventType.POLICY_CHANGED and d.get("document"):  # ADR-017
         text = f"{who} {d.get('action')} the policy document {d['document']}."
+    elif et == EventType.POLICY_CHANGED and d.get("action") in ("drafted", "rejected", "withdrawn"):
+        what = f": {d['change']}" if d.get("change") else ""
+        text = f"{who} {d['action']} a policy change{what}."
+    elif et == EventType.POLICY_CHANGED and d.get("rollback_to") is not None:
+        text = (f"{who} rolled the policy back to version {d['rollback_to']} "
+                f"(now version {d.get('version')}): {d.get('change')}.")  # fmt: skip
     elif et == EventType.POLICY_CHANGED and d.get("change"):
         text = f"{who} changed the policy (version {d.get('version')}): {d['change']}."
     elif et == EventType.POLICY_CHANGED:

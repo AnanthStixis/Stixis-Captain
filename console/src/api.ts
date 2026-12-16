@@ -560,6 +560,35 @@ export interface PolicyDocument {
   uploaded_by: string;
   uploaded_at: string;
 }
+export interface PolicyVersion {
+  version: number;
+  changed_by: string;
+  at: string;
+  reason: string;
+  approval_ref: string | null;
+  tiers: Record<string, Record<string, unknown>>;
+}
+export interface PolicyHistory {
+  current: number;
+  review_required: boolean;
+  versions: PolicyVersion[];
+}
+export interface PolicyProposal {
+  id: string;
+  status: "pending" | "published" | "rejected" | "withdrawn";
+  reason: string;
+  approval_ref: string | null;
+  proposed_by: string;
+  at: string;
+  base_version: number;
+  tiers: Record<string, Record<string, unknown>>;
+  decided_by: string | null;
+  decided_at: string | null;
+  decision_note: string;
+  published_version: number | null;
+  /** The policy changed after it was drafted; it must be drafted again. */
+  stale: boolean;
+}
 export interface PolicyInfo {
   bundle: { name?: string; version?: string } | null;
   /** What applies now: the standard rules with the company's own changes. */
