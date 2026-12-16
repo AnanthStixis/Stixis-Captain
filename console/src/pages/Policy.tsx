@@ -1,4 +1,4 @@
-import { Alert, Box, Button, FileButton, Group, List, Modal, MultiSelect, NumberInput, ScrollArea, Select, SimpleGrid, Stack, Table, Text, Textarea, TextInput, Tooltip } from "@mantine/core";
+import { Alert, Box, Button, FileButton, Group, List, Modal, MultiSelect, NumberInput, ScrollArea, Select, SimpleGrid, Stack, Table, Text, TextInput, Textarea, Tooltip, VisuallyHidden } from "@mantine/core";
 import { IconDownload, IconFileText, IconFlask, IconListCheck, IconPencil, IconShieldCheck, IconUpload } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -402,7 +402,7 @@ function PolicyDocuments({ canEdit }: { canEdit: boolean }) {
                 <Table.Th>Version</Table.Th>
                 <Table.Th>File</Table.Th>
                 <Table.Th>Uploaded</Table.Th>
-                <Table.Th w={160} />
+                <Table.Th w={160}><VisuallyHidden>Actions</VisuallyHidden></Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>

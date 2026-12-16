@@ -1,4 +1,4 @@
-import { ActionIcon, Badge, Paper, ScrollArea, Select, SimpleGrid, Stack, Table, Text } from "@mantine/core";
+import { ActionIcon, Badge, Paper, ScrollArea, Select, SimpleGrid, Stack, Table, Text, VisuallyHidden } from "@mantine/core";
 import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
@@ -113,7 +113,7 @@ export function BrowserUsagePage() {
                   <Table miw={760} highlightOnHover>
                     <Table.Thead>
                       <Table.Tr>
-                        <Table.Th w={40} />
+                        <Table.Th w={40}><VisuallyHidden>Details</VisuallyHidden></Table.Th>
                         <Table.Th>Employee</Table.Th>
                         {HEADS.map((h) => (
                           <Table.Th key={h} ta="right">
