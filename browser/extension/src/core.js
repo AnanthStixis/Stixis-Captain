@@ -113,7 +113,9 @@ export function tooLong(text) {
  * message box really holds the masked text before it is released: ChatGPT's editor can
  * silently ignore a programmatic edit, and an unmasked message must never go out. */
 export function sameText(a, b) {
-  const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+  // Spacing AND invisible characters: some editors (seen on Copilot) keep zero-width characters
+  // after the text. A person sees none of them, so they must not make masked text "differ".
+  const norm = (s) => String(s ?? "").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim();
   return norm(a) === norm(b);
 }
 

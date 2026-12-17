@@ -26,6 +26,21 @@ export function scopeFor(configured, sites) {
   return out;
 }
 
+/** The Send-button selector of each site being built, where sites.json gives one. Written to
+ * scope.js and used by content.js. Only plain selector characters are accepted. */
+export function sendSelectorsFor(configured, sites) {
+  const out = {};
+  for (const s of sites) {
+    const sel = configured[s] && configured[s].send;
+    if (sel === undefined) continue;
+    if (typeof sel !== "string" || !sel.trim() || sel.length > 200 || !/^[\w\s.#\[\]='":,>~+*()|^$-]+$/.test(sel)) {
+      throw new Error(`bad send selector for ${s}`);
+    }
+    out[s] = sel.trim();
+  }
+  return out;
+}
+
 export function manifestFor(captain, sites, version = "0.1.0") {
   const u = new URL(captain);
   const local = ["127.0.0.1", "localhost", "[::1]", "::1"].includes(u.hostname) && u.protocol === "http:";
@@ -68,6 +83,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   cpSync(join(here, "src"), out, { recursive: true });
   cpSync(join(here, "managed_schema.json"), join(out, "managed_schema.json"));
   writeFileSync(join(out, "manifest.json"), JSON.stringify(manifestFor(captain, sites), null, 2));
-  writeFileSync(join(out, "scope.js"), `globalThis.__CAPTAIN_SCOPE__ = ${JSON.stringify(scopeFor(known, sites))};\n`);
+  writeFileSync(
+    join(out, "scope.js"),
+    `globalThis.__CAPTAIN_SCOPE__ = ${JSON.stringify(scopeFor(known, sites))};\n` +
+      `globalThis.__CAPTAIN_SEND__ = ${JSON.stringify(sendSelectorsFor(known, sites))};\n`,
+  );
   console.log(`built ${out} for ${new URL(captain).origin} watching: ${sites.join(", ")}`);
 }

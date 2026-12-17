@@ -9,7 +9,7 @@
 // 2. Conversation tracking: which conversation the page is showing, so follow-up context
 //    never carries from one conversation to another.
 (function (root) {
-  const ROOT_PATHS = ["/", "/new", "/app", "/chat", "/chats"]; // where a new chat starts
+  const ROOT_PATHS = ["/", "/new", "/app", "/chat", "/chats", "/home"]; // where a new chat starts (/home: Copilot)
   const CONTINUE_MS = 15000; // a chat that opens its own address right after the first send
 
   function pathAllowed(pathname, paths) {
@@ -29,6 +29,39 @@
   function inScope(scope, host, pathname) {
     const paths = scopeFor(host, scope);
     return paths === null || pathAllowed(pathname, paths);
+  }
+
+  // 3. Send button: a site whose Send button is not a form submit button names it in sites.json
+  //    ("send"). The message box and that button are found relative to each other, so a page
+  //    with other text boxes is not confused.
+  const EDITABLE = 'textarea, input[type="text"], input:not([type]), [contenteditable=""], [contenteditable="true"], [role="textbox"]';
+
+  /** The Send-button selector configured for a host, or null (generic detector only). */
+  function sendFor(host, send) {
+    const v = scopeFor(host, send);
+    return typeof v === "string" && v ? v : null;
+  }
+
+  /** The message box that goes with a Send button: the first one found walking up from it. */
+  function composerNear(button) {
+    for (let n = button && button.parentElement; n; n = n.parentElement) {
+      const box = n.querySelector(EDITABLE);
+      if (box) return box;
+    }
+    return null;
+  }
+
+  /** The Send button that goes with a message box (nearest first), or null. */
+  function sendNear(box, selector) {
+    try {
+      for (let n = box && box.parentElement; n; n = n.parentElement) {
+        const b = n.querySelector(selector);
+        if (b) return b;
+      }
+    } catch {
+      /* a selector the browser rejects finds nothing: the caller treats that as "no button" */
+    }
+    return null;
   }
 
   /** Follows the page's address. token() changes when the person moves to another
@@ -58,5 +91,5 @@
     };
   }
 
-  root.CaptainPage = { ROOT_PATHS, pathAllowed, scopeFor, inScope, newTracker };
+  root.CaptainPage = { ROOT_PATHS, EDITABLE, pathAllowed, scopeFor, inScope, sendFor, composerNear, sendNear, newTracker };
 })(globalThis);

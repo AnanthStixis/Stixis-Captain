@@ -230,10 +230,13 @@ def test_at_most_three_earlier_prompts_are_accepted(b: Browser) -> None:
     ("site", "platform"),
     [
         ("m365.cloud.microsoft", "m365-copilot"),
+        ("copilot.cloud.microsoft", "m365-copilot"),
         ("copilot.microsoft.com", "copilot"),
         ("chatgpt.com", "chatgpt"),
         ("claude.ai", "claude"),
         ("gemini.google.com", "gemini"),
+        ("perplexity.ai", "perplexity"),
+        ("www.perplexity.ai", "perplexity"),
     ],
 )
 def test_every_supported_site_is_its_own_platform_in_the_employee_report(
@@ -252,4 +255,9 @@ def test_an_unknown_microsoft_host_is_not_mistaken_for_copilot(b: Browser) -> No
 
     assert _platform_of("evilm365.cloud.microsoft") == "other"
     assert _platform_of("m365.cloud.microsoft.evil.example") == "other"
-    assert _platform_of("copilot.cloud.microsoft") == "other"  # retired: it redirects to m365
+    assert _platform_of("evilcopilot.cloud.microsoft") == "other"
+    assert _platform_of("copilot.cloud.microsoft.evil.example") == "other"
+    assert _platform_of("copilot.cloud.microsoft") == "m365-copilot"  # seen live at /home
+    assert _platform_of("evilperplexity.ai") == "other"
+    assert _platform_of("perplexity.ai.evil.example") == "other"
+    assert _platform_of("www.perplexity.ai") == "perplexity"

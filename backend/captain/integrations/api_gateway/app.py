@@ -185,10 +185,14 @@ _PLATFORMS = {
     "claude.ai": "claude",
     "gemini.google.com": "gemini",
     # Microsoft Copilot for work (Entra account; chat lives under /chat of the Microsoft 365
-    # app host, which the extension scopes) and the consumer Copilot site. The site decides
-    # the name, not the account that is signed in: Captain does not see that.
+    # app host, which the extension scopes; copilot.cloud.microsoft is Copilot's own host, seen
+    # live serving the chat at /home) and the consumer Copilot site. The site decides the
+    # name, not the account that is signed in: Captain does not see that.
     "m365.cloud.microsoft": "m365-copilot",
+    "copilot.cloud.microsoft": "m365-copilot",
     "copilot.microsoft.com": "copilot",
+    # Perplexity: its question box is not in a form, and the extension clicks its Submit button.
+    "perplexity.ai": "perplexity",
 }
 _EARLIER_REPLY = "(reply not captured by the browser extension)"
 RECEIPT_TTL_S = 1800  # a usage report must follow its check within 30 minutes

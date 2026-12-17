@@ -12,6 +12,17 @@
   const SCOPE = globalThis.__CAPTAIN_SCOPE__ || {}; // scope.js, written by build.mjs
   // Hosts that serve more than the AI chat are limited to the listed paths (see page.js).
   const inScope = () => Page.inScope(SCOPE, SITE, location.pathname);
+  // The site's Send button, when sites.json names one (a Send button that is not a form submit
+  // button, as on Copilot). Without a hint everything below behaves as it always has.
+  const SEND = Page.sendFor(SITE, globalThis.__CAPTAIN_SEND__ || {});
+  const sendButtonOf = (node) => {
+    if (!SEND || !(node instanceof Element)) return null;
+    try {
+      return node.closest(SEND);
+    } catch {
+      return null; // a selector the browser rejects: never a reason to let a message through (see releaseViaButton)
+    }
+  };
   const tracker = Page.newTracker(location.pathname, crypto.randomUUID());
   setInterval(() => tracker.observe(location.pathname, Date.now()), 500);
   let releasing = false;
@@ -19,13 +30,14 @@
 
   function editableOf(node) {
     if (!(node instanceof Element)) return null;
-    return node.closest('textarea, input[type="text"], input:not([type]), [contenteditable=""], [contenteditable="true"], [role="textbox"]');
+    return node.closest(Page.EDITABLE);
   }
   const textOf = (el) => ("value" in el ? el.value : el.innerText || "");
   // Same rule as sameText() in core.js (content scripts here are classic scripts, no imports).
-  const norm = (t) => String(t ?? "").replace(/\s+/g, " ").trim();
+  const norm = (t) => String(t ?? "").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim();
   const sameText = (a, b) => norm(a) === norm(b);
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const SELECTION_SETTLE_MS = 250; // measured live on Perplexity: an edit 250 ms after selecting replaces the text
 
   // Put `text` in the box and CHECK that the box now holds it. Returns the method that
   // worked, or null. The editor on sites like ChatGPT can ignore a programmatic edit, so
@@ -45,12 +57,22 @@
       sel.removeAllRanges();
       sel.addRange(range);
     };
+    // Replace what the box holds, checking after each try. Some editors (seen on Perplexity) keep
+    // their own record of the selection and only learn of a new one a moment later: an edit made
+    // in the same instant is ignored. So the first try is immediate (as it always was); if the box
+    // is still wrong, select again and let the editor catch up before editing.
     selectAllInside();
     document.execCommand("insertText", false, text);
     await wait(60); // editors re-render after the edit; read the box back only once they have
     if (sameText(textOf(el), text)) return "insertText";
+    selectAllInside();
+    await wait(SELECTION_SETTLE_MS);
+    document.execCommand("insertText", false, text);
+    await wait(60);
+    if (sameText(textOf(el), text)) return "insertText-settled";
     try {
       selectAllInside();
+      await wait(SELECTION_SETTLE_MS);
       const data = new DataTransfer();
       data.setData("text/plain", text);
       el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
@@ -87,7 +109,34 @@
     setTimeout(() => { releasing = false; }, 0);
   }
 
-  async function guard(el, text) {
+  // Release an approved message by clicking the site's Send button, then CHECK that the page took
+  // it (the box empties or is replaced). A synthetic Enter is not trusted to work on every
+  // site, so on a site with a Send hint nothing depends on it. Returns "sent", "unavailable"
+  // (no usable button: nothing was sent) or "unconfirmed" (clicked, but the box still holds it).
+  async function releaseViaButton(el, clicked) {
+    const btn = clicked && clicked.isConnected ? clicked : Page.sendNear(el, SEND);
+    if (!btn) return "unavailable";
+    for (let i = 0; i < 10 && (btn.disabled || btn.getAttribute("aria-disabled") === "true"); i++) await wait(100);
+    if (btn.disabled || btn.getAttribute("aria-disabled") === "true") return "unavailable";
+    const before = textOf(el);
+    // Note the release NOW, at the click: a single-page app may open the conversation's own
+    // address at once, and the address check must see it as the same conversation. (Noting it
+    // only after the page confirmed the send let that check run first and call it a new chat.)
+    tracker.released(location.pathname, Date.now());
+    releasing = true;
+    try {
+      btn.click();
+    } finally {
+      setTimeout(() => { releasing = false; }, 0);
+    }
+    for (let i = 0; i < 20; i++) {
+      await wait(100);
+      if (!el.isConnected || !sameText(textOf(el), before)) return "sent";
+    }
+    return "unconfirmed";
+  }
+
+  async function guard(el, text, clicked) {
     if (busy) return;
     busy = true;
     try {
@@ -108,7 +157,20 @@
         console.info("[Captain] masked via", how);
         banner(answer.message, "info");
       }
-      release(el);
+      if (SEND) {
+        const how = await releaseViaButton(el, clicked);
+        if (how === "unavailable") {
+          banner("Captain approved this message, but this page's Send button could not be used, so it was not sent. Press Send again, or tell IT if this keeps happening.", "block");
+          return;
+        }
+        if (how === "unconfirmed") {
+          // Not counted as submitted: Captain only counts what the page took.
+          banner("Captain approved this message, but the page did not send it. If it is still in the box, press Send again.", "info");
+          return;
+        }
+      } else {
+        release(el);
+      }
       tracker.released(location.pathname, Date.now());
       if (answer.receipt) {
         // Message released: let Captain count it as submitted. Never delays or blocks the user.
@@ -139,11 +201,29 @@
   );
 
   // Clicking Send is a send attempt as well as pressing Enter. ChatGPT's Send is a submit
-  // button inside the message form; without this a mouse click would skip the check.
+  // button inside the message form; without this a mouse click would skip the check. A site
+  // whose Send button is not a submit button names it in sites.json ("send").
   document.addEventListener(
     "click",
     (e) => {
       if (releasing || !e.isTrusted || !(e.target instanceof Element) || !inScope()) return;
+      const send = sendButtonOf(e.target);
+      if (send) {
+        const box = Page.composerNear(send);
+        if (!box) {
+          // A configured Send button but no message box to read: never let it through unchecked.
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          banner("Captain could not read the message box on this page, so nothing was sent.", "block");
+          return;
+        }
+        const typed = textOf(box).trim();
+        if (!typed) return; // nothing to send: the page handles the click as it always did
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        guard(box, typed, send);
+        return;
+      }
       const btn = e.target.closest('button[type="submit"]');
       if (!btn || !btn.form) return;
       const el = editableOf(btn.form.querySelector('textarea, [contenteditable="true"], [role="textbox"]'));

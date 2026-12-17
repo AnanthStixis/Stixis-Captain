@@ -14,6 +14,8 @@
 | `claude` | claude.ai | |
 | `gemini` | gemini.google.com | |
 | `m365-copilot` | m365.cloud.microsoft, **chat pages only** (`/chat`) | Microsoft 365 Copilot Chat (work or school account). The same host serves other Microsoft 365 pages; the extension ignores them. |
+| `m365-copilot` | copilot.cloud.microsoft | Copilot's own host for work or school accounts (seen serving the chat at `/home`). The whole host is watched: it serves only Copilot. |
+| `perplexity` | perplexity.ai (and www.) | Perplexity. Its question box is not in a form, so the extension clicks the page's `Submit` button to release an approved message (not yet verified on the live site). |
 | `copilot` | copilot.microsoft.com | Consumer Copilot. Work and school accounts are redirected by Microsoft to the Microsoft 365 chat above. |
 
 The platform name comes from the website, not from the account. Only Claude has been verified on its live site. ChatGPT, Gemini, Microsoft 365 Copilot and Microsoft Copilot are **pending live verification**; see "Test it".
@@ -64,7 +66,7 @@ The unit tests are automated; the checks below need a real browser and are **not
 1. Build and load: in `browser\extension` run `node build.mjs --captain <gateway address>`, then load `browser\extension\dist` unpacked. Set the address and an employee test key on Options.
 2. Issue two test employees a key each (employee A, employee B) so you can check attribution.
 
-**B. Per site: ChatGPT, Claude, Gemini, Microsoft 365 Copilot (`m365.cloud.microsoft/chat`), consumer Copilot (`copilot.microsoft.com`)**
+**B. Per site: ChatGPT, Claude, Gemini, Microsoft 365 Copilot (`m365.cloud.microsoft/chat` and `copilot.cloud.microsoft`), consumer Copilot (`copilot.microsoft.com`)**
 
 | # | Do | Expected |
 |---|---|---|
@@ -76,6 +78,8 @@ The unit tests are automated; the checks below need a real browser and are **not
 | 6 | In the same chat as step 1, type `now translate it to French`, send | Sent (follow-up in a work conversation) |
 | 7 | In that chat, type `Plan my birthday party` again | Still blocked |
 | 8 | Click **New chat** and send `now translate it to French` | Blocked (history did not carry over). If it is sent, tell me which site: it keeps one address for every chat. |
+
+**Copilot on `copilot.cloud.microsoft`, extra checks** (its Send button is not a form submit button, so the extension clicks it to release a message instead of re-sending Enter; this is the part no automated test can prove on the real site): (a) steps 1 and 2 must each produce exactly **one** message in Copilot, never two; (b) in step 3 the message Copilot shows and answers must contain the placeholder, never the email; (c) the dashboard must count one submitted prompt per message sent, under `m365-copilot`; (d) after step 1, note the address bar: if it changes from `/home` to another path, tell me the path; (e) with the Captain gateway stopped, send a prompt: it must be blocked with a note, not sent. If a blue note says the page "did not send it" although the message appeared, tell me: it means Copilot does not empty its box right away.
 
 **C. Microsoft 365 only:** open `m365.cloud.microsoft` (the home page) and type in a Microsoft 365 search box or another app, press Enter: **nothing should be intercepted**. Then open the chat and repeat step 1: it should be checked. Also tell me the exact address bar host when the chat is open (`m365.cloud.microsoft` or another).
 
