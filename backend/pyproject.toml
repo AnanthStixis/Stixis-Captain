@@ -6,13 +6,13 @@ requires-python = ">=3.12"
 dependencies = [
   "pydantic==2.9.2",
   "httpx==0.28.1",          # OPA + guard model clients
-  "cryptography==44.0.0",   # ledger signing (Ed25519 locally; KMS in prod)
-  "PyJWT==2.10.1",          # workload OIDC token verification
+  "cryptography==51.0.1",   # ledger signing (Ed25519 locally; KMS in prod)
+  "PyJWT==2.15.1",          # workload OIDC token verification
   "rfc8785==0.1.4",         # canonical JSON for ledger hashing
   "sqlalchemy==2.0.36",
   "alembic==1.14.0",
   "psycopg[binary]==3.2.3",
-  "fastapi==0.115.6",       # HTTP Core API (/core/v1)
+  "fastapi==0.168.1",       # HTTP Core API (/core/v1)
   "uvicorn==0.34.0",
   "jsonschema==4.23.0",     # tool argument validation (Model/Tool Registry)
   "openpyxl==3.1.5",        # XLSX report export
@@ -21,16 +21,20 @@ dependencies = [
 [project.optional-dependencies]
 aws = ["boto3==1.35.86"]             # S3 Object Lock anchors, KMS signing
 azure = ["azure-storage-blob==12.24.0", "azure-identity==1.19.0", "azure-keyvault-keys==4.10.0"]
+saml = ["signxml==5.4.0", "lxml==6.2.1"]  # SAML sign-in (not tried with a real IdP)
 presidio = [
   "presidio-analyzer==2.2.355",  # also needs a spaCy model, e.g. en_core_web_lg
 ]
 dev = [
-  "pytest==8.3.3",
+  "pytest==9.2.0",
   "ruff==0.8.4",
   "mypy==1.13.0",
   "types-jsonschema==4.23.0.20241208",
   "types-openpyxl==3.1.5.20241225",
   "openai==1.58.1",  # SDK compatibility tests for the API Gateway
+  "pyyaml==6.0.2",   # parses the /v1/ide/continue config in test_gateway
+  "signxml==5.4.0",  # SAML tests
+  "lxml==6.2.1",
 ]
 
 [build-system]

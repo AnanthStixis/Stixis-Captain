@@ -728,6 +728,12 @@ class PgAdminQueries:
                     r.active,
                     r.job_title,
                     dict(r.attributes or {}),
+                    first_name=r.first_name,
+                    last_name=r.last_name,
+                    mobile=r.mobile,
+                    # Only whether there is one (for the staff list); the hash itself is
+                    # read by the sign-in check alone.
+                    password_hash="set" if r.password_hash else None,
                 )
                 for r in c.execute(select(s.principals).order_by(s.principals.c.id))
             ]

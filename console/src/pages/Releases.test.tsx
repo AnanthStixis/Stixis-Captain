@@ -21,6 +21,14 @@ const releases = {
   shared_version: null,
 };
 
+const ADMIN = {
+  id: "ops@stixis.example",
+  roles: ["platform-admin"],
+  permissions: ["companies:read", "companies:write"],
+  csrf_token: "t",
+};
+const VISITOR = { ...ADMIN, roles: ["visitor"], permissions: ["companies:read"] };
+
 beforeAll(() => {
   window.matchMedia = (query: string) =>
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList;
@@ -50,7 +58,7 @@ function page() {
 
 describe("releases page", () => {
   it("shows which installs need an upgrade and how", async () => {
-    vi.spyOn(api, "get").mockResolvedValue(releases as never);
+    vi.spyOn(api, "get").mockImplementation(async (path) => (path === "/auth/session" ? ADMIN : releases) as never);
     page();
     expect(await screen.findByText("ABC Pvt Ltd")).toBeTruthy();
     expect(screen.getByText("Upgrade due")).toBeTruthy();
@@ -62,7 +70,7 @@ describe("releases page", () => {
   });
 
   it("pins an install to a version and sets a channel's version", async () => {
-    vi.spyOn(api, "get").mockResolvedValue(releases as never);
+    vi.spyOn(api, "get").mockImplementation(async (path) => (path === "/auth/session" ? ADMIN : releases) as never);
     const put = vi.spyOn(api, "put").mockResolvedValue({} as never);
     page();
     fireEvent.click(await screen.findByRole("button", { name: "Change the release of ABC Pvt Ltd" }));
@@ -77,5 +85,13 @@ describe("releases page", () => {
     fireEvent.change(version, { target: { value: "1.0.0-rc.1" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(put).toHaveBeenCalledWith("/releases/early", { version: "1.0.0-rc.1", notes: "" }));
+  });
+
+  it("gives a Visitor the versions but no way to change them", async () => {
+    vi.spyOn(api, "get").mockImplementation(async (path) => (path === "/auth/session" ? VISITOR : releases) as never);
+    page();
+    expect(await screen.findByText("ABC Pvt Ltd")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Set version" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change the release of ABC Pvt Ltd" })).toBeNull();
   });
 });

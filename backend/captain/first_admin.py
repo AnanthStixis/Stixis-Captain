@@ -1,6 +1,6 @@
 """Create the first administrator of an install and print a one-time sign-in link.
 
-    python -m captain.first_admin EMAIL [--name NAME] [--platform-admin]
+    python -m captain.first_admin EMAIL [--name NAME] [--platform-admin] [--set-password]
 
 For a new install that has no SSO yet (QA, or before the org admin connects SSO). The
 person gets org-admin (and platform-admin with --platform-admin, on the Stixis install);
@@ -27,7 +27,27 @@ def main() -> int:
     ap.add_argument("email")
     ap.add_argument("--name", default="")
     ap.add_argument("--platform-admin", action="store_true", help="Stixis install only")
+    ap.add_argument(
+        "--set-password",
+        action="store_true",
+        help="ask for a password (typed, not shown) so the person can sign in with it; "
+        "Stixis install only",
+    )
     a = ap.parse_args()
+    password_hash = None
+    if a.set_password:
+        import getpass
+
+        from captain.core.identity.passwords import hash_password, password_problem
+
+        first = getpass.getpass("Password: ")
+        if (why := password_problem(first)) is not None:
+            print(f"Not set: {why}.")
+            return 1
+        if getpass.getpass("Confirm password: ") != first:
+            print("The two passwords are not the same.")
+            return 1
+        password_hash = hash_password(first)
     env = current_env()
     if env.get("CAPTAIN_ADMIN_OIDC"):
         print("SSO is configured on this install: add the person on Users and sign in with SSO.")
@@ -51,6 +71,8 @@ def main() -> int:
         )
     else:
         p = replace(p, roles=p.roles | roles, active=True)
+    if password_hash:
+        p = replace(p, password_hash=password_hash)
     ids.put_principal(p)
     from sqlalchemy import create_engine
 

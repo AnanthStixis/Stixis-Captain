@@ -75,3 +75,7 @@ These are keys registered for an application (API or SDK) whose prompts and repl
 - **Also checked on every call, no restart needed:** a key is checked again whenever its AI system is raised to Tier 1-2 or marked EU AI Act high-risk.
 - **Database rollback:** downgrading migration `0020` drops the registration column and **permanently removes every key's registration**. The keys keep working as normal, checked keys. Taking a backup first does not make the downgrade reversible by itself: restore the backup to get the registrations back.
 - **Evidence:** calls that were not checked are marked in the ledger, counted in the monthly report, and listed as a coverage gap in compliance evidence exports.
+
+## 11. Recovery targets, upgrades and the monthly patch cycle
+
+See [docs/recovery-and-upgrades.md](recovery-and-upgrades.md): proposed RPO and RTO per component, the restore-drill log, how to upgrade and roll back an install, and the monthly patch cycle. The targets there are proposals until the CTO confirms them and a drill on the real install meets them.

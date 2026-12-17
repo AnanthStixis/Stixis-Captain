@@ -49,6 +49,10 @@ principals = Table(
     Column("active", Boolean, nullable=False, server_default="true"),
     Column("job_title", String(128)),
     Column("attributes", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("first_name", String(128)),
+    Column("last_name", String(128)),
+    Column("mobile", String(32)),
+    Column("password_hash", String(256)),
 )  # fmt: skip
 
 virtual_keys = Table(
@@ -345,6 +349,7 @@ rejected_requests = Table(
     Column("ciphertext", LargeBinary, nullable=False),
     Column("nonce", LargeBinary, nullable=False),
     Column("wrapped_dek", LargeBinary, nullable=False),
+    Column("expires_at", TS, index=True),  # per risk level; NULL on rows from before 0023
 )  # fmt: skip
 
 # A company's own policy settings (ADR-017): every version is kept.
@@ -356,6 +361,23 @@ policy_settings = Table(
     Column("at", TS, nullable=False),
     Column("reason", String(500), nullable=False, server_default=""),
     Column("approval_ref", String(200)),
+)  # fmt: skip
+
+# Drafted policy changes waiting for a second person (ADR-017, lifecycle).
+policy_proposals = Table(
+    "policy_proposals", metadata,
+    Column("id", String(64), primary_key=True),
+    Column("tiers", JSONB, nullable=False),
+    Column("reason", String(500), nullable=False, server_default=""),
+    Column("approval_ref", String(200)),
+    Column("proposed_by", String(128), nullable=False),
+    Column("at", TS, nullable=False, index=True),
+    Column("base_version", Integer, nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("decided_by", String(128)),
+    Column("decided_at", TS),
+    Column("decision_note", String(500), nullable=False, server_default=""),
+    Column("published_version", Integer),
 )  # fmt: skip
 
 policy_documents = Table(
@@ -387,4 +409,5 @@ TABLES_SINCE = {
     "0017": ("rejected_requests",),
     "0018": ("policy_settings", "policy_documents"),
     "0019": ("key_addresses",),
+    "0022": ("policy_proposals",),
 }

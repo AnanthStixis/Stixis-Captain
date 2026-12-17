@@ -30,6 +30,7 @@ class Permission(StrEnum):
     AIKEYS_WRITE = "aikeys:write"  # provider (AI) keys held by Captain
     ORG_WRITE = "org:write"  # company profile and onboarding
     COMPANIES_WRITE = "companies:write"  # Stixis only: client companies (control plane)
+    COMPANIES_READ = "companies:read"  # Stixis only: look at the companies, change nothing
 
 
 # The company's own administrator: everything the install offers. Content stays a separate,
@@ -37,7 +38,7 @@ class Permission(StrEnum):
 # mappings keep working.
 # Managing other companies is Stixis's job, never a client org admin's.
 _ORG_ADMIN = frozenset(
-    p for p in Permission if p is not Permission.COMPANIES_WRITE
+    p for p in Permission if p not in (Permission.COMPANIES_WRITE, Permission.COMPANIES_READ)
 )
 
 
@@ -71,7 +72,17 @@ ROLE_PERMISSIONS: dict[str, frozenset[Permission]] = {
     "platform-admin": frozenset(
         {
             Permission.COMPANIES_WRITE,
+            Permission.COMPANIES_READ,
             Permission.USERS_WRITE,
+            Permission.KEYS_READ,
+            Permission.AUDIT_READ,
+        }
+    ),  # fmt: skip
+    # Stixis staff who may only look: the companies, the staff list and the audit trail.
+    # They cannot add or change a company, a person or a release.
+    "visitor": frozenset(
+        {
+            Permission.COMPANIES_READ,
             Permission.KEYS_READ,
             Permission.AUDIT_READ,
         }

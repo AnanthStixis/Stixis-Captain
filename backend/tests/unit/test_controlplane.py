@@ -246,12 +246,38 @@ def test_platform_admin_holds_only_what_the_stixis_console_needs() -> None:
     """Companies, Stixis staff (users) and the audit trail; nothing that governs a
     company's own AI use."""
     assert ROLE_PERMISSIONS["platform-admin"] == {
-        Permission.COMPANIES_WRITE, Permission.USERS_WRITE, Permission.KEYS_READ,
-        Permission.AUDIT_READ,
+        Permission.COMPANIES_WRITE, Permission.COMPANIES_READ, Permission.USERS_WRITE,
+        Permission.KEYS_READ, Permission.AUDIT_READ,
     }  # fmt: skip
     for p in (Permission.BUDGET_WRITE, Permission.AIKEYS_WRITE, Permission.REGISTER_WRITE,
               Permission.KILL_SWITCH, Permission.USAGE_READ, Permission.CONTENT_READ):  # fmt: skip
         assert p not in ROLE_PERMISSIONS["platform-admin"]
+
+
+def test_visitor_only_looks() -> None:
+    """The visitor sees the companies, the staff list and the audit trail, and changes
+    nothing: no company, no release, no person."""
+    assert ROLE_PERMISSIONS["visitor"] == {
+        Permission.COMPANIES_READ, Permission.KEYS_READ, Permission.AUDIT_READ,
+    }  # fmt: skip
+    assert Permission.COMPANIES_READ not in ROLE_PERMISSIONS["org-admin"]  # Stixis only
+    _, admin = stixis(None)
+    assert admin.post("/admin/v1/companies", json=NEW).status_code == 200
+    _, visitor = stixis(None, frozenset({"visitor"}))
+    assert visitor.post("/admin/v1/companies", json=NEW).status_code == 403
+    assert visitor.put("/admin/v1/companies/abc", json={"status": "active"}).status_code == 403
+    gone = visitor.post("/admin/v1/companies/abc/delete", json={"confirm_name": "x"})
+    assert gone.status_code == 403
+    assert visitor.put("/admin/v1/releases/stable", json={"version": "1.2.3"}).status_code == 403
+    assert visitor.get("/admin/v1/companies/abc/install-files").status_code == 403  # has a token
+
+
+def test_visitor_can_read_companies_dashboard_and_releases() -> None:
+    install = Client("tok-0123456789abcdef0123456789")
+    _, visitor = stixis(install, frozenset({"visitor"}))
+    assert visitor.get("/admin/v1/companies").status_code == 200
+    assert visitor.get("/admin/v1/companies/dashboard").status_code == 200
+    assert visitor.get("/admin/v1/releases").status_code == 200
 
 
 def test_dashboard_counts_companies_and_flags_what_needs_attention() -> None:

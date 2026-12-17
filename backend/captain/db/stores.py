@@ -132,6 +132,10 @@ class PgIdentityStore:
             active=r.active,
             job_title=r.job_title,
             attributes=dict(r.attributes or {}),
+            first_name=r.first_name,
+            last_name=r.last_name,
+            mobile=r.mobile,
+            password_hash=r.password_hash,
         )
 
     def put_principal(self, record: PrincipalRecord) -> None:
@@ -146,6 +150,10 @@ class PgIdentityStore:
             "active": record.active,
             "job_title": record.job_title,
             "attributes": dict(record.attributes),
+            "first_name": record.first_name,
+            "last_name": record.last_name,
+            "mobile": record.mobile,
+            "password_hash": record.password_hash,
         }
         stmt = pg_insert(s.principals).values(**row)
         stmt = stmt.on_conflict_do_update(

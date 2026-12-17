@@ -146,6 +146,8 @@ export interface AuthConfig {
   admin_key?: boolean;
   stixis_console?: boolean;
   email_link?: boolean;
+  /** Stixis console: staff sign in with email and password. */
+  password?: boolean;
 }
 
 export interface Overview {
@@ -558,6 +560,41 @@ export interface PolicyDocument {
   uploaded_by: string;
   uploaded_at: string;
 }
+export interface ContentLogging {
+  enabled: boolean;
+  default_days: number;
+  by_tier: Record<string, number>;
+  answers_kept: boolean;
+}
+export interface PolicyVersion {
+  version: number;
+  changed_by: string;
+  at: string;
+  reason: string;
+  approval_ref: string | null;
+  tiers: Record<string, Record<string, unknown>>;
+}
+export interface PolicyHistory {
+  current: number;
+  review_required: boolean;
+  versions: PolicyVersion[];
+}
+export interface PolicyProposal {
+  id: string;
+  status: "pending" | "published" | "rejected" | "withdrawn";
+  reason: string;
+  approval_ref: string | null;
+  proposed_by: string;
+  at: string;
+  base_version: number;
+  tiers: Record<string, Record<string, unknown>>;
+  decided_by: string | null;
+  decided_at: string | null;
+  decision_note: string;
+  published_version: number | null;
+  /** The policy changed after it was drafted; it must be drafted again. */
+  stale: boolean;
+}
 export interface PolicyInfo {
   bundle: { name?: string; version?: string } | null;
   /** What applies now: the standard rules with the company's own changes. */
@@ -597,6 +634,11 @@ export interface UserView {
   keys_revoked?: number;
   /** Facts for attribute rules (ADR-011), e.g. { department: "HR" }. */
   attributes?: Record<string, string>;
+  /** Stixis staff only. */
+  first_name?: string | null;
+  last_name?: string | null;
+  mobile?: string | null;
+  has_password?: boolean;
 }
 
 export interface Contact {

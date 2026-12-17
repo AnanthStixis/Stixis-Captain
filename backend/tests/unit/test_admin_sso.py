@@ -323,6 +323,7 @@ def test_auth_config_and_security_headers(env: Env) -> None:
         "dev_token": True,
         "admin_key": False,
         "stixis_console": False,
+        "password": False,
         "email_link": False,
     }
     assert r.headers["x-frame-options"] == "DENY" and r.headers["cache-control"] == "no-store"

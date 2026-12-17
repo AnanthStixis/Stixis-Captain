@@ -23,6 +23,9 @@ from captain.core.models import CoverageClass, Decision, EventType, UsageEvent
 log = logging.getLogger("captain.evaluation")
 
 DEFAULT_SAMPLE_RATE = 0.05
+# v0.9 section 7.4: Tier 1 judged more often than Tier 2. Tier 3-4 are never judged (ADR-005:
+# the judge stays inside the perimeter for the tiers that fail closed).
+DEFAULT_TIER_RATES: dict[str, float] = {"TIER_1": 0.10, "TIER_2": 0.05}
 
 
 UNSUPPORTED_BELOW = 0.5  # a 'grounded' score under this marks the answer worth a check
@@ -58,12 +61,14 @@ class EvaluationService:
         raise_alert: Callable[[Alert], object],
         default_rate: float = DEFAULT_SAMPLE_RATE,
         rates: Mapping[str, float] | None = None,
+        tier_rates: Mapping[str, float] | None = None,
         workers: int = 2,
         max_pending: int = 16,
     ) -> None:
         self._judge, self._rubric = judge, rubric
         self._enqueue, self._alert = enqueue_evidence, raise_alert
         self._default, self._rates = default_rate, dict(rates or {})
+        self._tier_rates = dict(tier_rates or {})
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="captain-eval")
         self._slots = threading.BoundedSemaphore(max_pending)
         self.skipped = 0
@@ -72,8 +77,11 @@ class EvaluationService:
     def rubric(self) -> Rubric:
         return self._rubric
 
-    def rate_for(self, register_id: str | None) -> float:
-        return self._rates.get(register_id or "", self._default)
+    def rate_for(self, register_id: str | None, tier: str | None = None) -> float:
+        """A rate set for this system wins, then the rate for its tier, then the default."""
+        if register_id and register_id in self._rates:
+            return self._rates[register_id]
+        return self._tier_rates.get(tier or "", self._default)
 
     def consider(self, d: Decision, messages: list[dict[str, Any]], answer: str) -> bool:
         """Called after a successful response. Returns True when the call was sampled
@@ -81,7 +89,7 @@ class EvaluationService:
         try:
             if not d.risk_tier.fails_closed or not answer:
                 return False
-            rate = self.rate_for(d.register_id)
+            rate = self.rate_for(d.register_id, d.risk_tier.value)
             if not sampled(str(d.request_id), rate):
                 return False
             if not self._slots.acquire(blocking=False):

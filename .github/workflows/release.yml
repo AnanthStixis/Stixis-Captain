@@ -1,0 +1,47 @@
+name: release
+
+# Manual only: GitHub -> Actions -> release -> Run workflow, then give the version (for example 0.2.0).
+# Builds the Captain image, pushes it to the GitHub container registry, and SIGNS it with cosign
+# (keyless: the signature is tied to this workflow run, there is no private key to keep).
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Image tag, for example 0.2.0"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io
+      id-token: write   # keyless signing
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image name in lower case
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/captain" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/qa/Dockerfile
+          push: true
+          tags: ${{ env.IMAGE }}:${{ inputs.version }}
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign the image by digest
+        run: cosign sign --yes "${IMAGE}@${{ steps.build.outputs.digest }}"
+      - name: How to check the signature
+        run: |
+          echo "cosign verify ${IMAGE}@${{ steps.build.outputs.digest }} \
+            --certificate-identity-regexp 'https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@.*' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com"

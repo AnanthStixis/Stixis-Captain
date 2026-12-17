@@ -5,6 +5,7 @@
     PUT      /admin/v1/users/{user_id}       name, team, console roles, active
     POST     /admin/v1/invites               one-time org-admin link (before SSO only)
     POST     /admin/v1/auth/invite/redeem    turns the link into a console session
+    POST     /admin/v1/auth/password         Stixis staff: email + password -> console session
 
 People are principals of type USER whose id is their (lowercased) email. Every change is
 recorded in the evidence ledger (the ledger pseudonymises people when erasure is on).
@@ -12,6 +13,7 @@ recorded in the evidence ledger (the ledger pseudonymises people when erasure is
 
 import dataclasses
 import logging
+import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -19,7 +21,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from captain.api.admin_queries import AdminQueries, same_team, team_names
 from captain.api.org import (
@@ -40,6 +42,12 @@ from captain.core.attributes import RESERVED_PERSON_KEYS, clean_attributes
 from captain.core.engine import admin_event
 from captain.core.factory import BuiltCore
 from captain.core.identity.model import KeyStatus, PrincipalRecord
+from captain.core.identity.passwords import (
+    MAX_LENGTH,
+    hash_password,
+    password_problem,
+    verify_password,
+)
 from captain.core.identity.rbac import ROLE_PERMISSIONS, Permission, permissions_for, require
 from captain.core.models import EventType, PrincipalType
 
@@ -56,9 +64,35 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+_MOBILE = re.compile(r"^\+?[0-9][0-9 ()\-]{5,24}$")
+PLATFORM_ROLES = ("platform-admin", "visitor")  # the only roles Stixis staff are given
+
+
+def _mobile(v: str | None) -> str | None:
+    v = (v or "").strip()
+    if not v:
+        return None
+    if not _MOBILE.match(v):
+        raise ValueError("enter a valid mobile number, e.g. +91 98765 43210")
+    return v
+
+
+def _checked_password(v: str | None) -> str | None:
+    if v is None:
+        return None
+    if (why := password_problem(v)) is not None:
+        raise ValueError(why)
+    return v
+
+
 class NewUserBody(_Body):
     email: str = Field(min_length=3, max_length=128)
-    name: str = Field(min_length=1, max_length=256)
+    # Either a full name, or (Stixis staff) a first and a last name.
+    name: str | None = Field(default=None, min_length=1, max_length=256)
+    first_name: str | None = Field(default=None, min_length=1, max_length=128)
+    last_name: str | None = Field(default=None, min_length=1, max_length=128)
+    mobile: str | None = Field(default=None, max_length=32)
+    password: str | None = Field(default=None, max_length=MAX_LENGTH)  # Stixis staff only
     team: str | None = Field(default=None, max_length=128)
     job_title: str | None = Field(default=None, max_length=128)
     roles: list[str] = Field(default_factory=list, max_length=10)
@@ -70,9 +104,23 @@ class NewUserBody(_Body):
     def _attributes(cls, v: dict[str, str]) -> dict[str, str]:
         return clean_attributes(v, RESERVED_PERSON_KEYS)
 
+    @field_validator("mobile")
+    @classmethod
+    def _mobile_ok(cls, v: str | None) -> str | None:
+        return _mobile(v)
+
+    @field_validator("password")
+    @classmethod
+    def _password_ok(cls, v: str | None) -> str | None:
+        return _checked_password(v)
+
 
 class UpdateUserBody(_Body):
     name: str | None = Field(default=None, min_length=1, max_length=256)
+    first_name: str | None = Field(default=None, min_length=1, max_length=128)
+    last_name: str | None = Field(default=None, min_length=1, max_length=128)
+    mobile: str | None = Field(default=None, max_length=32)
+    password: str | None = Field(default=None, max_length=MAX_LENGTH)  # sets a new one
     team: str | None = Field(default=None, max_length=128)
     job_title: str | None = Field(default=None, max_length=128)
     roles: list[str] | None = Field(default=None, max_length=10)
@@ -84,6 +132,21 @@ class UpdateUserBody(_Body):
     def _attributes(cls, v: dict[str, str] | None) -> dict[str, str] | None:
         return None if v is None else clean_attributes(v, RESERVED_PERSON_KEYS)
 
+    @field_validator("mobile")
+    @classmethod
+    def _mobile_ok(cls, v: str | None) -> str | None:
+        return _mobile(v)
+
+    @field_validator("password")
+    @classmethod
+    def _password_ok(cls, v: str | None) -> str | None:
+        return _checked_password(v)
+
+
+class PasswordLoginBody(_Body):
+    email: str = Field(min_length=3, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+
 
 class InviteBody(_Body):
     email: str = Field(min_length=3, max_length=128)
@@ -94,21 +157,40 @@ class EmailLinkBody(_Body):
 
 
 EMAIL_LINKS_PER_15_MIN = 3
+LOGIN_WINDOW_S = 15 * 60
+LOGINS_FAILED_PER_EMAIL = 5
+LOGINS_FAILED_PER_HOST = 30
 
 
 class SsoSettingsBody(_Body):
-    provider: str = Field(default="oidc", max_length=20)  # entra | okta | google | oidc
-    issuer: str = Field(min_length=8, max_length=300)
-    client_id: str = Field(min_length=2, max_length=200)
+    provider: str = Field(default="oidc", max_length=20)  # entra | okta | google | oidc | saml
+    issuer: str = Field(default="", max_length=300)
+    client_id: str = Field(default="", max_length=200)
     client_secret: str | None = Field(default=None, max_length=500)  # empty = keep
     roles_claim: str = Field(default="groups", max_length=40)
     group_roles: dict[str, list[str]] = Field(default_factory=dict, max_length=50)
+    # SAML only (not tried with a real identity provider; see admin_saml.py)
+    idp_entity_id: str | None = Field(default=None, max_length=300)
+    idp_sso_url: str | None = Field(default=None, max_length=500)
+    idp_cert_pem: str | None = Field(default=None, max_length=10_000)  # empty = keep
+    sp_entity_id: str | None = Field(default=None, max_length=300)
+    email_attribute: str | None = Field(default=None, max_length=200)
+    groups_attribute: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _needed(self) -> "SsoSettingsBody":
+        if self.provider == "saml":
+            if not (self.idp_entity_id and self.idp_sso_url):
+                raise ValueError("enter the provider's entity id and sign-in address")
+        elif len(self.issuer) < 8 or len(self.client_id) < 2:
+            raise ValueError("enter the provider address and the client id")
+        return self
 
     @field_validator("issuer")
     @classmethod
     def _https(cls, v: str) -> str:
         v = v.strip()
-        if not (v.startswith("https://") or v.startswith("http://127.0.0.1")
+        if v and not (v.startswith("https://") or v.startswith("http://127.0.0.1")
                 or v.startswith("http://localhost")):  # fmt: skip
             raise ValueError("the provider address must start with https://")
         return v
@@ -140,6 +222,10 @@ def user_view(p: PrincipalRecord) -> dict[str, Any]:
         "roles": sorted(p.roles),
         "active": p.active,
         "attributes": dict(p.attributes),
+        "first_name": p.first_name,
+        "last_name": p.last_name,
+        "mobile": p.mobile,
+        "has_password": bool(p.password_hash),  # never the password or its hash
     }
 
 
@@ -160,7 +246,10 @@ def install_org_routes(
     session_of: Callable[[Request], tuple[AdminActor, str] | None],
     signin_mailer: SignInMailer | None = None,
     console_url: str | None = None,
+    password_login: bool = False,
 ) -> None:
+    """`password_login` is set on Stixis's own install: its staff are added with a name,
+    mobile number, password and one of two roles, and sign in with the password."""
     store: OrganizationStore = org_store or InMemoryOrganizationStore()
     ids = built.infra.identity_store
     core = built.core
@@ -242,26 +331,61 @@ def install_org_routes(
         require(a.roles, Permission.KEYS_READ)
         return team_names(queries)
 
+    def staff_roles(roles: frozenset[str]) -> None:
+        """Stixis staff hold exactly one of the two platform roles."""
+        if len(roles) != 1 or not roles <= set(PLATFORM_ROLES):
+            raise ValueError("choose one role: Platform admin or Visitor")
+
+    def full_name(first: str | None, last: str | None, name: str | None) -> str | None:
+        if first and last:
+            return f"{first.strip()} {last.strip()}"
+        return name.strip() if name else None
+
     @app.post("/admin/v1/users")
     def add_user(a: Actor, body: NewUserBody) -> dict[str, Any]:
         require(a.roles, Permission.USERS_WRITE)
         email = normalise_email(body.email)
         roles = check_roles(a, body.roles)
+        if password_login:
+            missing = [
+                label
+                for label, v in (
+                    ("first name", body.first_name),
+                    ("last name", body.last_name),
+                    ("mobile", body.mobile),
+                    ("password", body.password),
+                )  # fmt: skip
+                if not v
+            ]
+            if missing:
+                raise ValueError(f"required: {', '.join(missing)}")
+            staff_roles(roles)
+        elif body.password:
+            raise ValueError("passwords are only used for Stixis staff")
+        display = full_name(body.first_name, body.last_name, body.name)
+        if not display:
+            raise ValueError("a name is required")
         if ids.get_principal(email) is not None:
             raise HTTPException(409, {"error": "EXISTS", "message": "this user already exists"})
         rec = PrincipalRecord(
             id=email,
             type=PrincipalType.USER.value,
             org_id=org_id(),
-            display_name=body.name.strip(),
+            display_name=display,
             team_id=same_team(queries, body.team),
             roles=roles,
             job_title=(body.job_title or "").strip() or None,
             attributes=body.attributes,
+            first_name=(body.first_name or "").strip() or None,
+            last_name=(body.last_name or "").strip() or None,
+            mobile=body.mobile,
+            password_hash=hash_password(body.password) if body.password else None,
         )
         created: dict[str, Any] = {
             "user": email, "action": "created", "roles": ",".join(sorted(roles))
         }  # fmt: skip
+        if body.password:
+            created["password"] = "set"  # noqa: S105 - the fact, never the password
         if body.attributes:
             created["attributes"] = attributes_text(body.attributes)
         record(EventType.USER_CHANGED, a.id, created)
@@ -273,6 +397,11 @@ def install_org_routes(
         require(a.roles, Permission.USERS_WRITE)
         old = get_user(user_id)
         roles = check_roles(a, body.roles) if body.roles is not None else old.roles
+        if password_login:
+            if body.roles is not None:
+                staff_roles(roles)
+        elif body.password:
+            raise ValueError("passwords are only used for Stixis staff")
         if old.id == a.id.strip().lower():
             if body.active is False:
                 raise ValueError("you cannot deactivate yourself")
@@ -285,11 +414,26 @@ def install_org_routes(
             if blockers:
                 raise HTTPException(409, {"error": "IN_USE", "blockers": blockers,
                                           "message": "; ".join(blockers)})  # fmt: skip
+        first, last = old.first_name, old.last_name
+        if "first_name" in body.model_fields_set:
+            first = (body.first_name or "").strip() or None
+        if "last_name" in body.model_fields_set:
+            last = (body.last_name or "").strip() or None
+        if first and last and ({"first_name", "last_name"} & body.model_fields_set):
+            display = f"{first} {last}"
+        elif body.name is not None:
+            display = body.name.strip()
+        else:
+            display = old.display_name
         new = PrincipalRecord(
             id=old.id,
             type=old.type,
             org_id=old.org_id,
-            display_name=body.name.strip() if body.name is not None else old.display_name,
+            first_name=first,
+            last_name=last,
+            mobile=body.mobile if "mobile" in body.model_fields_set else old.mobile,
+            password_hash=hash_password(body.password) if body.password else old.password_hash,
+            display_name=display,
             team_id=same_team(queries, body.team)
             if "team" in body.model_fields_set
             else old.team_id,
@@ -302,6 +446,8 @@ def install_org_routes(
             attributes=old.attributes if body.attributes is None else body.attributes,
         )
         details: dict[str, Any] = {"user": old.id, "roles": ",".join(sorted(roles))}
+        if body.password:
+            details["password"] = "changed"  # noqa: S105 - the fact, never the password
         if dict(new.attributes) != dict(old.attributes):
             # Attributes decide what attribute rules allow, so every change is evidence.
             details["attributes"] = attributes_text(dict(new.attributes)) or "(none)"
@@ -421,6 +567,46 @@ def install_org_routes(
             p = dataclasses.replace(p, roles=p.roles | {"org-admin"}, active=True)
         ids.put_principal(p)
         record(EventType.INVITE_REDEEMED, a.id, {"role": "org-admin"})
+        return session_response(svc, a, sid, csrf)
+
+    # Failed password attempts, per email and per caller address (this process only).
+    failed_by_email: dict[str, list[float]] = {}
+    failed_by_host: dict[str, list[float]] = {}
+
+    @app.post("/admin/v1/auth/password")
+    def password_sign_in(request: Request, body: PasswordLoginBody) -> Response:
+        """Stixis staff sign in with email and password. Every wrong answer looks the same,
+        and a person or address that keeps failing is held back for a while."""
+        if not password_login:
+            raise HTTPException(404, {"error": "NOT_FOUND", "message": "not available"})
+        svc = need_invites()
+        now = time.time()
+        host = request.client.host if request.client else "unknown"
+        try:
+            email = normalise_email(body.email)
+        except ValueError:
+            email = body.email.strip().lower()[:128]
+        by_email = [t for t in failed_by_email.get(email, []) if now - t < LOGIN_WINDOW_S]
+        by_host = [t for t in failed_by_host.get(host, []) if now - t < LOGIN_WINDOW_S]
+        if len(by_email) >= LOGINS_FAILED_PER_EMAIL or len(by_host) >= LOGINS_FAILED_PER_HOST:
+            raise HTTPException(
+                429,
+                {"error": "TOO_MANY_ATTEMPTS",
+                 "message": "Too many wrong attempts. Wait 15 minutes and try again."},
+            )  # fmt: skip
+        p = ids.get_principal(email)
+        right = verify_password(body.password, p.password_hash if p else None)
+        roles = console_roles(email)
+        if not (right and roles):
+            failed_by_email[email] = [*by_email, now]
+            failed_by_host[host] = [*by_host, now]
+            log.warning("password sign-in refused for %s", email)
+            raise HTTPException(
+                401, {"error": "UNAUTHENTICATED", "message": "The email or password is not right."}
+            )
+        failed_by_email.pop(email, None)
+        a, sid, csrf = svc.open_session(email, roles)
+        record(EventType.INVITE_REDEEMED, a.id, {"how": "password"})
         return session_response(svc, a, sid, csrf)
 
     def session_response(svc: InviteService, a: AdminActor, sid: str, csrf: str) -> Response:

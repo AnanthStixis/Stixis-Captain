@@ -2,12 +2,13 @@
  * runs (ADR-013). Stixis sets a version for each channel; a dedicated install follows one
  * channel or is pinned to a version. Nothing is pushed: whoever runs the install upgrades
  * it with Helm. Versions come from each install's health check. */
-import { Button, Group, Modal, Select, Stack, Table, Text, TextInput, Textarea } from "@mantine/core";
+import { Button, Group, Modal, Select, Stack, Table, Text, TextInput, Textarea, VisuallyHidden } from "@mantine/core";
 import { IconAlertTriangle, IconCircleCheck, IconRocket } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { api } from "../api";
+import { can, useMe } from "../App";
 import { PageHeader, QueryState, notifyError, notifyOk } from "../components/common";
 import { Code, EmptyState, Section, StatusBadge } from "../components/ui";
 import { ago } from "../format";
@@ -65,6 +66,7 @@ export function upgradeCommand(version: string): string {
 const VERSION = /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,63}$/;
 
 export function ReleasesPage() {
+  const write = can(useMe().data, "companies:write"); // a Visitor only looks
   const q = useQuery({ queryKey: ["releases"], queryFn: () => api.get<Releases>("/releases") });
   const [channel, setChannel] = useState<Channel | null>(null);
   const [company, setCompany] = useState<CompanyRelease | null>(null);
@@ -87,7 +89,7 @@ export function ReleasesPage() {
                     <Table.Th>Version</Table.Th>
                     <Table.Th>Notes</Table.Th>
                     <Table.Th>Set</Table.Th>
-                    <Table.Th />
+                    <Table.Th><VisuallyHidden>Actions</VisuallyHidden></Table.Th>
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
@@ -109,9 +111,11 @@ export function ReleasesPage() {
                         <Text size="sm">{c.updated_at ? `${ago(c.updated_at)} by ${c.updated_by ?? "?"}` : "—"}</Text>
                       </Table.Td>
                       <Table.Td ta="right">
-                        <Button size="compact-sm" variant="default" onClick={() => setChannel(c)}>
-                          Set version
-                        </Button>
+                        {write && (
+                          <Button size="compact-sm" variant="default" onClick={() => setChannel(c)}>
+                            Set version
+                          </Button>
+                        )}
                       </Table.Td>
                     </Table.Tr>
                   ))}
@@ -148,7 +152,7 @@ export function ReleasesPage() {
                       <Table.Th>Should run</Table.Th>
                       <Table.Th>Runs</Table.Th>
                       <Table.Th>Status</Table.Th>
-                      <Table.Th />
+                      <Table.Th><VisuallyHidden>Actions</VisuallyHidden></Table.Th>
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
@@ -175,7 +179,7 @@ export function ReleasesPage() {
                           </StatusBadge>
                         </Table.Td>
                         <Table.Td ta="right">
-                          {!c.shared && (
+                          {write && !c.shared && (
                             <Button size="compact-sm" variant="default" onClick={() => setCompany(c)} aria-label={`Change the release of ${c.name}`}>
                               Change
                             </Button>

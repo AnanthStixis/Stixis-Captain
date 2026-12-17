@@ -296,7 +296,7 @@ export const NAV: NavItem[] = [
     group: "main",
     label: "Dashboard (Stixis)",
     icon: IconBuildingSkyscraper,
-    needs: "companies:write",
+    needs: "companies:read",
     element: <StixisDashboardPage />,
   },
   {
@@ -304,7 +304,7 @@ export const NAV: NavItem[] = [
     group: "main",
     label: "Companies (Stixis)",
     icon: IconBuildingSkyscraper,
-    needs: "companies:write",
+    needs: "companies:read",
     element: <CompaniesPage />,
   },
   {
@@ -312,7 +312,7 @@ export const NAV: NavItem[] = [
     group: "main",
     label: "Releases (Stixis)",
     icon: IconRocket,
-    needs: "companies:write",
+    needs: "companies:read",
     element: <ReleasesPage />,
   },
 ];
@@ -399,6 +399,7 @@ const STIXIS_MENU = [
 
 const ROLE_LABELS: Record<string, string> = {
   "platform-admin": "Platform admin",
+  visitor: "Visitor",
   "org-admin": "Org admin",
   admin: "Admin",
   approver: "Approver",
@@ -500,6 +501,78 @@ function EmailLinkForm() {
   );
 }
 
+/** Stixis staff: email and password. Every wrong answer reads the same. */
+/** What was typed on the sign-in form, kept while the person moves around the app and comes
+ *  back. The email is also kept for the browser tab; the password is held in memory only (never
+ *  written to storage), so a reload clears it. */
+const EMAIL_KEY = "captain.signin.email";
+const draft = { email: "", password: "" };
+function draftEmail(): string {
+  if (!draft.email) draft.email = sessionStorage.getItem(EMAIL_KEY) ?? "";
+  return draft.email;
+}
+
+function PasswordForm({ onSignedIn }: { onSignedIn: () => void }) {
+  const nav = useNavigate();
+  const [email, setEmailState] = useState(draftEmail);
+  const [password, setPasswordState] = useState(() => draft.password);
+  const [busy, setBusy] = useState(false);
+  const setEmail = (v: string) => {
+    draft.email = v;
+    sessionStorage.setItem(EMAIL_KEY, v);
+    setEmailState(v);
+  };
+  const setPassword = (v: string) => {
+    draft.password = v;
+    setPasswordState(v);
+  };
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        try {
+          const s = await api.post<SessionInfo>("/auth/password", {
+            email: email.trim(),
+            password,
+          });
+          setCsrf(s.csrf_token);
+          setPassword("");
+          // Always start from the dashboard, not the page the address bar happened to hold.
+          nav("/", { replace: true });
+          onSignedIn();
+        } catch (err) {
+          notifyError(err);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <Stack gap="xs">
+        <TextInput
+          label="Email"
+          type="email"
+          autoComplete="username"
+          placeholder="you@stixis.com"
+          value={email}
+          onChange={(e) => setEmail(e.currentTarget.value)}
+          required
+        />
+        <PasswordInput
+          label="Password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(e) => setPassword(e.currentTarget.value)}
+          required
+        />
+        <Button type="submit" loading={busy} disabled={!email.trim() || !password}>
+          Sign in
+        </Button>
+      </Stack>
+    </form>
+  );
+}
+
 function Login({ onSignedIn }: { onSignedIn: () => void }) {
   const [token, setTok] = useState("");
   const [busy, setBusy] = useState(false);
@@ -515,7 +588,13 @@ function Login({ onSignedIn }: { onSignedIn: () => void }) {
   });
   const stixisCfg = !!cfg.data?.stixis_console;
   return (
-    <AuthFrame footer="Captain records who used AI, what was decided and what it cost. The AI's answers are never stored; the text of each request is kept, masked, for 30 days.">
+    <AuthFrame
+      footer={
+        stixisCfg
+          ? undefined // Stixis staff: that notice is about a company's own AI use
+          : "Captain records who used AI, what was decided and what it cost. The AI's answers are never stored; the text of each request is kept, masked, for 30 days."
+      }
+    >
       <Stack gap="lg">
         <div>
           <Title order={2} fz={22} lh="30px">
@@ -536,8 +615,9 @@ function Login({ onSignedIn }: { onSignedIn: () => void }) {
           </Center>
         ) : (
           <>
+            {cfg.data?.password && <PasswordForm onSignedIn={onSignedIn} />}
             {cfg.data?.email_link && <EmailLinkForm />}
-            {(cfg.data?.sso || !cfg.data?.email_link) && (
+            {(cfg.data?.sso || (!cfg.data?.email_link && !cfg.data?.password)) && (
               <Button
                 component="a"
                 href="/admin/v1/auth/login"
@@ -590,7 +670,7 @@ function Login({ onSignedIn }: { onSignedIn: () => void }) {
                 </form>
               </>
             )}
-            {cfg.data && !cfg.data.sso && !cfg.data.dev_token && !cfg.data.admin_key && !cfg.data.email_link && (
+            {cfg.data && !cfg.data.sso && !cfg.data.dev_token && !cfg.data.admin_key && !cfg.data.email_link && !cfg.data.password && (
               <Alert color="red" icon={<IconAlertTriangle size={16} />}>
                 No sign-in method is configured on the server.
               </Alert>

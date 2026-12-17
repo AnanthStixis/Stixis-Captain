@@ -283,6 +283,27 @@ class InviteService:
         )
         return actor, sid, csrf
 
+    def open_session(self, email: str, roles: frozenset[str]) -> tuple[AdminActor, str, str]:
+        """A console session for someone who has just proved who they are another way (a
+        password). Like an invite session, it ends when SSO is turned on.
+        Returns (actor, session id, csrf token)."""
+        if self._sso():
+            raise InviteError("sso_on", "SSO is configured; sign in with SSO instead")
+        actor = AdminActor(normalise_email(email), roles)
+        sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        self._store.put(
+            INVITE_SESSION_KIND,
+            _hash(sid),
+            "session",
+            {
+                "id": actor.id,
+                "csrf": csrf,
+                "roles": sorted(roles),
+                "exp": self._now() + INVITE_SESSION_S,
+            },  # fmt: skip
+        )
+        return actor, sid, csrf
+
     def session(self, session_id: str | None) -> tuple[AdminActor, str] | None:
         if not session_id or self._sso():
             return None
