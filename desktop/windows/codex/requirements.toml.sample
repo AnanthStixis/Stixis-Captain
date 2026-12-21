@@ -1,0 +1,32 @@
+# Captain: enforce the Codex hook on managed Windows computers.
+# Install as %ProgramData%\OpenAI\Codex\requirements.toml (or push it as cloud-managed
+# requirements from the ChatGPT admin console). Copy Captain-CodexHook.ps1 to the managed
+# folder below with your device-management tool; Codex does not distribute the scripts.
+#
+# Verify against OpenAI's managed configuration and hooks documentation before rollout.
+# NOT YET TESTED here: the managed form. The user-level form was tested on a live machine.
+
+# Ignore hooks a user, a project or a plugin defines, so none can stand in for Captain's
+# or sit beside it. Managed hooks below still load.
+allow_managed_hooks_only = true
+
+[features]
+hooks = true   # a user cannot switch hooks off
+
+[hooks]
+windows_managed_dir = 'C:\ProgramData\Captain\hooks'
+
+[[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\Captain\hooks\Captain-CodexHook.ps1'
+command_windows = 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\Captain\hooks\Captain-CodexHook.ps1'
+timeout = 20
+statusMessage = "Captain is checking this prompt"
+
+[[hooks.PostModelRequest]]
+[[hooks.PostModelRequest.hooks]]
+type = "command"
+command = 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\Captain\hooks\Captain-CodexHook.ps1'
+command_windows = 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\Captain\hooks\Captain-CodexHook.ps1'
+timeout = 20

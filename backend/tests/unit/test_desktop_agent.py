@@ -136,3 +136,105 @@ def test_records_from_report_counts_captain_hosts_case_insensitively() -> None:
     rep = DesktopReport.model_validate(REPORT)
     recs, via = records_from_report(rep, ["CAPTAIN.CORP"])
     assert via == 1 and len(recs) == 4
+
+
+CODEX_ENFORCED = {
+    "installed": True, "script_present": True, "hooks_pinned": True,
+    "managed_only": True, "captain_hook_declared": True,
+}  # fmt: skip
+
+
+def codex_events(h: CaptainCoreHarness) -> list[dict[str, Any]]:
+    return [b for b in ledger(h) if b.get("register_id", "").endswith("desktop:codex-hook")]
+
+
+def test_codex_hook_in_force_is_recorded_as_observed() -> None:
+    h, c, hdr = rig()
+    r = c.post("/v1/desktop/report", headers=hdr, json={**REPORT, "codex": CODEX_ENFORCED})
+    assert r.status_code == 200, r.text
+    assert r.json()["codex_hook_enforced"] is True
+    (e,) = codex_events(h)
+    assert e["coverage"] == "OBSERVED" and e["details"]["v_enforced"] is True
+
+
+@pytest.mark.parametrize(
+    "missing", ["script_present", "hooks_pinned", "managed_only", "captain_hook_declared"]
+)
+def test_any_missing_part_of_the_codex_hook_is_a_bypass(missing: str) -> None:
+    h, c, hdr = rig()
+    codex = {**CODEX_ENFORCED, missing: False}
+    r = c.post("/v1/desktop/report", headers=hdr, json={**REPORT, "codex": codex})
+    assert r.json()["codex_hook_enforced"] is False
+    (e,) = codex_events(h)
+    assert e["coverage"] == "BYPASS_DETECTED"
+
+
+def test_codex_not_installed_or_not_reported_adds_nothing() -> None:
+    h, c, hdr = rig()
+    off = {**CODEX_ENFORCED, "installed": False}
+    assert (
+        "codex_hook_enforced"
+        not in c.post("/v1/desktop/report", headers=hdr, json={**REPORT, "codex": off}).json()
+    )
+    assert (
+        "codex_hook_enforced" not in c.post("/v1/desktop/report", headers=hdr, json=REPORT).json()
+    )
+    assert codex_events(h) == []
+
+
+def _prov(**kw: Any) -> dict[str, Any]:
+    base = {"detected": True, "enrolled": False, "provisioned": True, "repaired": False,
+            "config_routed": True, "key_present": True, "gateway_ok": True}  # fmt: skip
+    return {**REPORT, "agent_version": "1.2.0", "provisioning": {**base, **kw}}
+
+
+def test_routing_state_is_reported_as_a_detective_check() -> None:
+    h, c, auth = rig()
+    r = c.post("/v1/desktop/report", json=_prov(), headers=auth)
+    assert r.status_code == 200 and r.json()["codex_routing_ok"] is True
+    assert "config_check" in json.dumps(ledger(h))  # recorded as a daily config check
+
+
+def test_codex_pointed_away_from_captain_is_a_bypass_signal() -> None:
+    rep = DesktopReport.model_validate(_prov(config_routed=False))
+    recs, _ = records_from_report(rep, ("captain.corp",))
+    rec = next(x for x in recs if x.vendor == "desktop:codex-routing")
+    assert rec.coverage.value == "BYPASS_DETECTED" and rec.facts["routed_config_ok"] is False
+
+
+def test_a_removed_key_or_unaccepted_key_is_not_routed() -> None:
+    for bad in ({"key_present": False}, {"gateway_ok": False}):
+        recs, _ = records_from_report(DesktopReport.model_validate(_prov(**bad)), ())
+        rec = next(x for x in recs if x.vendor == "desktop:codex-routing")
+        assert rec.facts["routed_config_ok"] is False
+
+
+def test_provisioning_error_text_cannot_carry_more_than_a_short_ascii_note() -> None:
+    with pytest.raises(ValueError):
+        DesktopReport.model_validate(_prov(error="x" * 200))
+    with pytest.raises(ValueError):
+        DesktopReport.model_validate(_prov(error="caf\u00e9 secret"))
+
+
+
+def test_a_persons_own_key_may_report_and_the_report_is_theirs() -> None:
+    """An agent installed without a fleet key reports with the employee's own key. The records
+    belong to that person whatever the Windows account name says."""
+    h, c, _fleet = rig()
+    h.register_key(
+        "me", make_context("ravi", RiskTier.TIER_3, AutonomyLevel.A1, PrincipalType.USER)
+    )
+    hdr = {"Authorization": f"Bearer {h._keys['me']}"}  # noqa: SLF001
+    r = c.post("/v1/desktop/report", headers=hdr, json={**REPORT, "user": "CORP\\meera"})
+    assert r.status_code == 200, r.text
+    events = [b for b in ledger(h) if b["event_type"] == "call.observed"]
+    assert events and all(e["principal_id"] == "ravi" for e in events)
+    assert "vendor-unmapped" not in json.dumps(ledger(h))
+
+
+def test_an_application_key_still_may_not_report() -> None:
+    h, c, _fleet = rig()
+    h.register_key("app", make_context("some-app", RiskTier.TIER_3, AutonomyLevel.A1,
+                                       PrincipalType.APPLICATION))  # fmt: skip
+    hdr = {"Authorization": f"Bearer {h._keys['app']}"}  # noqa: SLF001
+    assert c.post("/v1/desktop/report", headers=hdr, json=REPORT).status_code == 403

@@ -41,6 +41,7 @@ from captain.api.observability import instrument
 from captain.api.org import INVITE_TTL_S, InviteService, PgOrganizationStore
 from captain.api.signin_mail import mailer_from_env
 from captain.api.sso_live import LiveSso
+from captain.api.enroll import INSTALL_TTL_S, EnrollConfig, EnrollmentService
 from captain.api.state import PgStateStore
 from captain.config import ConfigError, build_from_env, build_secrets
 from captain.core.identity.oidc import HttpJwks, IssuerConfig
@@ -199,6 +200,13 @@ def create_admin_app_from_env() -> FastAPI:
         **shared_control_plane(env),
         signin_mailer=mailer_from_env(env),
         console_url=console_url,
+        # Desktop enrollment shares its short-lived codes with the gateway through the same
+        # database table; nothing is set up until the administrator names a register entry.
+        enrollment=EnrollmentService(
+            PgStateStore(engine, ttl_s=900),
+            install_state=PgStateStore(engine, ttl_s=INSTALL_TTL_S),
+        ),
+        enroll_config=EnrollConfig.from_env(dict(env)),
         invites=InviteService(
             PgStateStore(engine, ttl_s=INVITE_TTL_S),
             sso_enabled=lambda: live.get() is not None,

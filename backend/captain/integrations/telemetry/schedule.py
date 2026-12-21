@@ -16,8 +16,10 @@ Configuration (environment), parsed by `jobs_from_env`:
 
     CAPTAIN_IMPORTS='[{"source": "claude-code", "every_hours": 6, "lookback_days": 3},
                       {"source": "copilot", "org": "acme"}]'
-    ANTHROPIC_ADMIN_KEY / ANTHROPIC_ANALYTICS_KEY / CURSOR_API_KEY / GITHUB_TOKEN
-                                            credentials, never inside CAPTAIN_IMPORTS
+    ANTHROPIC_ADMIN_KEY / ANTHROPIC_ANALYTICS_KEY / ANTHROPIC_COMPLIANCE_KEY /
+    CURSOR_API_KEY / GITHUB_TOKEN           credentials, never inside CAPTAIN_IMPORTS
+    CAPTAIN_CLAUDE_ACCOUNT_TYPE             personal | team | enterprise (optional; refuses a
+                                            Claude source that account type cannot supply)
     CAPTAIN_ACTOR_MAP_FILE                  JSON: vendor identity -> Captain principal id
 """
 
@@ -39,8 +41,10 @@ from captain.integrations.telemetry.base import (
     import_records,
 )
 from captain.integrations.telemetry.chatgpt_enterprise import from_settings as chatgpt_source
+from captain.integrations.telemetry.claude_account import require as require_account
 from captain.integrations.telemetry.claude_analytics import ClaudeEnterpriseAnalytics
 from captain.integrations.telemetry.claude_code import ClaudeCodeAnalytics
+from captain.integrations.telemetry.claude_compliance import ClaudeComplianceActivities
 from captain.integrations.telemetry.claude_enterprise import (
     ClaudeEnterpriseAnalytics as ClaudeWorkActivity,
 )
@@ -225,6 +229,8 @@ def jobs_from_env(
 
 def _source(item: dict[str, Any], env: Mapping[str, str]) -> tuple[RecordSource, str]:
     kind = item.get("source")
+    if isinstance(kind, str):
+        require_account(kind, env)
     if kind == "claude-code":
         key = env.get("ANTHROPIC_ADMIN_KEY")
         if not key:
@@ -243,6 +249,12 @@ def _source(item: dict[str, Any], env: Mapping[str, str]) -> tuple[RecordSource,
             raise ValueError("claude-enterprise needs ANTHROPIC_ANALYTICS_KEY in the environment")
         kwargs = {"base_url": item["base_url"]} if "base_url" in item else {}
         return ClaudeEnterpriseAnalytics(key, **kwargs), "claude-enterprise"
+    if kind == "claude-compliance":
+        key = env.get("ANTHROPIC_COMPLIANCE_KEY")
+        if not key:
+            raise ValueError("claude-compliance needs ANTHROPIC_COMPLIANCE_KEY in the environment")
+        kwargs = {"base_url": item["base_url"]} if "base_url" in item else {}
+        return ClaudeComplianceActivities(key, **kwargs), "claude-compliance"
     if kind == "chatgpt-enterprise":
         return chatgpt_source(env, item), "chatgpt-enterprise"
     if kind == "cursor":
@@ -258,5 +270,5 @@ def _source(item: dict[str, Any], env: Mapping[str, str]) -> tuple[RecordSource,
         return CopilotUsers(str(org), token), f"copilot:{org}"
     raise ValueError(
         f"unknown source {kind!r} (use claude-code, claude-work, claude-enterprise, "
-        "chatgpt-enterprise, copilot or cursor)"
+        "claude-compliance, chatgpt-enterprise, copilot or cursor)"
     )

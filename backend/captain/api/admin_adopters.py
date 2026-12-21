@@ -64,9 +64,20 @@ def install_adopter_routes(
     queries: AdminQueries,
     actor_dep: Callable[..., AdminActor],
     env: Mapping[str, str] | None = None,
+    enrollment: Any = None,
 ) -> None:
     Actor = Annotated[AdminActor, Depends(actor_dep)]
     urls, artifacts, guides = settings_from_env(env)
+
+    def desktop_qa_http() -> bool:
+        """Desktop QA only: the downloaded agent may use plain http to a private test server.
+        Follows the deployment's existing explicit QA mode (CAPTAIN_PUBLIC_SCHEME=http), or the
+        explicit override. Production (https) never gets it, and no other package reads it."""
+        e = env if env is not None else current_env()
+        return (
+            e.get("CAPTAIN_DESKTOP_QA_ALLOW_HTTP") == "1"
+            or e.get("CAPTAIN_PUBLIC_SCHEME") == "http"
+        )
 
     @app.get("/admin/v1/adopters")
     def adopters(a: Actor) -> dict[str, Any]:
@@ -117,7 +128,15 @@ def install_adopter_routes(
         if download_id not in DOWNLOAD_IDS:
             raise HTTPException(404, {"error": "NOT_FOUND"})
         try:
-            data, name, media = build_download(download_id, artifacts, urls, install_models())
+            data, name, media = build_download(
+                download_id, artifacts, urls, install_models(),
+                install_token=(
+                    enrollment.mint_install_token()
+                    if download_id == "desktop-agent" and enrollment is not None
+                    else None
+                ),
+                desktop_qa_http=desktop_qa_http(),
+            )  # fmt: skip
         except ArtifactMissingError as e:
             raise HTTPException(
                 503, {"error": "NOT_BUILT", "message": f"{e}. Ask your platform team to build "

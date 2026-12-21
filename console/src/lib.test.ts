@@ -11,6 +11,7 @@ describe("format", () => {
   });
   it("names observed-usage sources, including CSV exports", () => {
     expect(sourceLabel("github_copilot")).toBe("GitHub Copilot");
+    expect(sourceLabel("claude_compliance")).toBe("Claude Compliance API (activity)");
     expect(sourceLabel("csv:cursor")).toBe("cursor (CSV export)");
     expect(sourceLabel("something_new")).toBe("something_new");
   });

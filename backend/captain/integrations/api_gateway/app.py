@@ -30,12 +30,14 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, TypeVar, cast
+from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import FastAPI, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from captain.api.enroll import DESKTOP_APPLICATION_ID, EnrollError, EnrollmentService
 from captain.api.limits import DEFAULT_MAX_BODY_BYTES, BodyLimitMiddleware
 from captain.api.state import InMemoryStateStore, StateStore
 from captain.core.decision_api import (
@@ -71,9 +73,24 @@ from captain.core.models import (
     UsageEvent,
     UsageOutcome,
 )
+from captain.integrations.api_gateway.claude_hook import (
+    CONFIG_TEST,
+    ClaudeHookConfig,
+    HookVerdict,
+    actor_of,
+    contents_from_frame,
+    parse_frame,
+    source_of,
+    verify_signature,
+)
 from captain.integrations.api_gateway.output_schema import matches, output_schema
 from captain.integrations.api_gateway.provider import ProviderClient, ProviderError
-from captain.integrations.telemetry.base import ActorMap, import_records
+from captain.integrations.telemetry.base import (
+    ActorMap,
+    ObservedRecord,
+    import_records,
+    vendor_tokens,
+)
 from captain.integrations.telemetry.desktop_agent import DesktopReport, records_from_report
 
 # Request fields forwarded to the provider. Anything else is dropped (not silently
@@ -93,6 +110,12 @@ PASSTHROUGH = {
     "user",
 }
 DEFAULT_MAX_OUTPUT = 1024
+# Native Responses callers (coding agents) send no output bound and think before answering:
+# 1024 would cut every answer. The key's policy cap still applies, and the budget reservation
+# is made against this bound.
+DEFAULT_NATIVE_MAX_OUTPUT = 32768
+# What a client may call itself on /v1/responses. A label only: it never changes inspection.
+NATIVE_CHANNELS = {"ide": Channel.IDE, "desktop": Channel.DESKTOP}
 SCHEMA_MESSAGE = "The model response did not match the requested JSON schema."
 log = logging.getLogger("captain.gateway")
 if not logging.getLogger().handlers:  # under uvicorn nothing shows our lines, so add a console handler
@@ -176,6 +199,101 @@ class BrowserUsageBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     receipt: str = Field(min_length=20, max_length=800)
+
+
+class ClaudeCheckBody(BaseModel):
+    """What the Claude Code UserPromptSubmit hook asks before a prompt goes to Claude."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(max_length=100_000)
+    session_id: str | None = Field(default=None, max_length=100)
+    model: str | None = Field(default=None, max_length=200)
+    # Which Claude app ran the hook, as the app itself says (CLAUDE_CODE_ENTRYPOINT). Anthropic
+    # does not document that variable, so it is kept as a client-reported detail and never used
+    # to decide anything or to label the channel.
+    entrypoint: str | None = Field(default=None, max_length=40, pattern=r"^[A-Za-z0-9_.-]*$")
+
+
+class CodexCheckBody(BaseModel):
+    """What the Codex desktop hook asks before a prompt goes to the model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # `routed`: this Codex install sends its model calls through the gateway, which inspects
+    # them itself. The hook then sends NO prompt text (nothing to inspect twice) and only asks
+    # whether routing is still proven.
+    text: str = Field(default="", max_length=100_000)
+    routed: bool = False
+    session_id: str | None = Field(default=None, max_length=100)
+    turn_id: str | None = Field(default=None, max_length=100)
+    model: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _text_unless_routed(self) -> CodexCheckBody:
+        if not self.routed and not self.text:
+            raise ValueError("text is required unless the install is routed")
+        return self
+
+
+class EnrollStartBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    app: str = Field(min_length=1, max_length=32)
+    public_key: dict[str, str]
+    label: str = Field(default="", max_length=60)
+
+
+class EnrollPollBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_code: str = Field(min_length=10, max_length=200)
+
+
+class CodexRoutedBody(BaseModel):
+    """What a ROUTED Codex install's hook reports after a model request: which response it
+    got. If the gateway did not serve that response, the call went around Captain."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    response_id: str = Field(min_length=1, max_length=200)
+    session_id: str | None = Field(default=None, max_length=100)
+    turn_id: str | None = Field(default=None, max_length=100)
+    status: str | None = Field(default=None, max_length=50)
+
+
+class CodexTokenUsage(BaseModel):
+    """The `token_usage` block Codex reports after each model request. Counts are for one
+    request. `cached_input_tokens` and `cache_write_input_tokens` are subsets of
+    `input_tokens`, and `reasoning_output_tokens` is a subset of `output_tokens`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input_tokens: int = Field(ge=0, le=10**9)
+    cached_input_tokens: int | None = Field(default=None, ge=0, le=10**9)
+    cache_write_input_tokens: int | None = Field(default=None, ge=0, le=10**9)
+    output_tokens: int = Field(ge=0, le=10**9)
+    reasoning_output_tokens: int | None = Field(default=None, ge=0, le=10**9)
+    total_tokens: int | None = Field(default=None, ge=0, le=10**9)
+
+
+class CodexUsageBody(BaseModel):
+    """One finished Codex model request, as the PostModelRequest hook saw it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(min_length=1, max_length=200)
+    attempt_number: int = Field(default=1, ge=0, le=1000)
+    response_id: str | None = Field(default=None, max_length=200)
+    session_id: str | None = Field(default=None, max_length=100)
+    turn_id: str | None = Field(default=None, max_length=100)
+    model: str | None = Field(default=None, max_length=200)
+    status: str | None = Field(default=None, max_length=50)
+    token_usage: CodexTokenUsage
+
+
+# The vendor id every Codex hook record carries. The Usage page shows it as client-reported.
+CODEX_HOOK_VENDOR = "codex_desktop_hook"
 
 
 # AI websites the extension watches, mapped to the platform name used in reports.
@@ -411,8 +529,16 @@ def create_gateway_app(
     desktop_actors: Mapping[str, str] | None = None,
     receipt_key: bytes | None = None,
     mcp_url: str | None = None,
+    native_responses: frozenset[str] = frozenset(),
+    native_default_max_output: int = DEFAULT_NATIVE_MAX_OUTPUT,
+    native_strip_encrypted_reasoning: bool = False,
+    enrollment: EnrollmentService | None = None,
+    enroll_console_url: str = "",
+    claude_hook: ClaudeHookConfig | None = None,
 ) -> FastAPI:
-    """`state` holds idempotency markers (content-free); use PgStateStore with several
+    """`native_responses` lists the provider ids whose /v1/responses calls are forwarded as the
+    native Responses API (after the same governance): empty keeps every call on the chat
+    translation. `state` holds idempotency markers (content-free); use PgStateStore with several
     gateway replicas. `receipt_key` signs browser usage receipts; replicas must share it
     (without one, a random per-process key is used, which is only right for one process).
     `mcp_url` is where this install serves agent tools (MCP); the editor extension uses it
@@ -526,14 +652,31 @@ def create_gateway_app(
         return {"status": "ok"}
 
     @app.get("/v1/models")
-    def models(authorization: Annotated[str | None, Header()] = None) -> dict[str, Any]:
-        ctx = caller(authorization, None)
+    def models(
+        authorization: Annotated[str | None, Header()] = None,
+        x_api_key: Annotated[str | None, Header()] = None,
+    ) -> dict[str, Any]:
+        """The models this caller's AI system may use. One answer for both client families:
+        OpenAI clients read `object`/`data[].id`; Anthropic clients (Claude Desktop builds its
+        model picker from this) read `data[].type/id/display_name` and the paging fields."""
+        ctx = anthropic_caller(authorization, x_api_key, None)
+        ids = sorted(ctx.register_entry.allowed_models)
         return {
             "object": "list",
             "data": [
-                {"id": m, "object": "model", "owned_by": "captain"}
-                for m in sorted(ctx.register_entry.allowed_models)
+                {
+                    "id": m,
+                    "object": "model",
+                    "owned_by": "captain",
+                    "type": "model",
+                    "display_name": m,
+                    "created_at": "1970-01-01T00:00:00Z",
+                }
+                for m in ids
             ],
+            "has_more": False,
+            "first_id": ids[0] if ids else None,
+            "last_id": ids[-1] if ids else None,
         }
 
     @app.get("/v1/governance/status")
@@ -629,6 +772,7 @@ def create_gateway_app(
         authorization: Annotated[str | None, Header()] = None,
         x_api_key: Annotated[str | None, Header()] = None,
         x_forwarded_for: Annotated[str | None, Header()] = None,
+        x_captain_channel: Annotated[str | None, Header()] = None,
     ) -> JSONResponse | StreamingResponse:
         from starlette.concurrency import run_in_threadpool
 
@@ -642,10 +786,15 @@ def create_gateway_app(
             authorization,
             x_api_key,
             (x_forwarded_for or "").split(",")[0].strip() or None,
+            NATIVE_CHANNELS.get((x_captain_channel or "").strip().lower(), Channel.IDE),
         )
 
     def handle_messages(
-        raw: Any, authorization: str | None, x_api_key: str | None, ip: str | None
+        raw: Any,
+        authorization: str | None,
+        x_api_key: str | None,
+        ip: str | None,
+        channel: Channel = Channel.IDE,
     ) -> JSONResponse | StreamingResponse:
         from captain.integrations.api_gateway import messages as M
 
@@ -663,11 +812,13 @@ def create_gateway_app(
                 stream=tr.stream,
                 passthrough=tr.passthrough,
                 idempotency_key=None,
-                channel=Channel.IDE,
+                channel=channel,
             )
         except M.MessagesError as e:
             return anthropic_error(e.status, e.message)
         except Refusal as r:
+            if channel is Channel.DESKTOP and r.decision.reason_code in GUARDRAIL_REASONS:
+                return messages_policy_reply(raw, r)
             return anthropic_error(r.status, r.message, r.decision)
         except GatewayError as e:
             return anthropic_error(e.status, e.message)
@@ -684,12 +835,14 @@ def create_gateway_app(
                 pr.in_chars,
                 t0,
                 M.StreamTranslator(tr.model, "msg_" + pr.d.request_id.hex[:24], pr.in_chars // 4),
+                inspect_tools=channel is Channel.DESKTOP,
             )
             return _with_headers(StreamingResponse(gen, media_type="text/event-stream"), pr.d)
         try:
             data, text, tokens = _complete_data(
-                core, provider, pr.d, pr.res, pr.targets, pr.payload, pr.in_chars, t0
-            )
+                core, provider, pr.d, pr.res, pr.targets, pr.payload, pr.in_chars, t0,
+                inspect_tools=channel is Channel.DESKTOP,
+            )  # fmt: skip
             msg = M.to_message(
                 data, tr.model, "msg_" + pr.d.request_id.hex[:24], text, pr.in_chars,
                 usage=M.wire_usage(tokens),
@@ -699,6 +852,28 @@ def create_gateway_app(
         except M.MessagesError as e:
             return anthropic_error(e.status, e.message, pr.d)
         return _with_headers(JSONResponse(msg), pr.d)
+
+    def messages_policy_reply(raw: Any, r: Refusal) -> JSONResponse | StreamingResponse:
+        """A guardrail block on the Desktop channel, shown as the assistant's own reply (the
+        Messages twin of `policy_reply`): the Core already refused, no model was called and
+        the ledger records the refusal; only the wire shape differs, for the Desktop label."""
+        from captain.integrations.api_gateway import messages as M
+
+        body = raw if isinstance(raw, dict) else {}
+        alias = str(body.get("model") or "captain")
+        mid = "msg_" + r.decision.request_id.hex[:24]
+        usage = {"input_tokens": 0, "output_tokens": 0}
+        if body.get("stream"):
+            tr = M.StreamTranslator(alias, mid, 0)
+            events = [tr.start(), *tr.text(r.message), *tr.end(usage)]
+            return _with_headers(
+                StreamingResponse(iter(events), media_type="text/event-stream"), r.decision
+            )
+        msg = M.to_message(
+            {"choices": [{"message": {}, "finish_reason": "stop"}]}, alias, mid, r.message, 0,
+            usage=usage,
+        )  # fmt: skip
+        return _with_headers(JSONResponse(msg), r.decision)
 
     @app.post("/v1/messages/count_tokens")
     async def count_tokens(
@@ -737,12 +912,38 @@ def create_gateway_app(
         resp = JSONResponse(body, status_code=status)
         return _with_headers(resp, d) if d else resp
 
+    def policy_reply(raw: Any, r: Refusal) -> JSONResponse | StreamingResponse:
+        """A guardrail block on the Desktop channel, shown as the assistant's own reply.
+
+        A desktop app prints an HTTP error with its own wrapper (status line and URL), so the
+        employee would not see the company's sentence alone. Nothing is different for
+        governance: the Core already refused, no model was called, and the ledger records the
+        call as refused. Only the wire shape changes, and only for the Desktop label."""
+        from captain.integrations.api_gateway import responses as RS
+
+        body = raw if isinstance(raw, dict) else {}
+        alias = str(body.get("model") or "captain")
+        rid = "resp_" + r.decision.request_id.hex[:24]
+        usage = {"input_tokens": 0, "output_tokens": 0}
+        if body.get("stream"):
+            tr = RS.StreamTranslator(alias, rid, [], None, 0)
+            events = [tr.start(), *tr.text(r.message), *tr.end(usage)]
+            return _with_headers(
+                StreamingResponse(iter(events), media_type="text/event-stream"), r.decision
+            )
+        out = RS.response_object(
+            rid, alias, time.time(), [RS.message_item(f"msg_{rid[5:]}0", r.message)], [], None,
+            "completed", usage,
+        )  # fmt: skip
+        return _with_headers(JSONResponse(out), r.decision)
+
     @app.post("/v1/responses", response_model=None)
     async def responses(
         request: Request,
         authorization: Annotated[str | None, Header()] = None,
         x_api_key: Annotated[str | None, Header()] = None,
         x_forwarded_for: Annotated[str | None, Header()] = None,
+        x_captain_channel: Annotated[str | None, Header()] = None,
     ) -> JSONResponse | StreamingResponse:
         from starlette.concurrency import run_in_threadpool
 
@@ -756,14 +957,152 @@ def create_gateway_app(
             authorization,
             x_api_key,
             (x_forwarded_for or "").split(",")[0].strip() or None,
+            NATIVE_CHANNELS.get((x_captain_channel or "").strip().lower(), Channel.IDE),
         )
 
+    def _is_desktop_key(authorization: str | None, x_api_key: str | None, ip: str | None) -> bool:
+        try:
+            return anthropic_caller(authorization, x_api_key, ip).application_id == (
+                DESKTOP_APPLICATION_ID
+            )
+        except Exception:  # noqa: BLE001 - a bad key is refused by the normal path
+            return False
+
+    def handle_responses_native(
+        raw: Any,
+        authorization: str | None,
+        x_api_key: str | None,
+        ip: str | None,
+        channel: Channel,
+    ) -> JSONResponse | StreamingResponse:
+        """/v1/responses when native Responses providers are configured. Governance always runs
+        first, on the request as sent (every content location, not just the chat-shaped
+        ones); only the execution differs: native when every route target is a native
+        Responses provider, otherwise the chat translation of the already-masked body."""
+        from captain.integrations.api_gateway import responses as RS
+        from captain.integrations.api_gateway import responses_native as RN
+        from captain.integrations.api_gateway.messages import wire_usage
+
+        t0 = time.monotonic()
+        try:
+            ctx = anthropic_caller(authorization, x_api_key, ip)
+            ex = RN.extract(raw, strip_encrypted_reasoning=native_strip_encrypted_reasoning)
+            alias = str(ex.body["model"])
+            stream = bool(ex.body.get("stream"))
+            asked = ex.body.get("max_output_tokens")
+            pr = prepare(
+                ctx,
+                model=alias,
+                messages=ex.messages(),
+                max_tokens=(
+                    asked if isinstance(asked, int) and asked > 0 else native_default_max_output
+                ),
+                stream=stream,
+                passthrough={},
+                idempotency_key=None,
+                channel=channel,
+            )
+        except RN.NativeRefusal as e:
+            return responses_error(e.status, e.message, e.code)
+        except Refusal as r:
+            if channel is Channel.DESKTOP and r.decision.reason_code in GUARDRAIL_REASONS:
+                return policy_reply(raw, r)
+            return responses_error(r.status, r.message, r.code, r.decision)
+        except GatewayError as e:
+            return responses_error(e.status, e.message, e.code)
+        except CoreError as e:
+            return responses_error(_status_for(e), str(e), e.reason_code.value)
+        masked = [str(m["content"]) for m in pr.payload["messages"]]
+        body = RN.apply(ex, masked)
+        body["max_output_tokens"] = pr.payload["max_tokens"]
+        limits = ",".join(
+            n
+            for n, c in (
+                ("tool_definitions_uninspected", ex.definition_items),
+                ("opaque_model_state", ex.opaque_items),
+                ("images_refused", 1),
+            )
+            if c
+        )
+        who = ctx.principal.id
+
+        def note(response_id: str) -> None:
+            try:  # a content-free marker: only a hash of the id, kept for the store's TTL
+                idem.put("native_resp", _rid_key(response_id), who, {})
+            except Exception:  # noqa: BLE001 - evidence of routing must not break the call
+                log.warning("could not record a native response marker")
+
+        # A desktop-enrolled key (Codex Desktop) is served natively by any real OpenAI or Azure
+        # OpenAI provider, read from the provider's own configuration. Other keys follow only
+        # the explicit provider list, exactly as before.
+        desktop = ctx.application_id == DESKTOP_APPLICATION_ID
+        native = hasattr(provider, "responses_stream") and all(
+            t.provider_id in native_responses or (desktop and _speaks_responses(t))
+            for t in pr.targets
+        )
+        if native:
+            try:
+                if stream:
+                    gen = _stream_native(
+                        core, provider, pr.d, pr.res, pr.targets, body, pr.in_chars, t0, alias,
+                        pr.payload["messages"], note,
+                    )  # fmt: skip
+                    sresp = StreamingResponse(gen, media_type="text/event-stream")
+                    if limits:
+                        sresp.headers["X-Captain-Governance-Limits"] = limits
+                    return _with_headers(sresp, pr.d)
+                data = _complete_native(
+                    core, provider, pr.d, pr.res, pr.targets, body, pr.in_chars, t0, alias,
+                    pr.payload["messages"], note,
+                )  # fmt: skip
+            except GatewayError as e:
+                return responses_error(e.status, e.message, e.code, pr.d)
+            jresp = JSONResponse(data)
+            if limits:
+                jresp.headers["X-Captain-Governance-Limits"] = limits
+            return _with_headers(jresp, pr.d)
+        # Not a native route: translate the MASKED body for the chat pipeline.
+        try:
+            tr, echo_tools, echo_choice = RS.to_openai(body)
+        except RS.ResponsesError as e:
+            core.release(pr.res, "UNSUPPORTED_REQUEST")
+            return responses_error(e.status, e.message, e.code, pr.d)
+        payload = {
+            **tr.passthrough,
+            "messages": tr.messages,
+            "max_tokens": pr.payload["max_tokens"],
+        }
+        rid = "resp_" + pr.d.request_id.hex[:24]
+        if stream:
+            gen2 = _stream_translated(
+                core, provider, pr.d, pr.res, pr.targets, payload, pr.in_chars, t0,
+                RS.StreamTranslator(alias, rid, echo_tools, echo_choice, pr.in_chars // 4),
+            )  # fmt: skip
+            return _with_headers(StreamingResponse(gen2, media_type="text/event-stream"), pr.d)
+        try:
+            data2, text, tokens = _complete_data(
+                core, provider, pr.d, pr.res, pr.targets, payload, pr.in_chars, t0
+            )
+        except GatewayError as e:
+            return responses_error(e.status, e.message, e.code, pr.d)
+        out = RS.to_response(
+            data2, alias, rid, text, pr.in_chars, echo_tools, echo_choice,
+            usage=wire_usage(tokens),
+        )  # fmt: skip
+        return _with_headers(JSONResponse(out), pr.d)
+
     def handle_responses(
-        raw: Any, authorization: str | None, x_api_key: str | None, ip: str | None
+        raw: Any,
+        authorization: str | None,
+        x_api_key: str | None,
+        ip: str | None,
+        channel: Channel = Channel.IDE,
     ) -> JSONResponse | StreamingResponse:
         from captain.integrations.api_gateway import responses as RS
         from captain.integrations.api_gateway.messages import wire_usage
 
+        if native_responses or _is_desktop_key(authorization, x_api_key, ip):
+            return handle_responses_native(raw, authorization, x_api_key, ip, channel)
         t0 = time.monotonic()
         try:
             ctx = anthropic_caller(authorization, x_api_key, ip)
@@ -1339,6 +1678,418 @@ def create_gateway_app(
             raise
         return JSONResponse({"recorded": True, "duplicate": False})
 
+    @app.post("/v1/hook/codex/check", response_model=None)
+    def codex_check(
+        body: CodexCheckBody,
+        authorization: Annotated[str | None, Header()] = None,
+        x_forwarded_for: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        """Pre-send check for the Codex desktop UserPromptSubmit hook: may this prompt go to
+        the model? The prompt is inspected like any other (secrets, personal data, injection,
+        personal use). The hook cannot rewrite a prompt, so a decision that needs masking is
+        answered BLOCK: sensitive text is never forwarded. The text itself is never stored.
+
+        Honest limit: this governs prompts typed into the Codex app on a machine where the
+        hook is installed and trusted. Codex does not tell the hook who the employee is, so
+        the person is the owner of the Captain key the hook sends."""
+        ctx = caller(authorization, (x_forwarded_for or "").split(",")[0].strip() or None)
+        if body.routed:
+            return codex_routed_check(ctx)
+        req = GovernanceRequest(
+            trace_id=f"cx-{uuid4().hex[:12]}",
+            context=ctx,
+            channel=Channel.HOOK,
+            action=ActionType.WEB_SUBMIT,
+            platform="codex-desktop",
+            # The Core enforces this like any call, but the call is NOT routed through
+            # Captain: the evidence says OBSERVED, never "governed gateway traffic".
+            recorded_coverage=CoverageClass.OBSERVED,
+            event_details={"routed_via_captain": False, "enforcement": "prompt_check"},
+            contents=(ContentRef(text=body.text, trusted=True, role="user", is_prompt=True),),
+        )
+        d = core.decide(req)
+        log.info(
+            "codex check: decision=%s reason=%s chars=%d principal=%s request=%s",
+            d.decision.value,
+            d.reason_code.value,
+            len(body.text),
+            ctx.principal.id,
+            d.request_id,
+        )
+        masked_needed = (
+            bool(d.redacted_contents) and d.decision is DecisionType.ALLOW_WITH_REDACTION
+        )
+        allowed = (
+            d.permits_execution
+            and d.decision is not DecisionType.REQUIRE_APPROVAL
+            and not masked_needed
+        )
+        if masked_needed:
+            message = (
+                "This prompt contains sensitive information that company policy requires to be "
+                "masked. Codex cannot mask it, so it was not sent. Remove it and try again."
+            )
+        elif d.decision is DecisionType.REQUIRE_APPROVAL:
+            message = "This needs human approval, which the Codex app cannot wait for."
+        elif d.reason_code in GUARDRAIL_REASONS:
+            message = BLOCKED_MESSAGE
+        else:
+            message = d.explanation
+        resp = JSONResponse(
+            {
+                "decision": "ALLOW" if allowed else "BLOCK",
+                "allowed": allowed,
+                "reason_code": d.reason_code.value,
+                "message": message,
+                "request_id": str(d.request_id),
+            }
+        )
+        return _with_headers(resp, d)
+
+    def codex_routed_check(ctx: ResolvedContext) -> JSONResponse:
+        """A routed install's prompt check. The gateway inspects the model call itself, so
+        nothing is inspected here: this only refuses while a model call that went AROUND the
+        gateway is on record for this person and the installation has not been put right."""
+        gap = idem.get("codex_gap", ctx.principal.id, ctx.principal.id)
+        blocked = bool(gap) and time.time() - float(gap.get("at", 0)) < ROUTING_GAP_WINDOW_S
+        if gap and not blocked:
+            idem.delete("codex_gap", ctx.principal.id)
+        return JSONResponse(
+            {
+                "decision": "BLOCK" if blocked else "ALLOW",
+                "allowed": not blocked,
+                "reason_code": "ROUTING_BYPASS_DETECTED" if blocked else "ROUTED",
+                "message": (
+                    "Codex sent a request without going through Captain, so new prompts are "
+                    "paused. Contact your administrator, or restart the Captain agent to repair "
+                    "the connection."
+                )
+                if blocked
+                else "",
+                "request_id": "",
+            }
+        )
+
+    @app.post("/v1/hook/codex/routed")
+    def codex_routed(
+        body: CodexRoutedBody,
+        authorization: Annotated[str | None, Header()] = None,
+        x_forwarded_for: Annotated[str | None, Header()] = None,
+    ) -> dict[str, Any]:
+        """After a model request on a ROUTED install: did the gateway serve the response the
+        Codex client got? The gateway leaves a content-free marker for every native response
+        it serves; a response with no marker went around Captain. That is DETECTION (the
+        request has already been made), recorded as bypass evidence; the next prompt is paused
+        so the person cannot keep working around the gateway."""
+        ctx = caller(authorization, (x_forwarded_for or "").split(",")[0].strip() or None)
+        who = ctx.principal.id
+        if idem.get("native_resp", _rid_key(body.response_id), who) is not None:
+            return {"routed": True}
+        idem.put("codex_gap", who, who, {"at": time.time()})
+        core.record(
+            UsageEvent(
+                trace_id=f"cx-{uuid4().hex[:12]}",
+                event_type=EventType.ALERT_RAISED,
+                channel=Channel.HOOK,
+                coverage=CoverageClass.BYPASS_DETECTED,
+                principal_id=who,
+                register_id=ctx.register_entry.id,
+                details={
+                    "alert": "codex_not_routed",
+                    "routed_via_captain": False,
+                    "session_id": body.session_id,
+                    "turn_id": body.turn_id,
+                    "status": body.status,
+                },
+            )
+        )
+        log.warning("codex response not served by the gateway: principal=%s", who)
+        return {"routed": False}
+
+    @app.post("/v1/hook/codex/usage")
+    def codex_usage(
+        body: CodexUsageBody,
+        authorization: Annotated[str | None, Header()] = None,
+        x_forwarded_for: Annotated[str | None, Header()] = None,
+    ) -> dict[str, Any]:
+        """Tokens for one finished Codex model request, as reported by the Codex client.
+        Recorded as OBSERVED, client-reported usage: it is never added to gateway Spend, AI
+        calls or Tokens. Codex gives no cost, so cost is N/A, never estimated. One request
+        and attempt is recorded once per person: a repeat replaces nothing and adds nothing."""
+        ctx = caller(authorization, (x_forwarded_for or "").split(",")[0].strip() or None)
+        u = body.token_usage
+        cached = u.cached_input_tokens
+        cache_write = u.cache_write_input_tokens
+        # input_tokens already includes cached and cache-write tokens; the canonical record
+        # wants the uncached part. If the client sent no cache figures, treat them as unknown.
+        uncached = (
+            max(u.input_tokens - cached - (cache_write or 0), 0) if cached is not None else None
+        )
+        tokens = vendor_tokens(
+            uncached=uncached,
+            cache_read=cached,
+            cache_write=cache_write,
+            output=u.output_tokens,
+            provider_total=u.total_tokens,
+        )
+        who = ctx.principal.id
+        logical = f"{who}|{body.request_id}|{body.attempt_number}"
+        now = datetime.now(UTC)
+        facts: dict[str, str | int | float | bool | None] = {
+            "source": "codex_hook",
+            "data_refreshed_at": now.isoformat(),
+            "product": "Codex Desktop",
+            "actor_type": "user",
+            "client_reported": True,
+            "tokens_reported": tokens is not None and uncached is not None,
+            "cost_reported": False,
+            "uncached_input_tokens": uncached,
+            "cache_read_tokens": cached,
+            "cache_creation_5m_tokens": cache_write,
+            "output_tokens": u.output_tokens,
+            "reasoning_tokens": u.reasoning_output_tokens,
+            "total_tokens": u.total_tokens,
+            "cost_micro": None,
+            "request_id": body.request_id,
+            "attempt_number": body.attempt_number,
+            "response_id": body.response_id,
+            "session_id": body.session_id,
+            "turn_id": body.turn_id,
+            "status": body.status,
+            "logical_key": logical,
+        }
+        rec = ObservedRecord(
+            CODEX_HOOK_VENDOR,
+            logical,
+            now.date(),
+            who,
+            model=body.model,
+            tokens=tokens,
+            cost_micro=None,
+            facts=facts,
+            channel=Channel.HOOK,
+        )
+        result = import_records(core, [rec], ActorMap({who: who}))
+        if result.failed:
+            raise GatewayError(
+                503, ReasonCode.CONTROL_UNAVAILABLE.value, "evidence could not be recorded"
+            )
+        return {"recorded": result.recorded > 0}
+
+    @app.post("/v1/hook/claude/check", response_model=None)
+    def claude_check(
+        body: ClaudeCheckBody,
+        authorization: Annotated[str | None, Header()] = None,
+        x_forwarded_for: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        """Pre-send check for the Claude Code UserPromptSubmit hook, which Claude Desktop's
+        Code tab also runs (local sessions read the same settings files as the CLI). May this
+        prompt go to Claude? Inspected like any other prompt (secrets, personal data,
+        injection, personal use). The hook can block a prompt but cannot rewrite it, so a
+        decision that needs masking is answered BLOCK. The text itself is never stored.
+
+        Honest limit: it governs prompts typed into Claude Code on a machine where the hook is
+        installed. The employee is the owner of the Captain key the hook sends, not the Claude
+        account, so it works the same for a personal or a company Claude account. The Chat and
+        Cowork tabs of Claude Desktop do not run local hooks."""
+        ctx = caller(authorization, (x_forwarded_for or "").split(",")[0].strip() or None)
+        d = core.decide(
+            GovernanceRequest(
+                trace_id=f"cc-{uuid4().hex[:12]}",
+                context=ctx,
+                channel=Channel.HOOK,
+                action=ActionType.WEB_SUBMIT,
+                platform="claude-code",
+                # Enforced like any prompt, but not routed through Captain: evidence says OBSERVED.
+                recorded_coverage=CoverageClass.OBSERVED,
+                event_details={
+                    "routed_via_captain": False,
+                    "enforcement": "prompt_check",
+                    "hook": "claude-code",
+                    "entrypoint": body.entrypoint or None,
+                },
+                contents=(ContentRef(text=body.text, trusted=True, role="user", is_prompt=True),),
+            )
+        )
+        allowed, message = _prompt_verdict(d)
+        log.info(
+            "claude check: decision=%s reason=%s chars=%d principal=%s request=%s",
+            d.decision.value, d.reason_code.value, len(body.text), ctx.principal.id, d.request_id,
+        )  # fmt: skip
+        return _with_headers(
+            JSONResponse(
+                {
+                    "decision": "ALLOW" if allowed else "BLOCK",
+                    "allowed": allowed,
+                    "reason_code": d.reason_code.value,
+                    "message": message,
+                    "request_id": str(d.request_id),
+                }
+            ),
+            d,
+        )
+
+    CLAUDE_HOOK_VENDOR = "claude_inference_hook"
+    hook_actors = ActorMap(claude_hook.actors if claude_hook else None)
+
+    @app.post("/v1/hook/claude/inference", response_model=None)
+    async def claude_inference(
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+        x_forwarded_for: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        """Claude Enterprise "Inference hooks": Anthropic asks, before inference, whether a
+        governed prompt may reach Claude. Answered by the Core like any other prompt check;
+        this route only translates.
+
+        Two things authenticate the call. The Standard Webhooks signature proves it came from
+        Anthropic for this organisation. The `Authorization: Bearer` key, which the admin sets
+        as a custom request header in Anthropic's console, selects the Captain context and must
+        belong to a principal with the `claude-hook` role. Neither says who the EMPLOYEE is:
+        that comes from the frame's `actor` (account email), mapped to a Captain principal.
+
+        Honest limits. The verdict is allow or deny: a prompt cannot be masked, so one that
+        policy says to mask is denied and the reason says it was not sent. This is a pre-send
+        check on what Anthropic sends; it records the decision as OBSERVED (the prompt is not
+        routed through Captain), never tokens or cost (usage comes from the vendor importers),
+        and never the prompt text."""
+        if claude_hook is None:
+            raise GatewayError(
+                503, "CLAUDE_HOOK_NOT_SET_UP", "Claude inference hooks are not set up"
+            )
+        raw = await request.body()
+        if not verify_signature(claude_hook.signing_secrets, request.headers, raw):
+            raise GatewayError(401, ReasonCode.AUTH_INVALID.value, "invalid or missing signature")
+        base = caller(authorization, (x_forwarded_for or "").split(",")[0].strip() or None)
+        if "claude-hook" not in base.principal.roles:
+            raise GatewayError(403, ReasonCode.AUTH_INVALID.value, "this key may not serve hooks")
+        frame = parse_frame(raw)
+        if frame is None:
+            raise GatewayError(400, "BAD_FRAME", "the request body is not a JSON object")
+        kind, source = frame.get("type"), source_of(frame)
+        # A connection test, a circuit-breaker recovery check, a file frame (file checks are not
+        # implemented here) and any event type this version does not know all get `allow`, as
+        # the protocol requires: an error would count as a failure and trip the breaker.
+        if source == CONFIG_TEST or kind not in ("prompt", "tool_call"):
+            return JSONResponse(HookVerdict(True).body())
+        if claude_hook.tenant_id and frame.get("tenant_id") != claude_hook.tenant_id:
+            raise GatewayError(403, ReasonCode.AUTH_INVALID.value, "frame is for another tenant")
+        wid = request.headers.get("webhook-id") or ""
+        prior = idem.get("claude_hook", wid, base.principal.id) if wid else None
+        if prior:  # a delivery retried after a dropped connection gets the same answer
+            return JSONResponse(prior)
+        email, account_id = actor_of(frame)
+        who, mapped = hook_actors.principal(CLAUDE_HOOK_VENDOR, email or account_id)
+        for candidate in (email, account_id):
+            if candidate:
+                who, mapped = hook_actors.principal(CLAUDE_HOOK_VENDOR, candidate)
+                if mapped:
+                    break
+        ctx = base
+        if mapped and who:
+            try:
+                ctx = core.acting_as(base, who)
+            except AuthenticationError:  # mapped to someone who is gone or not in this org
+                mapped = False
+        contents = contents_from_frame(frame)
+        model = frame.get("model")
+        if not contents:  # nothing readable: an image-only prompt, a voice turn, an empty turn
+            return JSONResponse(HookVerdict(True).body())
+        try:
+            d = core.decide(
+                GovernanceRequest(
+                    trace_id=f"cl-{uuid4().hex[:12]}",
+                    context=ctx,
+                    channel=Channel.HOOK,
+                    action=ActionType.WEB_SUBMIT,
+                    platform="claude",
+                    # Enforced by the Core like any prompt, but the call itself is not routed
+                    # through Captain: the evidence says OBSERVED, never governed traffic.
+                    recorded_coverage=CoverageClass.OBSERVED,
+                    event_details={
+                        "routed_via_captain": False,
+                        "enforcement": "inference_hook",
+                        "frame": str(kind),
+                        "source_application": source,
+                        "model": model if isinstance(model, str) else None,
+                        "identity_mapped": bool(mapped),
+                        # Unmapped people are a short hash, never the raw email.
+                        "actor": who if not mapped else None,
+                    },
+                    contents=contents,
+                )
+            )
+        except Exception:  # noqa: BLE001 - any fault is handled by `fail_closed`
+            log.exception("claude hook: the Core could not decide")
+            if not claude_hook.fail_closed:
+                raise
+            return JSONResponse(
+                HookVerdict(
+                    False, "Captain could not check this request, so it was not sent. Try again."
+                ).body()
+            )
+        allowed, reason = _prompt_verdict(d)
+        verdict = HookVerdict(allowed, "" if allowed else reason, str(d.request_id))
+        body = verdict.body()
+        if wid:
+            idem.put("claude_hook", wid, base.principal.id, body)
+        log.info(
+            "claude hook: frame=%s decision=%s reason=%s mapped=%s principal=%s request=%s",
+            kind, d.decision.value, d.reason_code.value, mapped, ctx.principal.id, d.request_id,
+        )  # fmt: skip
+        return JSONResponse(body)
+
+    def agent_caller(authorization: str | None, ip: str | None) -> ResolvedContext:
+        ctx = caller(authorization, ip)
+        if "desktop-agent" not in ctx.principal.roles:
+            raise GatewayError(403, ReasonCode.AUTH_INVALID.value, "this key may not enroll")
+        return ctx
+
+    def enroll_caller(authorization: str | None, install_token: str | None, ip: str | None) -> None:
+        """Who may START or POLL an enrollment: the fleet key (unchanged), or the install token
+        that came inside a desktop agent package downloaded by a signed-in person. The token
+        grants nothing but this: a person must still approve the code in the console."""
+        if install_token:
+            if enrollment is None or not enrollment.install_token_ok(install_token.strip()):
+                raise GatewayError(
+                    401, ReasonCode.AUTH_INVALID.value, "invalid or expired install code"
+                )
+            return
+        agent_caller(authorization, ip)
+
+    @app.post("/v1/desktop/enroll/start")
+    def enroll_start(
+        body: EnrollStartBody,
+        authorization: Annotated[str | None, Header()] = None,
+        x_forwarded_for: Annotated[str | None, Header()] = None,
+        x_captain_install_token: Annotated[str | None, Header()] = None,
+    ) -> dict[str, Any]:
+        """The desktop agent asks to enroll its app. Only the fleet key (role `desktop-agent`)
+        may ask, so an outsider cannot fill the system with codes. The person then approves
+        the code in the console; see captain.api.enroll."""
+        ip = (x_forwarded_for or "").split(",")[0].strip() or None
+        enroll_caller(authorization, x_captain_install_token, ip)
+        if enrollment is None:
+            raise GatewayError(503, "ENROLL_NOT_SET_UP", "desktop enrollment is not set up")
+        try:
+            out = enrollment.start(body.app, body.public_key, body.label)
+        except EnrollError as e:
+            raise GatewayError(e.status, e.code, e.message) from e
+        return {**out, "verification_uri": f"{enroll_console_url}/enroll" if enroll_console_url else ""}
+
+    @app.post("/v1/desktop/enroll/poll")
+    def enroll_poll(
+        body: EnrollPollBody,
+        authorization: Annotated[str | None, Header()] = None,
+        x_forwarded_for: Annotated[str | None, Header()] = None,
+        x_captain_install_token: Annotated[str | None, Header()] = None,
+    ) -> dict[str, Any]:
+        ip = (x_forwarded_for or "").split(",")[0].strip() or None
+        enroll_caller(authorization, x_captain_install_token, ip)
+        if enrollment is None:
+            raise GatewayError(503, "ENROLL_NOT_SET_UP", "desktop enrollment is not set up")
+        return enrollment.poll(body.device_code)
+
     @app.post("/v1/desktop/report")
     def desktop_report(
         body: DesktopReport,
@@ -1349,23 +2100,39 @@ def create_gateway_app(
         running, and MCP servers configured to bypass Captain. Observe-only metadata; the
         caller's key must belong to a principal with the `desktop-agent` role."""
         ctx = caller(authorization, None)
-        if "desktop-agent" not in ctx.principal.roles:
+        fleet = "desktop-agent" in ctx.principal.roles
+        # A person's own key may report about their own computer (it is how an agent that was
+        # installed without a fleet key reports). Application and other service keys may not.
+        if not fleet and str(ctx.principal.type) != "USER":
             raise GatewayError(
                 403, ReasonCode.AUTH_INVALID.value, "this key may not send desktop reports"
             )
         hosts = {*captain_hosts, request.url.hostname or ""} - {""}
         records, via_captain = records_from_report(body, hosts)
-        result = import_records(core, records, ActorMap(desktop_actors))
+        people = dict(desktop_actors or {})
+        if not fleet:  # the computer's user is that person, whatever the Windows name says
+            people[body.user] = ctx.principal.id
+        result = import_records(core, records, ActorMap(people))
         if result.failed:
             raise GatewayError(
                 503, ReasonCode.CONTROL_UNAVAILABLE.value, "evidence could not be recorded"
             )
-        return {
+        answer: dict[str, Any] = {
             "recorded": result.recorded,
             "apps": sum(1 for r in records if r.vendor == "desktop:inventory"),
             "bypass_signals": sum(1 for r in records if r.vendor == "desktop:mcp-config"),
             "via_captain": via_captain,
         }
+        codex = [r for r in records if r.vendor == "desktop:codex-hook"]
+        if codex:  # only when the agent reported on Codex: older answers stay exactly as they were
+            answer["codex_hook_enforced"] = bool(codex[0].facts.get("enforced"))
+        routing = [r for r in records if r.vendor == "desktop:codex-routing"]
+        if routing:
+            answer["codex_routing_ok"] = bool(routing[0].facts.get("routed_config_ok"))
+        claude = [r for r in records if r.vendor == "desktop:claude-hook"]
+        if claude:  # only when the agent reported on Claude: older answers stay as they were
+            answer["claude_hook_ok"] = bool(claude[0].facts.get("hook_config_ok"))
+        return answer
 
     @app.post("/v1/ide/report")
     def ide_report(
@@ -1423,6 +2190,24 @@ def create_gateway_app(
 
 
 R = TypeVar("R", JSONResponse, StreamingResponse, Response)
+
+
+def _prompt_verdict(d: Decision) -> tuple[bool, str]:
+    """(may the prompt go, what to tell the person) for a pre-send prompt check on an app that
+    can allow or block a prompt but cannot rewrite it. A decision that needs masking is NOT
+    allowed (sensitive text must never be forwarded), and the message says it was not sent."""
+    masked = bool(d.redacted_contents) and d.decision is DecisionType.ALLOW_WITH_REDACTION
+    if d.permits_execution and d.decision is not DecisionType.REQUIRE_APPROVAL and not masked:
+        return True, ""
+    if masked:
+        return False, (
+            "This message contains sensitive information that company policy requires to be "
+            "masked. This app cannot mask it, so it was not sent. Remove the sensitive details "
+            "and try again."
+        )
+    if d.decision is DecisionType.REQUIRE_APPROVAL:
+        return False, "This needs human approval, which this app cannot wait for."
+    return False, BLOCKED_MESSAGE if d.reason_code in GUARDRAIL_REASONS else d.explanation
 
 
 def _with_headers(resp: R, d: Decision) -> R:
@@ -1530,6 +2315,22 @@ def _record_output_block(core: GatewayCoreAPI, d: Decision, entity: str) -> None
     )
 
 
+def _guard_tool_args(core: GatewayCoreAPI, d: Decision, args: str) -> str:
+    """One tool call's arguments through a fresh output guard, as the text of a reply goes
+    through it: a secret stops the reply, personal data is masked. Arguments that masking would
+    leave unreadable as a JSON object are refused rather than passed on broken."""
+    guard = core.output_guard(d)
+    out = "".join(guard.feed(args)) + "".join(guard.finish())
+    if out != args:
+        try:
+            ok = isinstance(json.loads(out), dict)
+        except ValueError:
+            ok = False
+        if not ok:
+            raise OutputBlockedError("UNGUARDABLE_TOOL_ARGUMENTS")
+    return out
+
+
 def _complete_data(
     core: GatewayCoreAPI,
     provider: ProviderClient,
@@ -1539,6 +2340,7 @@ def _complete_data(
     payload: dict[str, Any],
     in_chars: int,
     t0: float,
+    inspect_tools: bool = False,
 ) -> tuple[dict[str, Any], str, TokenUsage]:
     """Non-streaming provider call with fallbacks, output guard and settlement. Returns
     (provider reply, guarded text, the token usage that was settled). Raises GatewayError when
@@ -1567,6 +2369,11 @@ def _complete_data(
         guard = core.output_guard(d)
         try:
             checked = "".join(guard.feed(text)) + "".join(guard.finish())
+            if inspect_tools:
+                for call in msg.get("tool_calls") or []:
+                    fn = call.get("function") or {}
+                    if isinstance(fn.get("arguments"), str):
+                        fn["arguments"] = _guard_tool_args(core, d, fn["arguments"])
         except OutputBlockedError as e:
             _settle(  # the provider already charged for the reply
                 core, provider, res, target, data.get("usage"), in_chars, out_chars, t0,
@@ -1636,6 +2443,7 @@ def _stream_translated(
     in_chars: int,
     t0: float,
     tr: Any,
+    inspect_tools: bool = False,
 ) -> Iterator[str]:
     """Same governed stream as `_stream`, emitted by a wire-format translator `tr` (Anthropic
     Messages or OpenAI Responses): start(), text(), tool_call(), end(usage), error()."""
@@ -1643,6 +2451,7 @@ def _stream_translated(
 
     guard = core.output_guard(d)
     said: list[str] = []  # guarded (masked) output, kept in memory for live evaluation only
+    held: dict[int, dict[str, Any]] = {}  # tool calls held for inspection (inspect_tools)
     usage: dict[str, Any] | None = None
     out_chars, ttft, settled = 0, None, False
     outcome = UsageOutcome.CLIENT_DISCONNECTED.value
@@ -1699,12 +2508,34 @@ def _stream_translated(
                     out_chars += len((tc.get("function") or {}).get("arguments") or "")
                     if ttft is None:
                         ttft = int((time.monotonic() - t0) * 1000)
-                    yield from tr.tool_call(tc)
+                    if not inspect_tools:
+                        yield from tr.tool_call(tc)
+                        continue
+                    # A tool call is only meaningful whole, and its arguments can carry what
+                    # the text guard would catch: hold it, inspect it, release it in one piece.
+                    fn = tc.get("function") or {}
+                    slot = tc.get("index", 0)
+                    call = held.setdefault(slot, {"head": None, "args": []})
+                    if tc.get("id") or fn.get("name"):
+                        call["head"] = {
+                            "index": slot,
+                            "id": tc.get("id", ""),
+                            "type": "function",
+                            "function": {"name": fn.get("name", ""), "arguments": ""},
+                        }
+                    if fn.get("arguments"):
+                        call["args"].append(fn["arguments"])
         for piece in guard.finish():
             if ttft is None:
                 ttft = int((time.monotonic() - t0) * 1000)
             said.append(piece)
             yield from tr.text(piece)
+        for slot, call in held.items():
+            args = _guard_tool_args(core, d, "".join(call["args"]))
+            if call["head"]:
+                yield from tr.tool_call(call["head"])
+            if args:
+                yield from tr.tool_call({"index": slot, "function": {"arguments": args}})
         priced = _price(core, provider, target, usage, in_chars, out_chars)
         yield from tr.end(M.wire_usage(priced.usage))  # the same numbers the ledger records
         _settle_priced(core, res, target, priced, t0, ttft)
@@ -1737,6 +2568,211 @@ def _stream_translated(
                 core, provider, res, target, usage, in_chars, out_chars, t0, ttft,
                 error_code=outcome,
             )  # fmt: skip
+
+
+def _speaks_responses(t: Any) -> bool:
+    """A real OpenAI or Azure OpenAI provider implements POST /responses. A local address (the
+    development mock) does not, so it keeps the chat translation."""
+    if t.provider_kind not in ("openai", "azure_openai"):
+        return False
+    host = (urlsplit(t.base_url).hostname or "") if t.base_url else ""
+    return host not in ("127.0.0.1", "localhost", "::1")
+
+
+def _settle_native(
+    core: GatewayCoreAPI,
+    res: Reservation,
+    target: ProviderTarget,
+    usage: dict[str, Any] | None,
+    in_chars: int,
+    out_chars: int,
+    t0: float,
+    ttft_ms: int | None = None,
+    error_code: str | None = None,
+) -> PricedUsage:
+    """The one settlement of a native Responses call: the provider's own `usage` (Responses
+    shape) priced like every other contract; only a count it did not report is estimated."""
+    from captain.integrations.api_gateway import responses_native as RN
+
+    p = core.price_usage(target, RN.USAGE_CONTRACT, usage, in_chars, out_chars, True)
+    _settle_priced(core, res, target, p, t0, ttft_ms, error_code)
+    return p
+
+
+ROUTING_GAP_WINDOW_S = 15 * 60  # how long a detected bypass pauses new prompts
+
+
+def _rid_key(response_id: str) -> str:
+    return hashlib.sha256(response_id.encode()).hexdigest()
+
+
+def _complete_native(
+    core: GatewayCoreAPI,
+    provider: Any,
+    d: Decision,
+    res: Reservation,
+    targets: list[ProviderTarget],
+    body: dict[str, Any],
+    in_chars: int,
+    t0: float,
+    alias: str,
+    messages: list[dict[str, Any]],
+    note: Callable[[str], None] = lambda _rid: None,
+) -> dict[str, Any]:
+    """Native Responses call, not streamed: fallbacks, output guard on every text location,
+    exactly one settlement. Raises GatewayError when refused or failed."""
+    from captain.integrations.api_gateway import responses_native as RN
+
+    last: ProviderError | None = None
+    for target in targets:
+        try:
+            data = provider.responses(target, body)
+        except ProviderError as e:
+            last = e
+            log.warning(
+                "provider call failed: request=%s target=%s/%s status=%s retryable=%s: %s",
+                d.request_id, target.provider_id, target.alias, e.status, e.retryable, e,
+            )  # fmt: skip
+            if e.retryable:
+                continue
+            break
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
+        try:
+            guarded, out_chars = RN.guard_response(data, lambda: core.output_guard(d), alias)
+        except (OutputBlockedError, RN.UnsupportedEvent) as e:
+            entity = e.entity if isinstance(e, OutputBlockedError) else "UNGUARDABLE_OUTPUT"
+            _settle_native(  # the provider already charged for the reply
+                core, res, target, usage, in_chars, RN.count_chars_of(data), t0,
+                error_code=ReasonCode.OUTPUT_BLOCKED.value,
+            )  # fmt: skip
+            _record_output_block(core, d, entity)
+            raise GatewayError(
+                403,
+                ReasonCode.OUTPUT_BLOCKED.value,
+                "The model response was blocked by output guardrails.",
+            ) from e
+        failed = guarded.get("status") == "failed"
+        _settle_native(
+            core, res, target, usage, in_chars, out_chars, t0,
+            error_code=UsageOutcome.PROVIDER_STREAM_ERROR.value if failed else None,
+        )  # fmt: skip
+        if isinstance(data.get("id"), str):
+            note(data["id"])  # proof, for the hook, that this response came through Captain
+        answer = " ".join(t for _, _, t in RN.output_texts_of_response(guarded))
+        core.evaluate(d, messages, answer)
+        return guarded
+    core.release(res, ReasonCode.PROVIDER_ERROR.value)
+    raise GatewayError(
+        502,
+        ReasonCode.PROVIDER_ERROR.value,
+        f"All provider routes failed ({last.status if last else 'n/a'}).",
+    )
+
+
+def _stream_native(
+    core: GatewayCoreAPI,
+    provider: Any,
+    d: Decision,
+    res: Reservation,
+    targets: list[ProviderTarget],
+    body: dict[str, Any],
+    in_chars: int,
+    t0: float,
+    alias: str,
+    messages: list[dict[str, Any]],
+    note: Callable[[str], None] = lambda _rid: None,
+) -> Iterator[str]:
+    """Native Responses stream through the Core's output guard. Exactly one settlement, on
+    whichever way the call ends: completed, provider failure, output blocked, client gone."""
+    from captain.integrations.api_gateway import responses_native as RN
+
+    rw = RN.StreamRewriter(lambda: core.output_guard(d), alias)
+    usage: dict[str, Any] | None = None
+    ttft: int | None = None
+    settled = False
+    outcome = UsageOutcome.CLIENT_DISCONNECTED.value
+    target = targets[0]
+    events: Iterator[dict[str, Any]] | None = None
+
+    def sse(ev: dict[str, Any]) -> str:
+        return f"event: {ev.get('type')}\ndata: {json.dumps(ev)}\n\n"
+
+    def settle(error_code: str | None) -> None:
+        nonlocal settled
+        _settle_native(
+            core, res, target, rw.usage or usage, in_chars, rw.out_chars, t0, ttft, error_code
+        )
+        settled = True
+
+    try:
+        first: dict[str, Any] | None = None
+        for target in targets:  # fall back only before anything reaches the caller
+            try:
+                events = provider.responses_stream(target, body)
+                first = next(events, None)
+                break
+            except ProviderError as e:
+                log.warning(
+                    "provider stream failed to start: request=%s target=%s/%s status=%s: %s",
+                    d.request_id, target.provider_id, target.alias, e.status, e,
+                )  # fmt: skip
+                if not e.retryable:
+                    events = None
+                    break
+                events = None
+        if events is None:
+            core.release(res, ReasonCode.PROVIDER_ERROR.value)
+            settled = True
+            yield sse(RN.error_event("provider_error", "All provider routes failed."))
+            return
+
+        def provider_events() -> Iterator[dict[str, Any]]:
+            if first is not None:
+                yield first
+            assert events is not None
+            yield from events
+
+        for ev in provider_events():
+            outs = list(rw.feed(ev))  # the guard may raise: nothing of this event is sent then
+            if ttft is None and rw.first_text_seen:
+                ttft = int((time.monotonic() - t0) * 1000)
+            if rw.terminal:  # settle BEFORE the last event: a vanished client cannot skip it
+                if rw.response_id:
+                    note(rw.response_id)
+                settle(
+                    UsageOutcome.PROVIDER_STREAM_ERROR.value
+                    if rw.terminal == "response.failed"
+                    else None
+                )
+            for out in outs:
+                yield sse(out)
+        if not settled:  # the provider's stream ended without a final event
+            settle(UsageOutcome.PROVIDER_STREAM_ERROR.value)
+            yield sse(RN.error_event("provider_error", "Provider stream ended early."))
+            return
+        core.evaluate(d, messages, "".join("".join(v) for v in rw._said.values()))  # noqa: SLF001
+    except (OutputBlockedError, RN.UnsupportedEvent) as e:
+        entity = e.entity if isinstance(e, OutputBlockedError) else "UNGUARDABLE_OUTPUT"
+        if not settled:
+            settle(ReasonCode.OUTPUT_BLOCKED.value)
+        _record_output_block(core, d, entity)
+        yield sse(RN.error_event(ReasonCode.OUTPUT_BLOCKED.value,
+                                 "Response stopped by output guardrails."))  # fmt: skip
+    except ProviderError:
+        if not settled:
+            settle(UsageOutcome.PROVIDER_STREAM_ERROR.value)
+        yield sse(RN.error_event("provider_error", "Provider stream failed."))
+    except GeneratorExit:
+        outcome = UsageOutcome.CLIENT_DISCONNECTED.value
+        raise
+    except Exception:
+        outcome = UsageOutcome.INTERNAL_ERROR.value
+        raise
+    finally:
+        if events is not None and hasattr(events, "close"):
+            events.close()  # stop reading (and paying for) the upstream stream
+        if not settled:  # disconnected or failed mid-stream: charge what was produced
+            settle(outcome)
 
 
 def _sse_error(code: ReasonCode, message: str) -> str:

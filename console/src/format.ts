@@ -47,6 +47,10 @@ const SOURCE_NAMES: Record<string, string> = {
   anthropic_claude_code: "Claude Code (Anthropic analytics)",
   github_copilot: "GitHub Copilot",
   claude_code_hook: "Claude Code hook",
+  claude_inference_hook: "Claude inference hook (Enterprise)",
+  claude_compliance: "Claude Compliance API (activity)",
+  claude_enterprise: "Claude Enterprise (activity)",
+  anthropic_claude_enterprise: "Claude Enterprise (Anthropic analytics)",
 };
 
 // Friendly name for an observed-usage source; CSV imports are labelled "csv:<vendor>".

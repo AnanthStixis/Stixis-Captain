@@ -144,6 +144,49 @@ class AdminService:
                 "without content inspection"
             )
 
+    def issue_own_key(
+        self,
+        person_id: str,
+        register_id: str,
+        project_id: str,
+        application_id: str,
+        environment: Environment,
+        ttl: timedelta | None,
+        label: str,
+    ) -> IssuedKey:
+        """A person's OWN key for a tool, issued after they signed in (desktop enrollment). No
+        admin permission is needed because the power is narrow: the key belongs to the person
+        who is signed in, uses the register entry, project and application the administrator
+        configured (never the caller's choice), is an ordinary inspected key (never a bound or
+        inspection-exempt one), and is recorded like any issued key, marked self-service."""
+        issued = self._core.m.identity.issue_key(
+            person_id, register_id, project_id, application_id, environment, ttl, label,
+        )  # fmt: skip
+        try:
+            self._ledger.enqueue(
+                admin_event(
+                    EventType.KEY_ISSUED,
+                    person_id,
+                    {
+                        "key_id": issued.record.key_id,
+                        "principal_id": person_id,
+                        "project_id": project_id,
+                        "application_id": application_id,
+                        "environment": environment.value,
+                        "label": label,
+                        "self_service": True,
+                        "expires_at": issued.record.expires_at.isoformat()
+                        if issued.record.expires_at
+                        else None,
+                    },
+                    register_id,
+                )
+            )
+        except Exception:
+            self._core.m.identity.revoke_key(issued.record.key_id, "issue not recorded")
+            raise
+        return issued
+
     def revoke_key(self, actor: AdminActor, key_id: str, reason: str) -> None:
         require(actor.roles, Permission.KEYS_WRITE)
         rec = self._core.m.identity.revoke_key(key_id, reason)  # safety-increasing: first

@@ -362,6 +362,13 @@ class GovernanceRequest(_Frozen):
     channel: Channel
     action: ActionType
     coverage: CoverageClass = CoverageClass.GOVERNED
+    # What the LEDGER says about this decision, when that differs from what the Core enforces
+    # with. A pre-send hook is enforced like any call (so `coverage` stays GOVERNED and its
+    # guardrails run), but the call itself is not routed through Captain: the evidence must
+    # say OBSERVED. Unset = the same as `coverage`, as before.
+    recorded_coverage: CoverageClass | None = None
+    # Extra non-sensitive facts for the decision event (never content, never secrets).
+    event_details: dict[str, str | int | float | bool | None] | None = None
     model: str | None = None
     tool: str | None = None
     # The AI product behind a channel that has no model of its own (web chat): "chatgpt",

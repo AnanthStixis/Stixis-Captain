@@ -8,6 +8,8 @@
     copilot       GitHub Copilot per-user usage     (env GITHUB_TOKEN; --org ORG)
     cursor        Cursor team usage events          (env CURSOR_API_KEY)
     claude-work   Claude Enterprise analytics       (env ANTHROPIC_ANALYTICS_KEY)
+    claude-compliance  Claude Compliance API activity counts per person
+                  (env ANTHROPIC_COMPLIANCE_KEY)
     csv           a vendor export plus a column mapping (--file F --mapping M.json)
     discovery     a proxy / DNS / IdP log export plus a mapping: records BYPASS_DETECTED
     desktop-mcp   MCP config files of desktop AI apps (--mcp-config F, --captain-host H):
@@ -40,8 +42,10 @@ from captain.integrations.telemetry.base import (
     import_records,
 )
 from captain.integrations.telemetry.chatgpt_enterprise import from_settings as chatgpt_source
+from captain.integrations.telemetry.claude_account import require as require_account
 from captain.integrations.telemetry.claude_analytics import ClaudeEnterpriseAnalytics
 from captain.integrations.telemetry.claude_code import ClaudeCodeAnalytics
+from captain.integrations.telemetry.claude_compliance import ClaudeComplianceActivities
 from captain.integrations.telemetry.claude_enterprise import (
     ClaudeEnterpriseAnalytics as ClaudeWorkActivity,
 )
@@ -55,6 +59,7 @@ SOURCES = [
     "claude-code",
     "claude-work",  # per-person activity counters (no tokens, no cost)
     "claude-enterprise",  # per-person, per-model tokens and cost
+    "claude-compliance",  # per-person audit-log activity counts (no tokens, no cost)
     "chatgpt-enterprise",
     "copilot",
     "cursor",
@@ -94,6 +99,10 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
 
     env = current_env()
+    try:
+        require_account(a.source, env)
+    except ValueError as e:
+        ap.error(str(e))
     end = a.day or (datetime.now(UTC).date() - timedelta(days=1))
     actors = ActorMap(_json_file(a.actor_map) if a.actor_map else None)
     built, _ = build_from_env()
@@ -131,6 +140,10 @@ def main(argv: list[str] | None = None) -> int:
                 if not env.get("ANTHROPIC_ANALYTICS_KEY"):
                     ap.error("set ANTHROPIC_ANALYTICS_KEY in the environment")
                 src = ClaudeWorkActivity(env["ANTHROPIC_ANALYTICS_KEY"])
+            elif a.source == "claude-compliance":
+                if not env.get("ANTHROPIC_COMPLIANCE_KEY"):
+                    ap.error("set ANTHROPIC_COMPLIANCE_KEY in the environment")
+                src = ClaudeComplianceActivities(env["ANTHROPIC_COMPLIANCE_KEY"])
             elif a.source == "claude-enterprise":
                 if not env.get("ANTHROPIC_ANALYTICS_KEY"):
                     ap.error("set ANTHROPIC_ANALYTICS_KEY in the environment")

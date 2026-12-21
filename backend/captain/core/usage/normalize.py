@@ -17,6 +17,10 @@ Contracts (sources, checked against current documentation):
   send them as null, or (Anthropic's own compatibility endpoint) always leave them empty:
   those fields are then unavailable. LiteLLM documents a top-level `cache_creation_input_tokens`
   (Anthropic-only) and also sends `cache_read_input_tokens`; both are read when present.
+- "openai_responses": the Responses API `usage` with input_tokens, output_tokens, total_tokens,
+  input_tokens_details.cached_tokens and output_tokens_details.reasoning_tokens. As in Chat
+  Completions, `input_tokens` includes cached tokens and `output_tokens` includes reasoning
+  tokens. Responses reports no cache-write count.
 - "anthropic": the native Messages `usage`, where `input_tokens` EXCLUDES cache reads and
   writes, which arrive as cache_read_input_tokens / cache_creation_input_tokens.
 
@@ -95,6 +99,16 @@ def parse_openai(usage: Mapping[str, object]) -> Parsed:
     )
 
 
+def parse_openai_responses(usage: Mapping[str, object]) -> Parsed:
+    return Parsed(
+        input=_count(usage.get("input_tokens")),
+        output=_count(usage.get("output_tokens")),
+        cached=_count(_sub(usage, "input_tokens_details").get("cached_tokens")),
+        reasoning=_count(_sub(usage, "output_tokens_details").get("reasoning_tokens")),
+        total=_count(usage.get("total_tokens")),
+    )
+
+
 def parse_anthropic(usage: Mapping[str, object]) -> Parsed:
     base = _count(usage.get("input_tokens"))
     read = _count(usage.get("cache_read_input_tokens"))
@@ -117,6 +131,8 @@ def parse(contract: str, usage: Mapping[str, object] | None) -> Parsed | None:
     match contract:
         case "openai" | "azure" | "litellm":
             return parse_openai(usage)
+        case "openai_responses":
+            return parse_openai_responses(usage)
         case "anthropic":
             return parse_anthropic(usage)
         case _:
