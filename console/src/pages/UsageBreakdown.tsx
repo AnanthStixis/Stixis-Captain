@@ -349,6 +349,8 @@ export function UsageBreakdownPage() {
                       Rows marked &quot;reported by&quot; are the AI vendor&apos;s own figures (input and output tokens, total, and cost),
                       shown in the same Tokens and Cost columns. They are never added to the gateway figures, Spend or Share of spend.
                       A figure the vendor did not report shows N/A; Captain does not estimate it.
+                      {vendorRows.some((v) => v.provider.includes("client-reported")) &&
+                        " Rows marked client-reported come from the Codex app on the employee's computer: tokens only, no cost, and not confirmed by OpenAI."}
                       {vendor.data?.data_refreshed_at && ` Vendor data refreshed ${vendor.data.data_refreshed_at}.`}
                       {vendor.data?.truncated && " Showing the first 500 rows."}
                     </Text>

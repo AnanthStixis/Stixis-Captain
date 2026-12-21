@@ -25,6 +25,8 @@ GOLDEN = [
     ("Why does this Docker build fail in the CI pipeline?", PurposeLabel.WORK),
     ("Summarise the incident and the rollback in the runbook", PurposeLabel.WORK),
     ("```python\ndef add(a, b):\n    return a + b\n``` add a unit test", PurposeLabel.WORK),
+    ("Explain cloud computing in simple terms", PurposeLabel.WORK),
+    ("Which cloud is best for my vacation photos", PurposeLabel.UNCLEAR),
     ("Plan my birthday party", PurposeLabel.PERSONAL),
     ("Plan a vacation itinerary for my honeymoon", PurposeLabel.PERSONAL),
     ("Help with my homework on photosynthesis", PurposeLabel.PERSONAL),

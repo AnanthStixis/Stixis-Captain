@@ -274,7 +274,7 @@ def test_text_stream_event_sequence() -> None:
     text = "".join(d["delta"]["text"] for n, d in ev if n == "content_block_delta")
     assert text == "Hello there"
     delta = ev[-2][1]
-    assert delta["delta"]["stop_reason"] == "end_turn" and delta["usage"] == {"output_tokens": 5}
+    assert delta["delta"]["stop_reason"] == "end_turn" and delta["usage"] == {"input_tokens": 12, "output_tokens": 5}
     assert r.h.budget("org:org-1")["spent"] > 0 and r.h.budget("org:org-1")["reserved"] == 0
 
 

@@ -212,17 +212,36 @@ def browser_zip(artifacts: Path, urls: Urls) -> bytes:
     return out.getvalue()
 
 
-def desktop_zip(artifacts: Path, urls: Urls) -> bytes:
+def desktop_zip(
+    artifacts: Path, urls: Urls, install_token: str | None = None, qa_http: bool = False
+) -> bytes:
+    """The Windows agent package. It carries everything the scripts dot-source or copy: the
+    shared provisioning helpers, one file per app (apps) and the hook scripts (claude). Without
+    them the agent starts but cannot connect any app."""
     src = artifacts / "desktop" / "windows"
-    files = ["Invoke-CaptainDesktopAgent.ps1", "Register-CaptainDesktopAgent.ps1", "README.md"]
-    if not all((src / f).exists() for f in files[:2]):
+    files = [
+        "Invoke-CaptainDesktopAgent.ps1",
+        "Register-CaptainDesktopAgent.ps1",
+        "Captain-Provisioning.ps1",
+        "Install-CaptainDesktopAgent.cmd",
+        "README.md",
+    ]
+    if not all((src / f).exists() for f in files[:3]):
         raise ArtifactMissingError("the desktop agent scripts are missing")
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for f in files:
             if (src / f).exists():
                 z.writestr(f, (src / f).read_bytes())
-        z.writestr("captain.json", json.dumps({"captainUrl": urls.gateway}, indent=2))
+        for folder in ("apps", "claude"):  # scripts only: nothing else is ever packaged
+            for f in sorted((src / folder).glob("*.ps1")):
+                z.writestr(f"{folder}/{f.name}", f.read_bytes())
+        cfg: dict[str, object] = {"captainUrl": urls.gateway}
+        if install_token:  # lets this package ASK to enrol; a signed-in person still approves
+            cfg["installToken"] = install_token
+        if qa_http and urls.gateway.startswith("http://"):
+            cfg["allowInsecureHttp"] = True  # closed QA network only; absent in production
+        z.writestr("captain.json", json.dumps(cfg, indent=2))
     return out.getvalue()
 
 
@@ -280,7 +299,12 @@ def text_download(download_id: str, urls: Urls, models: Models = ()) -> bytes:
 
 
 def build_download(
-    download_id: str, artifacts: Path, urls: Urls, models: Models = ()
+    download_id: str,
+    artifacts: Path,
+    urls: Urls,
+    models: Models = (),
+    install_token: str | None = None,
+    desktop_qa_http: bool = False,
 ) -> tuple[bytes, str, str]:
     """(content, filename, media type)."""
     name = next(d.filename for a in CATALOG for d in a.downloads if d.id == download_id)
@@ -289,7 +313,7 @@ def build_download(
     if download_id == "browser-extension":
         return browser_zip(artifacts, urls), name, "application/zip"
     if download_id == "desktop-agent":
-        return desktop_zip(artifacts, urls), name, "application/zip"
+        return desktop_zip(artifacts, urls, install_token, desktop_qa_http), name, "application/zip"
     if download_id == "claude-code-hook":
         return claude_code_zip(artifacts, urls), name, "application/zip"
     return text_download(download_id, urls, models), name, "application/json"

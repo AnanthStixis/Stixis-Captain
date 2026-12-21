@@ -6,8 +6,11 @@ Claude Code runs it for hook events and passes the event as JSON on stdin.
   PreToolUse        asks Captain whether this tool call is allowed, BEFORE it runs.
                     Captain can allow, refuse, or hold it for human approval.
   PostToolUse       reports that a tool ran (observation; no tool output is sent).
-  UserPromptSubmit  reports that a prompt was submitted (observation; the prompt text
-                    is NOT sent, only its length).
+  UserPromptSubmit  by default reports that a prompt was submitted (observation; the prompt
+                    text is NOT sent, only its length). With CAPTAIN_PROMPT_CHECK=1 it instead
+                    asks Captain's gateway whether the prompt may go to Claude (work allowed;
+                    personal use, secrets and injection blocked) and blocks it if not. The
+                    prompt text is sent for that check and is not stored.
   SessionStart      reports that a session started (observation).
 
 What this does and does not give you (be honest with auditors):
@@ -24,8 +27,10 @@ Settings (environment):
   CAPTAIN_KEY        the developer's Captain key, or
   CAPTAIN_KEY_FILE   a file holding it (default ~/.captain/key)
   CAPTAIN_STATE_FILE where pending approvals are remembered (default ~/.captain/hook-state.json)
+  CAPTAIN_PROMPT_CHECK    1 = inspect and block prompts (default off: length-only observation)
+  CAPTAIN_GATEWAY_URL     Captain gateway base URL for the prompt check (default http://127.0.0.1:8000)
 
-    python captain_hook.py --print-settings [--strict]   # settings.json hooks block
+    python captain_hook.py --print-settings [--strict] [--prompts]   # settings.json hooks block
 """
 
 from __future__ import annotations
@@ -217,6 +222,42 @@ def pre_tool_use(event: dict[str, Any], t: Transport, state: State) -> dict[str,
     return deny(f"Blocked by Captain policy ({d.get('reason_code')}): {why}")
 
 
+def block_prompt(reason: str) -> dict[str, Any]:
+    # UserPromptSubmit: the turn ends and the reason is shown to the person.
+    return {"decision": "block", "reason": reason}
+
+
+def _entrypoint() -> str | None:
+    """Which Claude app ran this hook, as the app itself says; a client-reported detail only."""
+    v = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
+    return v if v and len(v) <= 40 and all(c.isalnum() or c in "_.-" for c in v) else None
+
+
+def prompt_check(event: dict[str, Any], gw: Transport, fail_closed: bool) -> dict[str, Any] | None:
+    """Ask Captain whether this prompt may go to Claude. Captain records the decision itself."""
+    text = str(event.get("prompt") or "")
+    if not text.strip():
+        return None
+    status, d = gw(
+        "POST",
+        "/v1/hook/claude/check",
+        {
+            "text": text,  # never cut: an unchecked tail could hold what policy forbids
+            "session_id": str(event.get("session_id") or "")[:100] or None,
+            "entrypoint": _entrypoint(),
+        },
+    )
+    if status in (401, 403):
+        return block_prompt(f"Captain refused this prompt: {_reason(d) or 'not authorised'}")
+    if status in (413, 422):  # too long for Captain to check: stop it, whatever the fail mode
+        return block_prompt("This message is too long for Captain to check, so it was not sent.")
+    if status != 200 or not isinstance(d, dict):
+        raise Unavailable(f"prompt check answered HTTP {status}")
+    if d.get("allowed") is True:
+        return None
+    return block_prompt(str(d.get("message") or "This request is blocked due to company policy."))
+
+
 def observe(event: dict[str, Any], t: Transport) -> None:
     kind = str(event.get("hook_event_name"))
     details: dict[str, str | int | float | bool | None] = {"hook_event": kind}
@@ -246,13 +287,20 @@ def observe(event: dict[str, Any], t: Transport) -> None:
 
 
 def run(
-    event: dict[str, Any], t: Transport, state: State, fail_closed: bool = False
+    event: dict[str, Any],
+    t: Transport,
+    state: State,
+    fail_closed: bool = False,
+    gw: Transport | None = None,
 ) -> dict[str, Any] | None:
     """Returns the JSON to print on stdout (or None). Never raises for operational problems."""
     kind = event.get("hook_event_name")
     try:
         if kind == "PreToolUse":
             return pre_tool_use(event, t, state)
+        if kind == "UserPromptSubmit" and gw is not None:
+            # The check records the decision; observing as well would count the prompt twice.
+            return prompt_check(event, gw, fail_closed)
         if kind in OBSERVED_EVENTS:
             observe(event, t)
         return None
@@ -260,10 +308,12 @@ def run(
         print(f"captain hook: {type(e).__name__}: {e}", file=sys.stderr)
         if kind == "PreToolUse" and fail_closed:
             return deny("Captain is unreachable and this machine is set to fail closed.")
+        if kind == "UserPromptSubmit" and gw is not None and fail_closed:
+            return block_prompt("Captain is unreachable and this machine is set to fail closed.")
         return None
 
 
-def settings(command: str, strict: bool) -> dict[str, Any]:
+def settings(command: str, strict: bool, prompts: bool = False) -> dict[str, Any]:
     def entry(timeout: int) -> dict[str, Any]:
         h: dict[str, Any] = {"type": "command", "command": command, "timeout": timeout}
         if strict:
@@ -271,11 +321,18 @@ def settings(command: str, strict: bool) -> dict[str, Any]:
         return {"matcher": "*", "hooks": [h]}
 
     obs = {"type": "command", "command": command, "timeout": 10}
+    if prompts:  # the prompt check can block, so it may wait a little longer and fail closed
+        prompt_hook: dict[str, Any] = {"type": "command", "command": command, "timeout": 20}
+        if strict:
+            prompt_hook["onFailure"] = "block"
+        obs_prompt = prompt_hook
+    else:
+        obs_prompt = obs
     return {
         "hooks": {
             "PreToolUse": [entry(20)],
             "PostToolUse": [{"matcher": "*", "hooks": [obs]}],
-            "UserPromptSubmit": [{"hooks": [obs]}],
+            "UserPromptSubmit": [{"hooks": [obs_prompt]}],
             "SessionStart": [{"hooks": [obs]}],
         }
     }
@@ -284,7 +341,7 @@ def settings(command: str, strict: bool) -> dict[str, Any]:
 def main(argv: list[str]) -> int:
     if "--print-settings" in argv:
         cmd = f'python "{Path(__file__).resolve()}"'
-        print(json.dumps(settings(cmd, "--strict" in argv), indent=2))
+        print(json.dumps(settings(cmd, "--strict" in argv, "--prompts" in argv), indent=2))
         return 0
     home = Path.home() / ".captain"
     key = os.environ.get("CAPTAIN_KEY") or ""
@@ -315,7 +372,16 @@ def main(argv: list[str]) -> int:
             print(f"captain hook: {e}", file=sys.stderr)
             return 0
         state = State(Path(os.environ.get("CAPTAIN_STATE_FILE", str(home / "hook-state.json"))))
-        out = run(event, t, state, fail_closed)
+        gw: Transport | None = None
+        if os.environ.get("CAPTAIN_PROMPT_CHECK") == "1":
+            try:
+                gw = http_transport(
+                    os.environ.get("CAPTAIN_GATEWAY_URL", "http://127.0.0.1:8000"), key, 15.0
+                )
+            except ValueError as e:
+                print(f"captain hook: {e}", file=sys.stderr)
+                return 0
+        out = run(event, t, state, fail_closed, gw)
     if out is not None:
         print(json.dumps(out))
     return 0

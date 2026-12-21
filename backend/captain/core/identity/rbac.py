@@ -29,6 +29,7 @@ class Permission(StrEnum):
     USERS_WRITE = "users:write"  # add people, change their console roles, deactivate them
     AIKEYS_WRITE = "aikeys:write"  # provider (AI) keys held by Captain
     ORG_WRITE = "org:write"  # company profile and onboarding
+    DESKTOP_ENROLL = "desktop:enroll"  # approve the enrollment of one's OWN computer's AI apps
     COMPANIES_WRITE = "companies:write"  # Stixis only: client companies (control plane)
     COMPANIES_READ = "companies:read"  # Stixis only: look at the companies, change nothing
 
@@ -66,6 +67,9 @@ ROLE_PERMISSIONS: dict[str, frozenset[Permission]] = {
         }
     ),
     "viewer": frozenset({Permission.USAGE_READ, Permission.REGISTER_READ, Permission.BUDGET_READ}),
+    # Every employee who uses an AI app on a company computer. They sign in to the console
+    # only to approve their own computer's enrollment: nothing else is visible to them.
+    "employee": frozenset({Permission.DESKTOP_ENROLL}),
     "content_reviewer": frozenset({Permission.CONTENT_READ, Permission.USAGE_READ}),
     # Stixis staff on the Stixis install (CAPTAIN_CONTROL_PLANE=1): the client company list.
     # Companies, Stixis staff (users) and the audit trail of those changes; nothing else.

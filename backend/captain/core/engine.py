@@ -64,6 +64,8 @@ from captain.core.models import (
     LedgerReceipt,
     Limits,
     PricedUsage,
+    Principal,
+    PrincipalType,
     ProviderTarget,
     PurposeAssessment,
     PurposeEvidence,
@@ -608,6 +610,31 @@ class CaptainCore:
             self._security_event(e, principal_id, hints)
             raise
 
+    def acting_as(self, base: ResolvedContext, principal_id: str) -> ResolvedContext:
+        """`base`, attributed to the named person instead of the key's own principal.
+
+        For an integration whose caller is a vendor, not the employee: the vendor says who the
+        person is (an account email) and the integration maps that to a Captain principal. The
+        register entry, project, application and environment stay those of the caller's key;
+        the principal (team, roles, attributes) becomes the employee's, so policy, budgets,
+        kill switches and the evidence all apply to that person. Same organisation only; an
+        unknown or inactive principal is refused (the caller decides what to do then)."""
+        p = self.m.identity.principal(principal_id)
+        if not p.active or p.org_id != base.principal.org_id:
+            raise AuthenticationError("principal is not usable in this organisation")
+        return base.model_copy(
+            update={
+                "principal": Principal(
+                    id=p.id,
+                    type=PrincipalType(p.type),
+                    org_id=p.org_id,
+                    team_id=p.team_id or base.principal.team_id,
+                    roles=p.roles,
+                    attributes=dict(p.attributes),
+                )
+            }
+        )
+
     def _security_event(self, e: CoreError, principal_id: str | None, hints: ContextHints) -> None:
         """A request that cannot be attributed to a register entry (unknown, revoked or
         expired key; retired system; bad context) still leaves evidence, in the shared
@@ -976,7 +1003,7 @@ class CaptainCore:
             trace_id=request.trace_id,
             event_type=_EVENT_FOR[d.decision],
             channel=d.channel,
-            coverage=request.coverage,
+            coverage=request.recorded_coverage or request.coverage,
             principal_id=d.principal_id,
             register_id=d.register_id,
             decision=d.decision,
@@ -985,6 +1012,7 @@ class CaptainCore:
             model=request.model,
             tool=request.tool,
             details={
+                **(request.event_details or {}),
                 "risk_level": d.risk_level.value if d.risk_level else None,
                 "risk_score": d.risk_score,
                 "fail_open": d.fail_open_applied,

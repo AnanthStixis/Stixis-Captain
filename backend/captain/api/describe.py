@@ -155,6 +155,7 @@ FOUND: dict[str, str] = {
     "EMAIL_ADDRESS": "an email address",
     "PHONE_NUMBER": "a phone number",
     "CREDIT_CARD": "a card number",
+    "CVV": "a card security code",
     "IBAN_CODE": "a bank account number",
     "IP_ADDRESS": "an IP address",
     "PERSON": "a person's name",
@@ -335,6 +336,7 @@ def found_label(detected: Any) -> str | None:
 # The same kinds in the fewest words, for the short Activity sentence.
 SHORT_FOUND: dict[str, str] = {
     "EMAIL_ADDRESS": "email", "PHONE_NUMBER": "phone", "CREDIT_CARD": "card number",
+    "CVV": "card security code",
     "IBAN_CODE": "bank account number", "IP_ADDRESS": "IP address", "PERSON": "name",
     "LOCATION": "location", "US_SSN": "social security number",
     "IN_AADHAAR": "Aadhaar number", "IN_PAN": "PAN number", "PASSPORT": "passport number",

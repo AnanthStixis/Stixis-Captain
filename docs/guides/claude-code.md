@@ -24,3 +24,7 @@
 |---|---|---|
 | Every tool refused with "not registered" | The tool is not in Captain's Models & tools | Ask your admin to register `claudecode.<Tool>` |
 | Hook errors about the key | Missing `~/.captain/key` | Save the key there |
+
+
+## Prompt check (optional)
+By default the hook only records that a prompt was submitted. Set `CAPTAIN_PROMPT_CHECK=1` (and `CAPTAIN_GATEWAY_URL`, default `http://127.0.0.1:8000`) and generate the settings with `--print-settings --strict --prompts` to have Captain check each prompt: work is allowed; personal use, secrets, personal data that policy says to mask, and prompt injection are blocked with the reason shown. A hook cannot rewrite a prompt, so masking becomes a block that says the prompt was not sent. On Windows desktops the Captain desktop agent installs this for the Claude Desktop Code tab automatically (see `desktop/windows/README.md`).

@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from captain.api.admin_adopters import install_adopter_routes
 from captain.api.admin_aikeys import install_aikey_routes
+from captain.api.enroll import EnrollConfig, EnrollmentService
 from captain.api.admin_auth import AdminAuthenticator
 from captain.api.admin_deletes import install_delete_routes
 from captain.api.admin_org import install_org_routes
@@ -481,6 +482,8 @@ def create_admin_app(
     live_sso: "LiveSso | None" = None,
     company_http: Any = None,
     provision: Any = None,
+    enrollment: "EnrollmentService | None" = None,
+    enroll_config: "EnrollConfig | None" = None,
 ) -> FastAPI:
     # The SSO in force can change while running (the org admin turns it on in Setup).
     live = live_sso or LiveSso(InMemoryStateStore(ttl_s=12 * 3600), None, fixed=sso)
@@ -644,9 +647,13 @@ def create_admin_app(
     if companies is not None:  # Stixis's own install only (CAPTAIN_CONTROL_PLANE=1)
         install_controlplane_routes(app, built, actor, companies, ai_keys, http=company_http,
                                     queries=queries, provision=provision)  # fmt: skip
+    if enrollment is not None:  # desktop enrollment: a person approves their own computer
+        from captain.api.admin_enroll import install_enroll_routes
+
+        install_enroll_routes(app, built, admin, actor, enrollment, enroll_config)
     install_aikey_routes(app, built, admin, queries, actor, ai_keys)
     install_delete_routes(app, built, admin, queries, actor)
-    install_adopter_routes(app, queries, actor)
+    install_adopter_routes(app, queries, actor, enrollment=enrollment)
     install_policy_routes(
         app,
         built,

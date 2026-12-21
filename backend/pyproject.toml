@@ -32,6 +32,7 @@ dev = [
   "types-jsonschema==4.23.0.20241208",
   "types-openpyxl==3.1.5.20241225",
   "openai==1.58.1",  # SDK compatibility tests for the API Gateway
+  "pyyaml==6.0.2",   # parses the /v1/ide/continue config in test_gateway
   "signxml==5.4.0",  # SAML tests
   "lxml==6.2.1",
 ]

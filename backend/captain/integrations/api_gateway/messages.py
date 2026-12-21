@@ -202,6 +202,15 @@ def wire_usage(tokens: TokenUsage) -> dict[str, int]:
     return d
 
 
+def wire_fields(usage: dict[str, int]) -> dict[str, int]:
+    """Usage as an Anthropic client reads it. The counts are the ledger's (see wire_usage);
+    the cache-read count is shown only when the provider reported it, never invented."""
+    out = {"input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"]}
+    if "cached_tokens" in usage:
+        out["cache_read_input_tokens"] = usage["cached_tokens"]
+    return out
+
+
 def to_message(
     data: dict[str, Any],
     alias: str,
@@ -244,7 +253,7 @@ def to_message(
         "stop_reason": stop_reason(choice.get("finish_reason")),
         "stop_sequence": None,
         "usage": (
-            {k: usage[k] for k in ("input_tokens", "output_tokens")}
+            wire_fields(usage)
             if usage is not None
             else usage_of(data.get("usage"), in_chars, out_chars)
         ),
@@ -361,7 +370,6 @@ class StreamTranslator:
         return sse("error", error_body("api_error", message))
 
     def end(self, usage: dict[str, int]) -> list[str]:
-        out_tokens = usage["output_tokens"]
         ev = self._close()
         ev.append(
             sse(
@@ -369,7 +377,7 @@ class StreamTranslator:
                 {
                     "type": "message_delta",
                     "delta": {"stop_reason": stop_reason(self.finish), "stop_sequence": None},
-                    "usage": {"output_tokens": out_tokens},
+                    "usage": wire_fields(usage),
                 },
             )
         )

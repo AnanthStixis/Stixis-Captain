@@ -48,6 +48,16 @@ def luhn_ok(digits: str) -> bool:
     return total % 10 == 0
 
 
+def iban_ok(text: str) -> bool:
+    """The IBAN check digits (ISO 13616): move the first four characters to the end, turn
+    letters into numbers (A=10 ... Z=35); the whole number must leave 1 when divided by 97."""
+    s = re.sub(r"\s", "", text).upper()
+    if not 15 <= len(s) <= 34 or not s.isalnum():
+        return False
+    moved = s[4:] + s[:4]
+    return int("".join(str(int(ch, 36)) for ch in moved)) % 97 == 1
+
+
 _V_D = [
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 2, 3, 4, 0, 6, 7, 8, 9, 5],
     [2, 3, 4, 0, 1, 7, 8, 9, 5, 6], [3, 4, 0, 1, 2, 8, 9, 5, 6, 7],
@@ -102,7 +112,7 @@ def ip_ok(text: str, start: int, end: int) -> bool:
 class _Rule:
     entity: str
     pattern: re.Pattern[str]
-    check: str | None = None  # "luhn" | "verhoeff" | "ip" | "entropy"
+    check: str | None = None  # "luhn" | "verhoeff" | "iban" | "ip" | "entropy"
 
 
 def _scan(text: str, rules: Iterable[_Rule], ftype: FindingType) -> list[Span]:
@@ -113,6 +123,8 @@ def _scan(text: str, rules: Iterable[_Rule], ftype: FindingType) -> list[Span]:
             if r.check == "luhn" and not luhn_ok(digits):
                 continue
             if r.check == "verhoeff" and not verhoeff_ok(digits):
+                continue
+            if r.check == "iban" and not iban_ok(m.group(0)):
                 continue
             if r.check == "ip" and not ip_ok(text, *m.span()):
                 continue
@@ -219,6 +231,24 @@ class RegexPiiDetector:
     RULES = (
         _Rule("EMAIL_ADDRESS", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
         _Rule("CREDIT_CARD", re.compile(r"\b(?:\d[ -]?){12,18}\d\b"), check="luhn"),
+        # A card security code has 3 or 4 digits and no shape, so it is found only after its
+        # name ("CVV 123", "cvc: 4567", "security code is 123"). Only the digits are marked.
+        _Rule(
+            "CVV",
+            re.compile(
+                r"(?<![A-Za-z])(?:cvv2?|cvc2?|security\s+code|card\s+verification\s+"
+                r"(?:code|value|number))(?![A-Za-z])[\"']?\s*(?:no\.?|number|num)?"
+                r"\s*(?:[:=#-]|\bis\b|\bwas\b)?\s*[\"']?(?P<v>\d{3,4})(?!\d)",
+                re.IGNORECASE,
+            ),
+        ),
+        # An IBAN: two letters, two check digits, then groups of four, with or without spaces.
+        # Capital letters only, and the check digits must be right, so ordinary codes are left.
+        _Rule(
+            "IBAN_CODE",
+            re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b"),
+            check="iban",
+        ),
         _Rule("IN_AADHAAR", re.compile(r"\b[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}\b"), check="verhoeff"),
         # A PAN is matched by shape only (5 letters, 4 digits, 1 letter). The 4th letter is the
         # holder type (P, C, H ...), but typos and test values are personal data worth masking.

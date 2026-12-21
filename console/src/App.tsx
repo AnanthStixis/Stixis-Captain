@@ -75,6 +75,7 @@ import { CompaniesPage } from "./pages/Companies";
 import { ReleasesPage } from "./pages/Releases";
 import { StixisDashboardPage } from "./pages/StixisDashboard";
 import { ConnectToolsPage } from "./pages/ConnectTools";
+import { EnrollPage } from "./pages/Enroll";
 import { KeysPage } from "./pages/Keys";
 import { KillSwitchPage } from "./pages/KillSwitch";
 import { AgentsPage } from "./pages/Agents";
@@ -274,6 +275,16 @@ export const NAV: NavItem[] = [
     icon: IconPlugConnected,
     needs: "register:read",
     element: <ConnectToolsPage />,
+  },
+  {
+    // Opened from the address the desktop agent shows; never in the menu.
+    path: "/enroll",
+    group: "access",
+    label: "Connect this computer",
+    icon: IconPlugConnected,
+    needs: "desktop:enroll",
+    element: <EnrollPage />,
+    hidden: true,
   },
   {
     path: "/audit",

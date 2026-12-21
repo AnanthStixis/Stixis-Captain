@@ -50,8 +50,15 @@ def fake_artifacts(root: Path) -> Path:
     (dist / "background.js").write_text("// sw")
     desk = root / "desktop" / "windows"
     desk.mkdir(parents=True)
-    for f in ("Invoke-CaptainDesktopAgent.ps1", "Register-CaptainDesktopAgent.ps1"):
+    for f in (
+        "Invoke-CaptainDesktopAgent.ps1",
+        "Register-CaptainDesktopAgent.ps1",
+        "Captain-Provisioning.ps1",
+    ):
         (desk / f).write_text("# ps")
+    for folder, script in (("apps", "claude.ps1"), ("claude", "Captain-ClaudeHook.ps1")):
+        (desk / folder).mkdir()
+        (desk / folder / script).write_text("# ps")
     (root / "ide" / "claude-code").mkdir(parents=True)
     (root / "ide" / "claude-code" / "captain_hook.py").write_text("# hook")
     return root

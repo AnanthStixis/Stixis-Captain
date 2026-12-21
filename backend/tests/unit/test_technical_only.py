@@ -23,6 +23,8 @@ from captain.core.guardrails.technical import is_technical
         "the test is failing on the server",
         "write a function to calculate school fees for each student",
         "how to set up an nginx reverse proxy",
+        "Explain cloud computing in simple terms",
+        "what is serverless and when should we use it",
         "what is the difference between TCP and UDP ports on a server",
         "in QA its not working why?",
         "fix this",
@@ -59,6 +61,7 @@ def test_technical_and_small_talk_are_let_through(text: str) -> None:
         "can you explain this wedding ritual to me",
         "which class should my daughter join",
         "give me a java coffee recipe",
+        "which cloud storage is best for my family photos",
     ],
 )
 def test_everything_else_is_not_technical(text: str) -> None:

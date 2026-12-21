@@ -5,7 +5,10 @@
   "type": "module",
   "description": "Stixis Captain browser extension (Chrome/Edge, Manifest V3): pre-submit checks on AI websites",
   "scripts": {
-    "test": "node --test test/core.test.js",
+    "test": "node --test test/core.test.js test/content.test.js",
     "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "24.1.3"
   }
 }

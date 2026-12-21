@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-import { manifestFor, scopeFor } from "../build.mjs";
+import { manifestFor, scopeFor, sendSelectorsFor } from "../build.mjs";
 import {
   HISTORY_MAX, HISTORY_TTL_MS, MAX_TEXT, buildRequest, buildUsageRequest, commitEntry, historyItems, hostOf,
   interpret, keyId, onUnreachable, openHistory, sameText, siteMatches, tooLong,
@@ -96,6 +96,8 @@ test("a box counts as masked only when it holds the masked text, ignoring spacin
   assert.equal(sameText("My email is a@b.com", "My email is <EMAIL_1>"), false);
   assert.equal(sameText("", "My email is <EMAIL_1>"), false);
   assert.equal(sameText(null, "x"), false);
+  assert.equal(sameText("My email is <EMAIL_1>\u200B\u200C\u200B\u200C", "My email is <EMAIL_1>"), true, "zero-width characters an editor leaves are not a difference");
+  assert.equal(sameText("My email is a@b.com\u200B", "My email is <EMAIL_1>"), false, "but different text is still different");
 });
 test("a receipt in the answer is passed on; without one nothing extra is added", () => {
   assert.deepEqual(interpret({ allowed: true, masked_text: null, receipt: "r.s" }, "hi"), { action: "send", message: "", receipt: "r.s" });
@@ -115,8 +117,8 @@ test("the usage request carries only the receipt, to the usage address, over htt
 
 const SITES_JSON = JSON.parse(readFileSync(new URL("../sites.json", import.meta.url), "utf8")).sites;
 
-test("all five supported platforms are listed; only Microsoft 365 is limited to its chat path", () => {
-  for (const h of ["chatgpt.com", "claude.ai", "gemini.google.com", "m365.cloud.microsoft", "copilot.microsoft.com"]) {
+test("all supported hosts are listed; only Microsoft 365 is limited to its chat path", () => {
+  for (const h of ["chatgpt.com", "claude.ai", "gemini.google.com", "m365.cloud.microsoft", "copilot.microsoft.com", "copilot.cloud.microsoft", "perplexity.ai"]) {
     assert.ok(SITES_JSON[h], h);
   }
   assert.deepEqual(scopeFor(SITES_JSON, Object.keys(SITES_JSON)), { "m365.cloud.microsoft": ["/chat"] });
@@ -125,6 +127,16 @@ test("all five supported platforms are listed; only Microsoft 365 is limited to 
   assert.throws(() => scopeFor({ "a.com": { paths: [] } }, ["a.com"]), /non-empty/);
   assert.throws(() => scopeFor({ "a.com": { paths: ["chat"] } }, ["a.com"]), /bad path/);
   assert.throws(() => scopeFor({ "a.com": { paths: ["/a b"] } }, ["a.com"]), /bad path/);
+});
+
+test("the built manifest injects the content script on every Copilot host, Copilot's own included", () => {
+  const m = manifestFor("https://captain.example.com", Object.keys(SITES_JSON));
+  const matches = m.content_scripts[0].matches;
+  for (const h of ["copilot.cloud.microsoft", "copilot.microsoft.com", "m365.cloud.microsoft"]) {
+    assert.ok(matches.includes(`https://${h}/*`), h);
+  }
+  // the page the person actually uses (seen live) is covered, and is not path-limited
+  assert.equal(Page.inScope(scopeFor(SITES_JSON, Object.keys(SITES_JSON)), "copilot.cloud.microsoft", "/home"), true);
 });
 
 test("a path-scoped host is watched only under its listed paths; other pages are left alone", () => {
@@ -213,4 +225,33 @@ test("the check request carries history only when there is some; the answer expo
   assert.equal(a.head, "m [EMAIL_1]"); // the masked text, never the original
   assert.equal(interpret({ allowed: true, masked_text: null }, "hi").head, undefined);
   assert.equal(interpret({ allowed: false, message: "no", receipt: "r.s", released_head: "x" }, "x").head, undefined);
+});
+
+test("a site's Send-button selector reaches the build only when sites.json gives one, and only plain selectors are accepted", () => {
+  assert.deepEqual(sendSelectorsFor(SITES_JSON, Object.keys(SITES_JSON)), { "copilot.cloud.microsoft": "button[aria-label='Send']", "perplexity.ai": "button[aria-label='Submit']" });
+  assert.deepEqual(sendSelectorsFor(SITES_JSON, ["claude.ai", "chatgpt.com"]), {}); // nothing for sites without one
+  assert.deepEqual(sendSelectorsFor({ "a.com": { send: "  #send  " } }, ["a.com"]), { "a.com": "#send" });
+  for (const bad of ["", "   ", 5, "button{x}", "a<b", "x".repeat(201), "b; alert(1)"]) {
+    assert.throws(() => sendSelectorsFor({ "a.com": { send: bad } }, ["a.com"]), /bad send selector/, String(bad));
+  }
+});
+
+test("the Send hint is found for the host and its subdomains, never by substring", () => {
+  const map = { "copilot.cloud.microsoft": "button[aria-label='Send']" };
+  assert.equal(Page.sendFor("copilot.cloud.microsoft", map), "button[aria-label='Send']");
+  assert.equal(Page.sendFor("www.copilot.cloud.microsoft", map), "button[aria-label='Send']");
+  assert.equal(Page.sendFor("www.perplexity.ai", { "perplexity.ai": "button[aria-label='Submit']" }), "button[aria-label='Submit']");
+  assert.equal(Page.sendFor("evilcopilot.cloud.microsoft", map), null);
+  assert.equal(Page.sendFor("claude.ai", map), null);
+  assert.equal(Page.sendFor("claude.ai", undefined), null);
+  assert.equal(Page.sendFor("a.com", { "a.com": ["not", "a", "string"] }), null);
+});
+
+test("Copilot's start page /home counts as the start of a chat, so a follow-up keeps its conversation", () => {
+  assert.ok(Page.ROOT_PATHS.includes("/home"));
+  const t = Page.newTracker("/home", "p");
+  const first = t.token("/home", 0);
+  t.released("/home", 1000);
+  assert.equal(t.token("/chat/abc", 2000), first); // the chat opens its own address right after sending
+  assert.notEqual(t.token("/home", 60000), first); // New chat
 });

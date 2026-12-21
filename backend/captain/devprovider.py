@@ -13,6 +13,9 @@ Behaviour (deterministic):
 - POST /v1/images/generations returns n tiny fake images; model "mock-image-tokens" also
   reports token usage (like gpt-image-1), other models report none (like dall-e-3)
 - POST /v1/audio/speech returns fake audio bytes that depend on the exact input text
+- POST /v1/responses is the OpenAI Responses API (what Codex speaks), streaming or not, with
+  provider-reported usage. Set CAPTAIN_DEVPROVIDER_CAPTURE=<file> to keep the LAST request body
+  exactly as this provider received it (never the key), to check what really left Captain.
 - streaming sends word chunks, then a usage chunk, then [DONE] (OpenAI format)
 """
 
@@ -212,7 +215,93 @@ def _safe(it: Iterator[str]) -> Iterator[str]:
         return
 
 
+def _responses_text(body: dict[str, Any]) -> str:
+    """The last user text in a Responses request (input may be a string or a list of items)."""
+    inp = body.get("input")
+    if isinstance(inp, str):
+        return inp
+    last = ""
+    for it in inp or []:
+        if isinstance(it, dict) and it.get("role") == "user":
+            c = it.get("content")
+            if isinstance(c, str):
+                last = c
+            elif isinstance(c, list):
+                last = " ".join(
+                    str(x.get("text", "")) for x in c if isinstance(x, dict) and x.get("text")
+                )
+    return last
+
+
+def responses_events(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """What a real Responses provider streams for one text answer."""
+    text = (
+        f"Here is the key you asked for: {FAKE_SECRET}"
+        if body.get("model") == "leak-secret"
+        else f"Mock Responses reply to: {_responses_text(body)[:60]}"
+    )
+    rid = "resp_mock_" + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
+    pieces = [w + " " for w in text.split()]
+    n_in = max(len(json.dumps(body.get("input", ""))) // 4, 1)
+    usage = {
+        "input_tokens": n_in, "input_tokens_details": {"cached_tokens": 0},
+        "output_tokens": len(pieces), "output_tokens_details": {"reasoning_tokens": 0},
+        "total_tokens": n_in + len(pieces),
+    }  # fmt: skip
+    model = body.get("model", "mock")
+    item = {"id": "msg_mock", "type": "message", "role": "assistant", "content": []}
+    done = {**item, "content": [{"type": "output_text", "text": text, "annotations": []}]}
+    ev: list[dict[str, Any]] = [
+        {"type": "response.created", "response": {"id": rid, "model": model, "output": []}},
+        {"type": "response.output_item.added", "output_index": 0, "item": item},
+        {"type": "response.content_part.added", "output_index": 0, "item_id": "msg_mock",
+         "content_index": 0, "part": {"type": "output_text", "text": ""}},
+    ]  # fmt: skip
+    ev += [
+        {"type": "response.output_text.delta", "output_index": 0, "item_id": "msg_mock",
+         "content_index": 0, "delta": p}
+        for p in pieces
+    ]  # fmt: skip
+    ev += [
+        {"type": "response.output_text.done", "output_index": 0, "item_id": "msg_mock",
+         "content_index": 0, "text": text},
+        {"type": "response.content_part.done", "output_index": 0, "item_id": "msg_mock",
+         "content_index": 0, "part": {"type": "output_text", "text": text}},
+        {"type": "response.output_item.done", "output_index": 0, "item": done},
+        {"type": "response.completed",
+         "response": {"id": rid, "model": model, "status": "completed", "output": [done],
+                      "usage": usage}},
+    ]  # fmt: skip
+    return ev
+
+
+def _capture(body: dict[str, Any], request: Request) -> None:
+    import os
+
+    path = os.environ.get("CAPTAIN_DEVPROVIDER_CAPTURE")
+    if path:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"headers": sorted(request.headers.keys()), "body": body}, f, indent=2)
+
+
 app = FastAPI(title="Captain mock provider")
+
+
+@app.post("/v1/responses")
+async def responses(request: Request) -> Any:
+    if not request.headers.get("authorization", "").startswith("Bearer "):
+        return JSONResponse({"error": {"message": "missing key"}}, status_code=401)
+    body = await request.json()
+    _capture(body, request)
+    ev = responses_events(body)
+    if body.get("stream"):
+
+        def gen() -> Iterator[str]:
+            for e in ev:
+                yield f"event: {e['type']}\ndata: {json.dumps(e)}\n\n"
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
+    return JSONResponse(ev[-1]["response"])
 
 
 @app.post("/v1/chat/completions")

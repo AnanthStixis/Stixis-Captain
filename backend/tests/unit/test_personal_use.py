@@ -72,6 +72,35 @@ def test_the_example_from_the_client() -> None:
     assert blocked("write a function to calculate school fees for each student") == []
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Plan my personal monthly household budget.",
+        "Create a household budget for a family of four",
+        "How do I build an emergency fund?",
+        "I earn a take-home salary of 40000, make a budget",
+        "Track my monthly expenses from my salary",
+    ],
+)
+def test_household_money_planning_is_personal(text: str) -> None:
+    assert blocked(text) == ["PERSONAL_FINANCE"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Reconcile the department budget for Q3",
+        "Plan our budget for next quarter",
+        "Plan my budget for the project",
+        "Summarise my expenses report for the client",
+        "Create a budget tracker app with React",
+        "Write a function that calculates monthly expenses from a CSV",
+    ],
+)
+def test_work_budgets_are_not_blocked(text: str) -> None:
+    assert blocked(text) == []
+
+
 def test_adding_work_words_does_not_hide_a_family_holiday() -> None:
     text = "for our client meeting I need ideas for my family vacation in Kerala"
     assert "TRAVEL" in blocked(text)

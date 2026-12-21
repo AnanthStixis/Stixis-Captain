@@ -19,6 +19,8 @@ _KNOWN = {
     "anthropic_claude_enterprise": ("Claude Enterprise", "Claude Enterprise Analytics API"),
     "claude_enterprise_analytics": ("Claude Enterprise", "Claude Enterprise Analytics API"),
     "openai_chatgpt_enterprise": ("ChatGPT Enterprise", "ChatGPT Enterprise Daily Usage API"),
+    # Reported by the Codex app on the employee's own machine, not by the vendor's servers.
+    "codex_desktop_hook": ("Codex Desktop (client-reported)", "Codex app hook reports"),
 }
 MAX_ITEMS = 500
 

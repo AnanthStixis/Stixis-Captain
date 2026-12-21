@@ -90,6 +90,8 @@ class ChainSecretResolver:
 
 
 class ProviderClient(Protocol):
+    # `responses` / `responses_stream` (the native Responses API) are optional: a client
+    # without them is simply never given a native-Responses route.
     def complete(self, target: ProviderTarget, body: dict[str, Any]) -> dict[str, Any]: ...
     def stream(self, target: ProviderTarget, body: dict[str, Any]) -> Iterator[dict[str, Any]]: ...
 
@@ -172,6 +174,38 @@ class OpenAICompatibleClient:
         url, headers, payload = self._req(target, body, "/audio/speech")
         r = self._post(url, headers, payload)
         return r.content, r.headers.get("content-type", "application/octet-stream")
+
+    def responses(self, target: ProviderTarget, body: dict[str, Any]) -> dict[str, Any]:
+        """Native Responses API: POST {base_url}/responses, not streamed. Only the body that
+        Captain already governed is sent: no client header or query string is forwarded."""
+        url, headers, payload = self._req(target, {**body, "stream": False}, "/responses")
+        data: dict[str, Any] = self._post(url, headers, payload).json()
+        return data
+
+    def responses_stream(
+        self, target: ProviderTarget, body: dict[str, Any]
+    ) -> Iterator[dict[str, Any]]:
+        """Native Responses API, streamed. Yields each event's parsed `data:` object (its
+        `type` field names the event). Errors before the first event are retryable (nothing
+        reached the caller); errors mid-stream are not."""
+        url, headers, payload = self._req(target, {**body, "stream": True}, "/responses")
+        started = False
+        try:
+            with self._client.stream("POST", url, headers=headers, json=payload) as r:
+                if r.status_code >= 400:
+                    raise self._fail(r.status_code, r.read().decode(errors="replace"))
+                for line in r.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        return
+                    started = True
+                    yield json.loads(data)
+        except (httpx.TimeoutException, httpx.TransportError) as e:
+            raise ProviderError(
+                f"provider stream failed: {type(e).__name__}", None, not started
+            ) from e
 
     def stream(self, target: ProviderTarget, body: dict[str, Any]) -> Iterator[dict[str, Any]]:
         """Yields parsed chunk objects. Errors before the first chunk are retryable

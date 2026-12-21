@@ -260,6 +260,11 @@ TOPICS: tuple[Topic, ...] = (
             r"\binterest\s+rates?\s+(?:on|of|for)\s+(?:\w+\s+){0,2}?(?:fixed\s+deposits?|fds?|savings\s+account)\b",
             r"\b(?:check|withdraw|transfer)\s+(?:my\s+)?(?:pf|epf)\b",
             r"\b(?:sell|hold)\s+my\s+(?:\w+\s+){0,3}?(?:shares?|stocks?)\b",
+            # household money planning: a budget, monthly expenses, an emergency fund
+            r"\b(?:personal|household|family)\s+(?:monthly\s+)?(?:budget(?:ing)?|expenses)\b",
+            r"\b(?:take-?home|monthly)\s+salary\b.{0,80}?\b(?:budget|expenses|savings)\b",
+            r"\bemergency\s+fund\b",
+            r"\bsave\s+(?:more\s+)?money\s+(?:each|every|per)\s+month\b",
         ),
         _c(
             r"\bemis?\b",
@@ -273,6 +278,11 @@ TOPICS: tuple[Topic, ...] = (
             r"\b(?:ppf|epf|nps)\b",
             r"\binsurance\b",
             r"\bincome\s+tax\b",
+            # alone these can be work ("plan my budget for the project"): they only count
+            # together with personal context such as "my salary"
+            r"\b(?:plan|make|create|prepare|track|manage|cut)\s+(?:my|our)\s+(?:monthly\s+)?"
+            r"(?:budget|expenses|spending)\b",
+            r"\bmy\s+(?:monthly\s+)?(?:household\s+)?(?:expenses|spending)\b",
         ),
         _purpose(
             r"\b(?:financ\w*|bank\w*|invest\w*|wealth|loans?|lending|insur\w*|tax\w*|trading"
